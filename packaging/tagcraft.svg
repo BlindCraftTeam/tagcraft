@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Same design as src/icon.rs: a blue-to-violet app tile with one large white tag carrying
+       an accessibility figure, and a red "PDF" sticker: tagging PDFs for accessibility. -->
+  <title>TagCraft</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3b7be8"/>
+      <stop offset="1" stop-color="#5b34a8"/>
+    </linearGradient>
+  </defs>
+  <path d="M62.00 32.00 L61.99 40.22 L61.96 42.84 L61.92 44.74 L61.85 46.28 L61.77 47.60 L61.67 48.76 L61.54 49.81 L61.40 50.75 L61.24 51.63 L61.06 52.43 L60.87 53.18 L60.65 53.87 L60.41 54.53 L60.15 55.14 L59.87 55.71 L59.56 56.26 L59.24 56.76 L58.89 57.24 L58.51 57.69 L58.12 58.12 L57.69 58.51 L57.24 58.89 L56.76 59.24 L56.26 59.56 L55.71 59.87 L55.14 60.15 L54.53 60.41 L53.87 60.65 L53.18 60.87 L52.43 61.06 L51.63 61.24 L50.75 61.40 L49.81 61.54 L48.76 61.67 L47.60 61.77 L46.28 61.85 L44.74 61.92 L42.84 61.96 L40.22 61.99 L32.00 62.00 L23.78 61.99 L21.16 61.96 L19.26 61.92 L17.72 61.85 L16.40 61.77 L15.24 61.67 L14.19 61.54 L13.25 61.40 L12.37 61.24 L11.57 61.06 L10.82 60.87 L10.13 60.65 L9.47 60.41 L8.86 60.15 L8.29 59.87 L7.74 59.56 L7.24 59.24 L6.76 58.89 L6.31 58.51 L5.88 58.12 L5.49 57.69 L5.11 57.24 L4.76 56.76 L4.44 56.26 L4.13 55.71 L3.85 55.14 L3.59 54.53 L3.35 53.87 L3.13 53.18 L2.94 52.43 L2.76 51.63 L2.60 50.75 L2.46 49.81 L2.33 48.76 L2.23 47.60 L2.15 46.28 L2.08 44.74 L2.04 42.84 L2.01 40.22 L2.00 32.00 L2.01 23.78 L2.04 21.16 L2.08 19.26 L2.15 17.72 L2.23 16.40 L2.33 15.24 L2.46 14.19 L2.60 13.25 L2.76 12.37 L2.94 11.57 L3.13 10.82 L3.35 10.13 L3.59 9.47 L3.85 8.86 L4.13 8.29 L4.44 7.74 L4.76 7.24 L5.11 6.76 L5.49 6.31 L5.88 5.88 L6.31 5.49 L6.76 5.11 L7.24 4.76 L7.74 4.44 L8.29 4.13 L8.86 3.85 L9.47 3.59 L10.13 3.35 L10.82 3.13 L11.57 2.94 L12.37 2.76 L13.25 2.60 L14.19 2.46 L15.24 2.33 L16.40 2.23 L17.72 2.15 L19.26 2.08 L21.16 2.04 L23.78 2.01 L32.00 2.00 L40.22 2.01 L42.84 2.04 L44.74 2.08 L46.28 2.15 L47.60 2.23 L48.76 2.33 L49.81 2.46 L50.75 2.60 L51.63 2.76 L52.43 2.94 L53.18 3.13 L53.87 3.35 L54.53 3.59 L55.14 3.85 L55.71 4.13 L56.26 4.44 L56.76 4.76 L57.24 5.11 L57.69 5.49 L58.12 5.88 L58.51 6.31 L58.89 6.76 L59.24 7.24 L59.56 7.74 L59.87 8.29 L60.15 8.86 L60.41 9.47 L60.65 10.13 L60.87 10.82 L61.06 11.57 L61.24 12.37 L61.40 13.25 L61.54 14.19 L61.67 15.24 L61.77 16.40 L61.85 17.72 L61.92 19.26 L61.96 21.16 L61.99 23.78 Z" fill="url(#tile)"/>
+  <!-- shadows -->
+  <path transform="translate(32.2 32) rotate(40)" d="M-20 -3.5 L-10 -12.5 H16 A4 4 0 0 1 20 -8.5 V8.5 A4 4 0 0 1 16 12.5 H-10 L-20 3.5 Z M-10.8 0 A2.2 2.2 0 1 0 -15.2 0 A2.2 2.2 0 1 0 -10.8 0 Z" fill="#000" fill-opacity="0.3" fill-rule="evenodd"/>
+  <rect x="35.8" y="47.6" width="23" height="11" rx="3" fill="#000" fill-opacity="0.3"/>
+  <!-- the tag's string -->
+  <path d="M21.04 21.64 L17.04 14.14 L20.54 9.14" stroke="#f3f0ff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <!-- the tag -->
+  <path transform="translate(31 30) rotate(40)" d="M-20 -3.5 L-10 -12.5 H16 A4 4 0 0 1 20 -8.5 V8.5 A4 4 0 0 1 16 12.5 H-10 L-20 3.5 Z M-10.8 0 A2.2 2.2 0 1 0 -15.2 0 A2.2 2.2 0 1 0 -10.8 0 Z" fill="#ffffff" fill-rule="evenodd"/>
+  <!-- accessibility figure -->
+  <circle cx="34.83" cy="25.41" r="2.6" fill="#2a3f9e"/>
+  <g stroke="#2a3f9e" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M26.23 29.41 L34.83 30.91 L43.43 29.41" stroke-width="2.8"/>
+    <path d="M34.83 30.51 V36.01" stroke-width="3.6"/>
+    <path d="M30.93 42.81 L34.83 35.81 L38.73 42.81" stroke-width="2.9"/>
+  </g>
+  <!-- PDF sticker -->
+  <rect x="35" y="46" width="23" height="11" rx="3" fill="#ffffff"/>
+  <rect x="36.2" y="47.2" width="20.6" height="8.6" rx="2" fill="#e53935"/>
+  <path transform="translate(46.5 51.5) scale(1.2) translate(-24.1 -45)" d="M16.6 47.6 V42.4 H19.2 L20.1 43.3 V44.1 L19.2 45 H16.6 M22.4 42.4 H24.6 L25.9 43.7 V46.3 L24.6 47.6 H22.4 Z M28.2 47.6 V42.4 H31.6 M28.2 45 H30.9" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>

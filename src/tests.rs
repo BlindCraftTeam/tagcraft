@@ -1,0 +1,237 @@
+//! Exercises the editing operations and repair tools on the built-in sample document.
+
+use crate::checks::{self, CheckSet};
+use crate::model::{InsertPos, PdfDoc};
+use crate::tools;
+
+pub(crate) fn sample() -> PdfDoc {
+    PdfDoc::load(crate::sample::sample_pdf(), None).expect("sample loads")
+}
+
+fn reload(d: &mut PdfDoc) -> PdfDoc {
+    let bytes = d.to_bytes().expect("saves");
+    PdfDoc::load(bytes, None).expect("reloads")
+}
+
+fn has(d: &PdfDoc, check: &str) -> bool {
+    checks::run(d, checks::Options::default()).issues.iter().any(|i| i.set == CheckSet::PdfUa && i.check == check)
+}
+
+#[test]
+fn sample_has_tree_and_content() {
+    let d = sample();
+    assert_eq!(d.pages.len(), 2);
+    assert!(d.tree.nodes.len() > 20);
+    let h1 = d.tree.order.iter().find(|i| d.tree.nodes[i].s == "H1").unwrap();
+    assert_eq!(d.full_text(*h1), "Spring at the Garden");
+    assert!(!d.element_boxes(*h1).is_empty());
+    // the parent tree written by the sample builder is consistent
+    assert!(!has(&d, "Structural parent tree"), "{:?}", checks::run(&d, Default::default()).issues.iter().filter(|i| i.check == "Structural parent tree").map(|i| i.msg.clone()).collect::<Vec<_>>());
+}
+
+#[test]
+fn edit_tree_and_save() {
+    let mut d = sample();
+    let fig = *d.tree.order.iter().find(|i| d.tree.nodes[i].s == "Figure").unwrap();
+    d.set_text(fig, "Alt", Some("A green hill"));
+    let p = *d.tree.order.iter().find(|i| d.tree.nodes[i].s == "P").unwrap();
+    let new = d.insert(Some(p), InsertPos::After, "Sect");
+    d.reparent(p, new, usize::MAX);
+    d.touched();
+    d.move_sibling(new, -1);
+    let lbls: Vec<_> = d.tree.order.iter().copied().filter(|i| d.tree.nodes[i].s == "Lbl").collect();
+    let enc = d.enclose(&lbls, "Div", false).unwrap();
+    assert_eq!(d.tree.nodes[&enc].elem_kids().count(), 2);
+    d.delete(enc, true);
+    d.set_attr(fig, "Layout", "BBox", Some(lopdf::Object::Array(vec![56.into(), 520.into(), 296.into(), 670.into()])));
+    let mut r = reload(&mut d);
+    let fig2 = *r.tree.order.iter().find(|i| r.tree.nodes[i].s == "Figure").unwrap();
+    assert_eq!(r.tree.nodes[&fig2].alt.as_deref(), Some("A green hill"));
+    assert!(r.bbox_attr(fig2).is_some());
+    assert!(!has(&r, "Alternative text for figures"));
+    assert!(!has(&r, "Structural parent tree"));
+    assert!(!has(&r, "Parent keys"));
+    assert!(r.undo.is_empty());
+    // undo works on the edited doc
+    assert!(d.undo());
+    let _ = reload(&mut r);
+}
+
+#[test]
+fn every_tool_runs() {
+    let mut d = sample();
+    let msgs = vec![
+        tools::apply_standard_tags(&mut d),
+        tools::rename_tags(&mut d, &[("Span".into(), "Link".into())]),
+        tools::repair_parent_keys(&mut d),
+        tools::remove_broken_mcrs(&mut d),
+        tools::remove_corrupt_elements(&mut d),
+        tools::rebuild_parent_tree(&mut d),
+        tools::flag_as_tagged(&mut d),
+        tools::remove_suspect_flag(&mut d),
+        tools::set_tab_order(&mut d),
+        tools::set_link_contents(&mut d),
+        tools::add_note_ids(&mut d),
+        tools::fix_placement(&mut d),
+        tools::create_bookmarks(&mut d, &[tools::BookmarkLevel::default(); 6]),
+        tools::create_destinations(&mut d, tools::DestKinds { headings: true, pages: true, tables: true, ..Default::default() }),
+        tools::artifact_untagged_content(&mut d),
+        tools::remove_property(&mut d, "Lang", tools::RemoveIn { structure: true, tagged_content: true, untagged_content: true }),
+    ];
+    for m in &msgs {
+        println!("{m}");
+    }
+    d.add_pdfua_identifier();
+    d.set_title("Spring newsletter");
+    d.set_catalog_entry("Lang", Some(crate::util::text_obj("en-GB")));
+    d.set_viewer_pref("DisplayDocTitle", Some(lopdf::Object::Boolean(true)));
+    let r = reload(&mut d);
+    assert_eq!(r.title().as_deref(), Some("Spring newsletter"));
+    assert_eq!(r.pdfua_part(), Some(1));
+    assert!(!r.tree.nodes.values().any(|n| n.s == "Heading4"), "standard tags applied");
+    assert!(!has(&r, "Content tagged or artifacted"), "untagged content artifacted");
+    assert!(!has(&r, "Tab order"));
+    assert!(!has(&r, "Title in metadata"));
+    assert!(!has(&r, "DisplayDocTitle"));
+    assert!(!has(&r, "PDF/UA identifier"));
+    assert!(!has(&r, "Natural language of text"));
+    assert!(tools::named_dests(&r).len() >= 4);
+    let outlines = crate::util::get_dict(&r.doc, &r.catalog(), b"Outlines").cloned();
+    assert!(outlines.map(|o| o.has(b"First")).unwrap_or(false));
+    // removing artifacts brings the untagged content back
+    let mut r = r;
+    tools::remove_artifacts(&mut r);
+    let r2 = reload(&mut r);
+    assert!(has(&r2, "Content tagged or artifacted"));
+}
+
+#[test]
+fn delete_empty_and_containers() {
+    let mut d = sample();
+    let root_doc = d.tree.roots[0];
+    let e = d.insert(Some(root_doc), InsertPos::Inside, "Div");
+    let _ = e;
+    let types = ["Div".to_string()].into_iter().collect();
+    let m = tools::delete_empty_tags(&mut d, &types, false, true, true);
+    assert!(m.starts_with('1'), "{m}");
+    tools::remove_logical_structure(&mut d);
+    assert!(d.tree.root.is_none());
+    let r = reload(&mut d);
+    assert!(r.tree.root.is_none());
+}
+
+#[test]
+fn xmp_helpers() {
+    let x = crate::model::new_xmp();
+    let x = crate::model::xmp_set_title(&x, "A & B");
+    assert_eq!(crate::model::xmp_title(&x).as_deref(), Some("A & B"));
+    let x = crate::model::xmp_set_title(&x, "C");
+    assert_eq!(crate::model::xmp_title(&x).as_deref(), Some("C"));
+    assert!(crate::util::lang_syntax_ok("en-US"));
+    assert!(!crate::util::lang_syntax_ok("en_US"));
+}
+
+#[test]
+fn tag_selection_tool() {
+    let mut d = sample();
+    // untagged sentence on page 1 near y=400
+    let (id, n) = d.tag_region(0, [50.0, 390.0, 420.0, 420.0], "P", false, None, InsertPos::Inside).unwrap();
+    assert_eq!(n, 1);
+    let id = id.unwrap();
+    assert!(d.full_text(id).contains("Volunteers meet"));
+    // retag already tagged content (the H2 on page 1) into a new H1
+    let (h, _) = d.tag_region(0, [50.0, 475.0, 300.0, 500.0], "H1", false, Some(id), InsertPos::After).unwrap();
+    assert!(d.full_text(h.unwrap()).contains("Planting plan"));
+    // artifact the table background on page 2
+    let (none, n2) = d.tag_region(1, [50.0, 685.0, 460.0, 720.0], "", true, None, InsertPos::Inside).unwrap();
+    assert!(none.is_none() && n2 >= 1);
+    let r = reload(&mut d);
+    let issues = checks::run(&r, Default::default()).issues;
+    assert!(!issues.iter().any(|i| i.check == "Content tagged or artifacted"), "{:?}", issues.iter().filter(|i| i.check == "Content tagged or artifacted").map(|i| i.msg.clone()).collect::<Vec<_>>());
+    assert!(!issues.iter().any(|i| i.check == "Structural parent tree"));
+    assert!(d.tag_region(0, [0.0, 0.0, 5.0, 5.0], "P", false, None, InsertPos::Inside).is_err());
+}
+
+#[test]
+fn recovered_rules() {
+    use crate::checks::looks_generated;
+    assert!(looks_generated("C:\\images\\a.png"));
+    assert!(looks_generated("  photo.jpeg "));
+    assert!(looks_generated("file:///home/x"));
+    assert!(looks_generated("SERVER\\\\share"));
+    assert!(!looks_generated("A green hill"));
+    assert!(!looks_generated("Version 1.2 notes"));
+    let mut d = sample();
+    let lang = |d: &PdfDoc| checks::run(d, Default::default()).issues.iter().filter(|i| i.check == "Document language" && i.set == CheckSet::PdfUa).map(|i| i.msg.clone()).collect::<Vec<_>>();
+    d.set_catalog_entry("Lang", Some(crate::util::text_obj("en-US")));
+    assert!(lang(&d).is_empty());
+    d.set_catalog_entry("Lang", Some(crate::util::text_obj("zz-ZZ")));
+    assert!(lang(&d)[0].contains("unknown"));
+    d.set_catalog_entry("Lang", Some(crate::util::text_obj("x-klingon")));
+    assert!(lang(&d)[0].contains("Private"));
+    d.set_catalog_entry("Lang", Some(crate::util::text_obj("en_US")));
+    assert!(lang(&d)[0].contains("syntax"));
+}
+
+#[test]
+fn nesting_rules() {
+    let mut d = sample();
+    let l = *d.tree.order.iter().find(|i| d.tree.nodes[i].s == "L").unwrap();
+    let li = d.tree.nodes[&l].elem_kids().next().unwrap();
+    let p_in_l = d.insert(Some(l), InsertPos::Inside, "P");
+    let p_in_li = d.insert(Some(li), InsertPos::Inside, "P");
+    let link = *d.tree.order.iter().find(|i| d.tree.nodes[i].s == "Link").unwrap();
+    let span_in_link = d.insert(Some(link), InsertPos::Inside, "Span");
+    let p_in_link = d.insert(Some(link), InsertPos::Inside, "P");
+    let doc_root = d.tree.roots[0];
+    let sect = d.insert(Some(doc_root), InsertPos::Inside, "Sect");
+    let fig_in_sect = d.insert(Some(sect), InsertPos::Inside, "Figure");
+    let r = checks::run(&d, Default::default());
+    let at = |r: &checks::Report, id| r.issues.iter().filter(|i| i.set == CheckSet::PdfUa && i.elem == Some(id) && i.check == "Nesting of structure elements").map(|i| i.sev).collect::<Vec<_>>();
+    assert_eq!(at(&r, p_in_l), vec![checks::Sev::Fail]);
+    assert!(at(&r, p_in_li).is_empty());
+    // inline inside inline: fine unless it is marked Placement=Block
+    assert!(at(&r, span_in_link).is_empty());
+    // block inside inline: warning unless Placement=Block
+    assert_eq!(at(&r, p_in_link), vec![checks::Sev::Warn]);
+    // inline-type (Figure) directly in a grouping element: warning unless Placement=Block
+    assert_eq!(at(&r, fig_in_sect), vec![checks::Sev::Warn]);
+    d.set_attr(span_in_link, "Layout", "Placement", Some(crate::util::name_obj("Block")));
+    d.set_attr(p_in_link, "Layout", "Placement", Some(crate::util::name_obj("Block")));
+    // Fix Placement gives the Figure in the Sect Placement=Block
+    let msg = tools::fix_placement(&mut d);
+    assert!(msg.contains("on 2 elements"), "{msg}");
+    let r = checks::run(&d, Default::default());
+    assert_eq!(at(&r, span_in_link), vec![checks::Sev::Warn]);
+    // the original reports a block element in an inline parent even with Placement Block
+    assert_eq!(at(&r, p_in_link), vec![checks::Sev::Warn]);
+    assert!(at(&r, fig_in_sect).is_empty());
+}
+
+#[test]
+fn content_tools_follow_original() {
+    let mut d = sample();
+    // one artifact container per run of untagged objects: page 1 has one untagged sentence,
+    // page 2 one untagged rectangle
+    let msg = tools::artifact_untagged_content(&mut d);
+    assert!(msg.starts_with("2 "), "{msg}");
+    let r = reload(&mut d);
+    assert!(!checks::run(&r, Default::default()).issues.iter().any(|i| i.check == "Content tagged or artifacted" && i.msg.contains("not tagged")));
+    // Remove All Containers unwraps every marked-content group: the content stays, untagged
+    let mut r = r;
+    let items_before: usize = r.content.iter().map(|p| p.items.len()).sum();
+    tools::remove_all_containers(&mut r);
+    let items_after: usize = r.content.iter().map(|p| p.items.len()).sum();
+    assert_eq!(items_before, items_after);
+    assert!(r.content.iter().all(|p| p.declared.is_empty() && p.items.iter().all(|i| !i.in_artifact)));
+}
+
+#[test]
+fn contrast_check() {
+    let d = sample();
+    let low = crate::contrast::low_contrast(&d);
+    // the grey untagged-sentence line on page 1 (0.7 grey on white, ratio about 2.2:1) fails;
+    // black body text passes
+    assert_eq!(low.iter().find(|(p, _)| *p == 0).map(|(_, n)| *n), Some(1), "{low:?}");
+    assert!(low.iter().all(|(p, _)| *p != 1));
+}

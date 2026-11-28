@@ -1,0 +1,68 @@
+# Using TagCraft from an AI assistant (MCP)
+
+TagCraft can work as an **MCP server**. MCP (Model Context Protocol) is the standard way AI
+assistants such as Claude Code and Claude Desktop use outside tools. Connect TagCraft once, and
+you can ask the assistant things like:
+
+- "Open ~/Documents/report.pdf in TagCraft and tell me what stops it from being accessible."
+- "Give every figure in it a sensible alternative text, set the language to en-GB, and save
+  it as report-accessible.pdf."
+- "Link the table of contents to the headings and check it again."
+
+The assistant uses the same checker and repair tools as the TagCraft window. TagCraft itself
+runs on your computer; it reads and writes only the files the assistant names.
+
+## Connect it
+
+TagCraft must be installed first (`sh packaging/install.sh`), which puts the program at
+`~/.local/bin/tagcraft`. The server is started with `tagcraft --mcp`.
+
+**Claude Code** – in a terminal:
+
+    claude mcp add tagcraft -- ~/.local/bin/tagcraft --mcp
+
+**Claude Desktop** – add this to its `claude_desktop_config.json` (Settings → Developer → Edit
+Config), with your own home folder in the path, then restart Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "tagcraft": {
+      "command": "/home/YOUR-NAME/.local/bin/tagcraft",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+**Other MCP clients** – a local (stdio) server with the command `~/.local/bin/tagcraft` and the
+argument `--mcp`.
+
+## What the assistant can do
+
+| Tool | What it does |
+|---|---|
+| `open_pdf` | Open a PDF (one at a time). |
+| `document_info` | Pages, title, language, PDF/UA identifier, tagged flag, number of tags, unsaved changes. |
+| `check` | Run the PDF/UA, WCAG and Quality checks; every problem with the tag it points at. |
+| `list_tags`, `get_tag` | The tag tree in reading order; one tag with all its properties. |
+| `reading_order` | The document the way a screen reader reads it. |
+| `set_tag_property` | Alternative text, actual text, expansion, language, title or ID of a tag. |
+| `set_tag_type`, `set_table_cell` | Change a tag's type; make table cells headers with a scope. |
+| `set_document` | Document title, language, show-title-in-window-bar. |
+| `run_tool` | Any repair tool without options: apply standard tags, fix placement, rebuild the parent tree, set tab order, link descriptions, note IDs, reset zooms of link destinations, tag untagged text automatically (paragraphs and headings), artifact untagged content, fix CID-to-GID mapping, flatten form XObjects, add the PDF/UA identifier and more. Each call is one Undo step. |
+| `delete_empty_tags`, `insert_spaces`, `link_table_of_contents`, `create_bookmarks` | The tools that have options in the window, with sensible defaults. |
+| `ocr` | Reads the text in scanned pages and pictures of text with the built-in Tesseract engine: `scope` page / all / figures, `language` (Tesseract code, default from the document language), `mode` tags (invisible tagged text, the picture becomes an artifact) or alt (the Figure's alternative text), `read_again` to replace an untagged text layer a scanner left. English is built in; other languages have to be downloaded in the window first. |
+| `list_fonts`, `set_unicode_mapping` | See and correct what a font's characters read as. |
+| `undo` | Undo the last change. |
+| `save_pdf` | Save (to the same file, or to a new path). |
+
+Changes stay in memory until `save_pdf`. Ask the assistant to save under a new name the first
+time, so your original stays untouched.
+
+## Good to know
+
+- The MCP server has no window; the TagCraft window and the server don't share an open document.
+- A tag's id looks like `12 0`; the assistant gets them from `list_tags` and `check`.
+- Answers to the assistant contain your document's text. If your assistant runs online (as
+  Claude does), that text is sent to it, like anything else you show it.
