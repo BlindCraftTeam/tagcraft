@@ -25,8 +25,11 @@ const RIBBON_BG: Color32 = Color32::from_rgb(0xf3, 0xf5, 0xf8);
 const TAG_TEXT_ASK: &str = "Tag Text Automatically gives every untagged text a tag: neighbouring lines become one paragraph (P) and clearly larger text a heading (H1, H2, H3); blank filler becomes an artifact. Pictures, tables and lists aren't recognised: check the result in Preview. Undo takes it back.\n\nTag the text now?";
 
 /// File > License Information: TagCraft's licence and the parts it is built from.
-const LICENSE_INFO: &str = "TagCraft is free software with no licence key, no trial period and no watermark: \
-it never asks to be activated and works offline.\n\n\
+const LICENSE_INFO: &str = "TagCraft is open-source software, licensed under the Apache License, Version 2.0. \
+You may use, copy, change and share it, also commercially, under that licence's terms. \
+It comes with no warranty of any kind.\n\
+Source code and the full licence text: https://github.com/BlindCraftTeam/tagcraft\n\n\
+There is no licence key, no trial period and no watermark: TagCraft never asks to be activated and works offline.\n\n\
 It is built with these open-source parts, each under its own licence:\n\
 - egui and eframe (user interface): MIT or Apache-2.0\n\
 - lopdf (reading and writing PDF files): MIT\n\
@@ -3238,7 +3241,8 @@ impl App {
                     ui.label(RichText::new("TagCraft").strong().size(18.0));
                     ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
                     ui.label("A Linux PDF accessibility editor: tag tree editing, PDF/UA and WCAG checks, and structure repair tools.");
-                    ui.label("No license or sign-in is needed.");
+                    ui.label("Open source under the Apache License 2.0 (File › License Information). No licence key or sign-in is needed.");
+                    ui.hyperlink_to("Source code: github.com/BlindCraftTeam/tagcraft", "https://github.com/BlindCraftTeam/tagcraft");
                     if ui.button("Close").clicked() {
                         keep = false;
                     }

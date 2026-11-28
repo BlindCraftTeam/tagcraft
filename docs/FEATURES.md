@@ -84,7 +84,8 @@ file the original saved after the tool is the same as TagCraft's. The details ar
   box under the checker is grey.
 - **axesFlip – Apply Template.** This hands the document to axesFlip, a separate product. The
   original has a ribbon tab for it in its layout, but didn't show that tab when it ran here.
-- Licence activation, trial watermark and sign-in: TagCraft needs none of them.
+- Licence activation, trial watermark and sign-in: TagCraft needs none of them. TagCraft is
+  open source under the Apache License 2.0 (see [LICENSE](../LICENSE)).
 
 ## Also in TagCraft
 
