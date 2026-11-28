@@ -40,6 +40,7 @@ newsletter with typical mistakes left in on purpose. You can open it yourself fr
 13. [Using TagCraft with Orca and the keyboard](#13-using-tagcraft-with-orca-and-the-keyboard)
 14. [A complete example, start to finish](#14-a-complete-example-start-to-finish)
 15. [Command line and troubleshooting](#15-command-line-and-troubleshooting)
+16. [Licence](#16-licence)
 
 ---
 
@@ -95,7 +96,8 @@ The title bar shows the document's name. A dot after it (for example
 *Sample document •*) means there are unsaved changes.
 
 **File menu:** Open, Close, Save, Save as..., Undo, Product Information, License
-Information, Quit.
+Information, Quit. **License Information** shows TagCraft's licence (see
+[16. Licence](#16-licence)) and the open-source parts it is built from.
 
 ![The File menu](images/filemenu.png)
 
@@ -624,3 +626,31 @@ is for finding and selecting content; small font differences don't affect the ta
 (for example Delete, Up, Down, and **Table** on the Viewer tab, which needs a Table tag or a
 tag inside one). The **AI** box under the checker stays grey: the original sends pages to
 an online AI service, and TagCraft doesn't (see the feature list, `docs/FEATURES.md`).
+
+---
+
+## 16. Licence
+
+TagCraft is open-source software under the **Apache License, Version 2.0**. You may use,
+copy, change and share it, also commercially, under that licence's terms. It comes with no
+warranty. There is no licence key, trial period or watermark, and it never needs to go online
+to be activated.
+
+The source code and the full licence text (the `LICENSE` file) are at
+<https://github.com/BlindCraftTeam/tagcraft>.
+
+TagCraft is built with open-source parts that keep their own licences:
+
+| Part | What it does in TagCraft | Licence |
+|---|---|---|
+| egui and eframe | The user interface | MIT or Apache-2.0 |
+| lopdf | Reading and writing PDF files | MIT |
+| hayro | Drawing PDF pages, standard font widths | Apache-2.0 or MIT |
+| Phosphor Icons | Toolbar pictures | MIT |
+| Tesseract OCR 5.5.4, its English language file and GlyphLessFont | OCR Text in Images | Apache-2.0 |
+| Leptonica 1.87.0 | Image library used by Tesseract | BSD 2-clause |
+| ureq, rustls and ring | Downloading more OCR languages | MIT, Apache-2.0, ISC |
+| pulldown-cmark | This manual inside the app | MIT |
+| serde_json, image, rfd and their dependencies | Settings, pictures, file dialogs | MIT or Apache-2.0 |
+
+In the app, **File › License Information** shows the same list.
