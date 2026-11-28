@@ -1,0 +1,492 @@
+{
+ "version": 2,
+ "what": "Every measurement PDF (app/.original-run/test-pdfs, made by `tagcraft --export-measure-pdfs`) opened in the ORIGINAL program (axesPDF 2.5.3, trial mode) under Wine. The original's whole checker tree (PDF/UA, WCAG, Quality, every node with its count and messages) is compared with TagCraft's (tools/compare-results.py), and for the files a tool works on, the original's saved result with TagCraft's (tools/compare-tools.py, comparing `tagcraft --dump` of both, the original's trial watermark left out).",
+ "original_run": "Wine 11.22 (Staging), private Wine folder app/.original-run/prefix, .NET Framework 4.8 via winetricks dotnet48, driven in-process by tools/original-host.cs (tools/compare-original.sh); results in app/.original-run/results, pictures in app/.original-run/shots",
+ "summary": {
+  "files_compared": 65,
+  "checker_same": 65,
+  "checker_different": 0,
+  "tool_results_compared": 16,
+  "tool_results_same": 16,
+  "tool_results_different": 0
+ },
+ "viewer_scale": {
+  "value": "1 pixel per point at 100 %",
+  "how": "tool:100% then a picture of the original's window: the 595 pt wide page of the reset-zooms test file is 595 px wide (x 339 to 934) in app/.original-run/shots/z100.png"
+ },
+ "not_in_original": "OCR Text in Images is a TagCraft addition (the original has no OCR), so it has no counterpart to compare; it is tested by src/ocr_tests.rs with Tesseract.",
+ "files": [
+  {
+   "file": "001-contrast-ratio-normal-text.pdf",
+   "value": "contrast ratio normal text",
+   "what": "12 pt grey text on white at contrast 4.4:1 and 4.6:1",
+   "checker_same": true
+  },
+  {
+   "file": "002-contrast-ratio-normal-text.pdf",
+   "value": "contrast ratio normal text",
+   "what": "12 pt grey text on white at contrast 4.4:1 and 4.6:1",
+   "checker_same": true
+  },
+  {
+   "file": "003-contrast-ratio-large-text.pdf",
+   "value": "contrast ratio large text",
+   "what": "20 pt text at 2.9:1 and 3.1:1",
+   "checker_same": true
+  },
+  {
+   "file": "004-contrast-ratio-large-text.pdf",
+   "value": "contrast ratio large text",
+   "what": "20 pt text at 2.9:1 and 3.1:1",
+   "checker_same": true
+  },
+  {
+   "file": "005-large-text-size.pdf",
+   "value": "large text size",
+   "what": "regular text at 3.2:1, 17 pt and 18 pt",
+   "checker_same": true
+  },
+  {
+   "file": "006-large-text-size.pdf",
+   "value": "large text size",
+   "what": "regular text at 3.2:1, 17 pt and 18 pt",
+   "checker_same": true
+  },
+  {
+   "file": "007-large-text-size-bold.pdf",
+   "value": "large text size bold",
+   "what": "bold text at 3.2:1, 13 pt and 14 pt",
+   "checker_same": true
+  },
+  {
+   "file": "008-large-text-size-bold.pdf",
+   "value": "large text size bold",
+   "what": "bold text at 3.2:1, 13 pt and 14 pt",
+   "checker_same": true
+  },
+  {
+   "file": "009-artifacted-body-margin.pdf",
+   "value": "artifacted body margin",
+   "what": "artifact text at 42 pt (5 %), 242 pt (29 %) from the top and 30 pt from the bottom of an 842 pt page",
+   "checker_same": true
+  },
+  {
+   "file": "010-artifacted-body-margin.pdf",
+   "value": "artifacted body margin",
+   "what": "artifact text at 42 pt (5 %), 242 pt (29 %) from the top and 30 pt from the bottom of an 842 pt page",
+   "checker_same": true
+  },
+  {
+   "file": "011-artifacted-body-margin.pdf",
+   "value": "artifacted body margin",
+   "what": "artifact text at 42 pt (5 %), 242 pt (29 %) from the top and 30 pt from the bottom of an 842 pt page",
+   "checker_same": true
+  },
+  {
+   "file": "012-generated-text-pattern-1.pdf",
+   "value": "generated text pattern 1",
+   "what": "alternative text 'C:\\My Pictures\\garden view', 'file:/home/me/garden view', 'Garden view in spring'",
+   "checker_same": true
+  },
+  {
+   "file": "013-generated-text-pattern-1.pdf",
+   "value": "generated text pattern 1",
+   "what": "alternative text 'C:\\My Pictures\\garden view', 'file:/home/me/garden view', 'Garden view in spring'",
+   "checker_same": true
+  },
+  {
+   "file": "014-generated-text-pattern-1.pdf",
+   "value": "generated text pattern 1",
+   "what": "alternative text 'C:\\My Pictures\\garden view', 'file:/home/me/garden view', 'Garden view in spring'",
+   "checker_same": true
+  },
+  {
+   "file": "015-generated-text-pattern-2.pdf",
+   "value": "generated text pattern 2",
+   "what": "alternative text 'image001.png' and 'Garden view.png' (has a space)",
+   "checker_same": true
+  },
+  {
+   "file": "016-generated-text-pattern-2.pdf",
+   "value": "generated text pattern 2",
+   "what": "alternative text 'image001.png' and 'Garden view.png' (has a space)",
+   "checker_same": true
+  },
+  {
+   "file": "017-tagged-to-artifacted-ratio-check.pdf",
+   "value": "tagged to artifacted ratio check",
+   "what": "a document with lowercase text and no headings; looked for a 'ratio' finding",
+   "checker_same": true
+  },
+  {
+   "file": "018-lowercase-start-check.pdf",
+   "value": "lowercase start check",
+   "what": "a document with lowercase text and no headings; looked for a 'lowercase' finding",
+   "checker_same": true
+  },
+  {
+   "file": "019-language-syntax.pdf",
+   "value": "language syntax",
+   "what": "document language 'en-US', 'en_US', and a 9-character subtag",
+   "checker_same": true
+  },
+  {
+   "file": "020-language-syntax.pdf",
+   "value": "language syntax",
+   "what": "document language 'en-US', 'en_US', and a 9-character subtag",
+   "checker_same": true
+  },
+  {
+   "file": "021-language-syntax.pdf",
+   "value": "language syntax",
+   "what": "document language 'en-US', 'en_US', and a 9-character subtag",
+   "checker_same": true
+  },
+  {
+   "file": "022-language-primary-subtag-lists.pdf",
+   "value": "language primary subtag lists",
+   "what": "languages de (639-1), haw (639-2), yue (639-3) and xq (in none)",
+   "checker_same": true
+  },
+  {
+   "file": "023-language-primary-subtag-lists.pdf",
+   "value": "language primary subtag lists",
+   "what": "languages de (639-1), haw (639-2), yue (639-3) and xq (in none)",
+   "checker_same": true
+  },
+  {
+   "file": "024-language-primary-subtag-lists.pdf",
+   "value": "language primary subtag lists",
+   "what": "languages de (639-1), haw (639-2), yue (639-3) and xq (in none)",
+   "checker_same": true
+  },
+  {
+   "file": "025-language-primary-subtag-lists.pdf",
+   "value": "language primary subtag lists",
+   "what": "languages de (639-1), haw (639-2), yue (639-3) and xq (in none)",
+   "checker_same": true
+  },
+  {
+   "file": "026-invalid-parent-set.pdf",
+   "value": "invalid parent set",
+   "what": "a P tag directly inside a Table, and inside a Div",
+   "checker_same": true
+  },
+  {
+   "file": "027-invalid-parent-set.pdf",
+   "value": "invalid parent set",
+   "what": "a P tag directly inside a Table, and inside a Div",
+   "checker_same": true
+  },
+  {
+   "file": "028-inappropriate-parent-set.pdf",
+   "value": "inappropriate parent set",
+   "what": "a P tag inside an H1",
+   "checker_same": true
+  },
+  {
+   "file": "029-inline-parent-set.pdf",
+   "value": "inline parent set",
+   "what": "a P tag inside a Span, without and with Placement Block",
+   "checker_same": true
+  },
+  {
+   "file": "030-inline-parent-set.pdf",
+   "value": "inline parent set",
+   "what": "a P tag inside a Span, without and with Placement Block",
+   "checker_same": true
+  },
+  {
+   "file": "031-document-not-root-severity.pdf",
+   "value": "document not root severity",
+   "what": "a Document tag inside a Sect",
+   "checker_same": true
+  },
+  {
+   "file": "032-heading-skip-rule.pdf",
+   "value": "heading skip rule",
+   "what": "H1 followed by H2, H3 and H1",
+   "checker_same": true
+  },
+  {
+   "file": "033-heading-skip-rule.pdf",
+   "value": "heading skip rule",
+   "what": "H1 followed by H2, H3 and H1",
+   "checker_same": true
+  },
+  {
+   "file": "034-heading-skip-rule.pdf",
+   "value": "heading skip rule",
+   "what": "H1 followed by H2, H3 and H1",
+   "checker_same": true
+  },
+  {
+   "file": "035-bookmarks-without-headings-reported.pdf",
+   "value": "bookmarks without headings reported",
+   "what": "a document with lowercase text and no headings; looked for a 'Bookmarks' finding",
+   "checker_same": true
+  },
+  {
+   "file": "036-tag-selection-rule.pdf",
+   "value": "tag selection rule",
+   "what": "a box over the centre of the word, a box over its left edge only, a box beside it",
+   "checker_same": true
+  },
+  {
+   "file": "037-tag-selection-rule.pdf",
+   "value": "tag selection rule",
+   "what": "a box over the centre of the word, a box over its left edge only, a box beside it",
+   "checker_same": true
+  },
+  {
+   "file": "038-tag-selection-rule.pdf",
+   "value": "tag selection rule",
+   "what": "a box over the centre of the word, a box over its left edge only, a box beside it",
+   "checker_same": true
+  },
+  {
+   "file": "039-undo-depth.pdf",
+   "value": "undo depth",
+   "what": "made 40 changes, then pressed Undo until it stopped",
+   "checker_same": true
+  },
+  {
+   "file": "040-placement-enum-Block.pdf",
+   "value": "placement enum Block",
+   "what": "Fix Placement on a Figure in a Sect; read the Placement it wrote",
+   "checker_same": true
+  },
+  {
+   "file": "041-block-element-in-inline-parent-allowed-when.pdf",
+   "value": "block element in inline parent allowed when",
+   "what": "a P tag inside a Span, without and with Placement Block",
+   "checker_same": true
+  },
+  {
+   "file": "042-block-element-in-inline-parent-allowed-when.pdf",
+   "value": "block element in inline parent allowed when",
+   "what": "a P tag inside a Span, without and with Placement Block",
+   "checker_same": true
+  },
+  {
+   "file": "043-inline-element-in-grouping-parent-allowed-when.pdf",
+   "value": "inline element in grouping parent allowed when",
+   "what": "a Span tag directly inside a Sect, without and with Placement Block",
+   "checker_same": true
+  },
+  {
+   "file": "044-inline-element-in-grouping-parent-allowed-when.pdf",
+   "value": "inline element in grouping parent allowed when",
+   "what": "a Span tag directly inside a Sect, without and with Placement Block",
+   "checker_same": true
+  },
+  {
+   "file": "045-remove-all-containers-scope.pdf",
+   "value": "remove all containers scope",
+   "what": "Remove All Containers on a page with one tagged and one artifact container",
+   "checker_same": true
+  },
+  {
+   "file": "046-remove-artifacts-keeps-content.pdf",
+   "value": "remove artifacts keeps content",
+   "what": "Remove Artifacts on an artifact text",
+   "checker_same": true
+  },
+  {
+   "file": "047-artifact-non-tagged-grouping.pdf",
+   "value": "artifact non-tagged grouping",
+   "what": "two untagged texts, a tagged one, then one more untagged",
+   "checker_same": true
+  },
+  {
+   "file": "048-fix-placement-targets.pdf",
+   "value": "fix placement targets",
+   "what": "Fix Placement with a Figure in a Sect (grouping) and one in a P (not grouping)",
+   "checker_same": true
+  },
+  {
+   "file": "049-insert-spaces-word-break-characters.pdf",
+   "value": "insert spaces word-break characters",
+   "what": "tagged text: a gap after 'well-' (hyphen), after 'good', and a line break after 'known'",
+   "checker_same": true
+  },
+  {
+   "file": "050-insert-spaces-defaults.pdf",
+   "value": "insert spaces defaults",
+   "what": "defaults 25/50/70/500 %, built-in font off; gaps of 0.5, 0.8, 1.5, 5 and 7 spaces",
+   "checker_same": true
+  },
+  {
+   "file": "051-insert-spaces-without-a-font-space.pdf",
+   "value": "insert spaces without a font space",
+   "what": "tagged text in a font whose width table has no space, 1.5 of its missing-space widths apart",
+   "checker_same": true
+  },
+  {
+   "file": "052-fix-cid-to-gid-target.pdf",
+   "value": "fix cid to gid target",
+   "what": "Fix CID to GID Mapping on a page using an embedded CIDFontType2 without CIDToGIDMap",
+   "checker_same": true
+  },
+  {
+   "file": "053-toc-links-source-elements.pdf",
+   "value": "toc links source elements",
+   "what": "a TOCI inside a TOC inside a TOC, and a TOCI in a Div",
+   "checker_same": true
+  },
+  {
+   "file": "054-insert-spaces-scope.pdf",
+   "value": "insert spaces scope",
+   "what": "two pieces 1.5 spaces apart: tagged, untagged, artifact",
+   "checker_same": true
+  },
+  {
+   "file": "055-insert-spaces-scope.pdf",
+   "value": "insert spaces scope",
+   "what": "two pieces 1.5 spaces apart: tagged, untagged, artifact",
+   "checker_same": true
+  },
+  {
+   "file": "056-insert-spaces-scope.pdf",
+   "value": "insert spaces scope",
+   "what": "two pieces 1.5 spaces apart: tagged, untagged, artifact",
+   "checker_same": true
+  },
+  {
+   "file": "057-insert-spaces-decision.pdf",
+   "value": "insert spaces decision",
+   "what": "second piece without a gap, 7 pt and 5 pt below the first (12 pt text)",
+   "checker_same": true
+  },
+  {
+   "file": "058-insert-spaces-decision.pdf",
+   "value": "insert spaces decision",
+   "what": "second piece without a gap, 7 pt and 5 pt below the first (12 pt text)",
+   "checker_same": true
+  },
+  {
+   "file": "059-placement-inline-variants.pdf",
+   "value": "placement inline variants",
+   "what": "P in Span and Span in Sect, both with Placement Inline (files for comparing with the original)",
+   "checker_same": true
+  },
+  {
+   "file": "060-placement-inline-variants.pdf",
+   "value": "placement inline variants",
+   "what": "P in Span and Span in Sect, both with Placement Inline (files for comparing with the original)",
+   "checker_same": true
+  },
+  {
+   "file": "061-sample-document.pdf",
+   "value": "sample document",
+   "what": "TagCraft's built-in sample document",
+   "checker_same": true
+  },
+  {
+   "file": "062-insert-spaces-cases.pdf",
+   "value": "insert spaces cases",
+   "what": "Insert Spaces cases (file for comparing with the original)",
+   "checker_same": true
+  },
+  {
+   "file": "063-reset-zooms-targets.pdf",
+   "value": "reset zooms targets",
+   "what": "five links: explicit XYZ, GoTo XYZ, named XYZ, named FitH and explicit Fit destinations",
+   "checker_same": true
+  },
+  {
+   "file": "064-table-regularity-cases.pdf",
+   "value": "table regularity cases",
+   "what": "tables: narrow first row, wide first row, a fitting RowSpan, a RowSpan past the end",
+   "checker_same": true
+  },
+  {
+   "file": "065-text-rendering-modes-contrast.pdf",
+   "value": "text rendering modes contrast",
+   "what": "the same four lines on one page, for comparing with the original",
+   "checker_same": true
+  }
+ ],
+ "tools": [
+  {
+   "file": "045-remove-all-containers-scope.pdf",
+   "same": true,
+   "tagcraft": "2 marked-content containers were unwrapped; the page content was kept."
+  },
+  {
+   "file": "046-remove-artifacts-keeps-content.pdf",
+   "same": true,
+   "tagcraft": "1 artifacts were unmarked; their content is now untagged."
+  },
+  {
+   "file": "047-artifact-non-tagged-grouping.pdf",
+   "same": true,
+   "tagcraft": "2 runs of untagged content were marked as artifacts."
+  },
+  {
+   "file": "048-fix-placement-targets.pdf",
+   "same": true,
+   "tagcraft": "Placement set to Block on 1 elements."
+  },
+  {
+   "file": "049-insert-spaces-word-break-characters.pdf",
+   "same": true,
+   "tagcraft": "2 spaces inserted on 1 pages."
+  },
+  {
+   "file": "050-insert-spaces-defaults.pdf",
+   "same": true,
+   "tagcraft": "7 spaces inserted on 1 pages."
+  },
+  {
+   "file": "051-insert-spaces-without-a-font-space.pdf",
+   "same": true,
+   "tagcraft": "1 spaces inserted on 1 pages."
+  },
+  {
+   "file": "052-fix-cid-to-gid-target.pdf",
+   "same": true,
+   "tagcraft": "CIDToGIDMap set to Identity in 1 Type 2 CID font."
+  },
+  {
+   "file": "053-toc-links-source-elements.pdf",
+   "same": true,
+   "tagcraft": "No entries could be matched to a heading. No matching heading for: 11 0 \"Intro 2\"."
+  },
+  {
+   "file": "054-insert-spaces-scope.pdf",
+   "same": true,
+   "tagcraft": "1 spaces inserted on 1 pages."
+  },
+  {
+   "file": "055-insert-spaces-scope.pdf",
+   "same": true,
+   "tagcraft": "No missing spaces were found."
+  },
+  {
+   "file": "056-insert-spaces-scope.pdf",
+   "same": true,
+   "tagcraft": "No missing spaces were found."
+  },
+  {
+   "file": "057-insert-spaces-decision.pdf",
+   "same": true,
+   "tagcraft": "1 spaces inserted on 1 pages."
+  },
+  {
+   "file": "058-insert-spaces-decision.pdf",
+   "same": true,
+   "tagcraft": "No missing spaces were found."
+  },
+  {
+   "file": "062-insert-spaces-cases.pdf",
+   "same": true,
+   "tagcraft": "15 spaces inserted on 1 pages."
+  },
+  {
+   "file": "063-reset-zooms-targets.pdf",
+   "same": true,
+   "tagcraft": "Zoom reset on 3 link destinations: following a link now keeps the reader's zoom."
+  }
+ ]
+}

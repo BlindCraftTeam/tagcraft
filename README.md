@@ -1,0 +1,72 @@
+# TagCraft – PDF accessibility editor for Linux
+
+A Linux rebuild of the core of axesPDF 2.5.3: open a PDF, see and edit its tag tree,
+fix properties (alternative text, language, title…), run PDF/UA, WCAG and quality checks,
+use the repair tools, and save.
+
+**Compared with the original:** see [docs/FEATURES.md](docs/FEATURES.md) – every command of
+the original and where it is in TagCraft.
+
+**AI assistants:** `tagcraft --mcp` is an MCP server for Claude Code, Claude Desktop and other
+MCP clients; see [docs/MCP.md](docs/MCP.md).
+
+**New here? Read the Getting Started manual** – installation, a tour of the window and
+step-by-step workflows with screenshots. Open `docs/MANUAL.html` (one file with every
+picture inside; in the app: ? → User Manual). Its editable source is
+[docs/MANUAL.md](docs/MANUAL.md); after changing it, run
+`./target/release/tagcraft --write-manual docs/MANUAL.html docs/MANUAL.md`.
+
+## Run
+
+    ./target/release/tagcraft [file.pdf]
+
+Build (uses the Rust toolchain kept in `.toolchain/`, run on the host system):
+
+    ./cargo.sh build --release
+    ./cargo.sh test
+
+Install for your user (no sudo; builds first if needed): `sh packaging/install.sh` — then start
+TagCraft from the application menu, use Open With on a PDF, or run `~/.local/bin/tagcraft file.pdf`.
+Remove with `sh packaging/install.sh --uninstall`. `./run.sh [file.pdf]` starts the project's build
+as you, outside the Craft Anything sandbox.
+
+Other options: `--measure-mechanics` measures this build against every value in
+mechanics.json and writes mechanics-measured.json (see MECHANICS.md); `--check file.pdf` prints the checker's findings; `--screenshot out.png`
+draws the window (with the sample document when no file is given) and saves a picture.
+
+## Screen readers
+
+The interface is exposed to Orca through AccessKit/AT-SPI: buttons, check boxes, the
+checker results, every tag in the tree ("H1 tag, level 2, collapsed: …") and the page view.
+Keyboard: Tab moves between controls; in the tag tree Up/Down move, Right/Left open and
+close, Enter or Space selects; Ctrl+O open, Ctrl+S save, Ctrl+Z undo, F5 re-check,
+Page Up/Down change page.
+
+## Where things are
+
+- Top: the File menu, the ribbon tabs Logical Structure, Content, Font, Extras and Viewer
+  with the original's groups and buttons in the original's order (each button a picture above
+  its name), and the ? Help menu at the right.
+- Left: Logical Structure Tree (search, insert, delete, move, indent, enclose, drag and drop,
+  right-click menu).
+- Right: one panel with tabs on its edge: Properties, Settings (title, language, viewer
+  options), Checker (PDF/UA, WCAG, Quality), Rolemap, Destinations.
+- Bottom: Preview (reading order).
+- Tag Selection tool (Viewer › Tools): draw a box on the page to tag or artifact what it touches.
+
+Added in TagCraft: **OCR Text in Images** (Content tab) reads scanned pages and pictures of text
+with the Tesseract OCR engine, which is compiled into TagCraft from `third_party/` (English
+built in, other languages downloadable from the dialog), and tags the text. The first build
+compiles Tesseract and Leptonica with CMake and a C++ compiler (a few minutes).
+
+See MECHANICS.md for what came from the original and how it was checked: all 65 test PDFs
+give the same checker results in the original (run under Wine) and in TagCraft, and all 16
+tool results are the same.
+
+## License
+
+TagCraft is licensed under the Apache License 2.0 (see [LICENSE](LICENSE)). Bundled
+third-party parts keep their own licenses: Tesseract (Apache-2.0) and Leptonica (BSD-2-Clause)
+in `third_party/`, the Phosphor icon fonts (MIT, `assets/icons/LICENSE.txt`) and the English
+Tesseract language data (Apache-2.0, `assets/tessdata/`). Where each came from is listed in
+[third_party/README.md](third_party/README.md).

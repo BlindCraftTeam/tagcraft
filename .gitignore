@@ -1,0 +1,11 @@
+# Build output
+/target/
+
+# Local Rust toolchain (cargo.sh uses it; not part of the source)
+/.toolchain/
+
+# Run of the original program under Wine: holds the original's commercial binaries
+/.original-run/
+
+# Development screenshots
+/shots/

@@ -1,0 +1,253 @@
+{
+ "version": 1,
+ "values": [
+  {
+   "name": "contrast ratio normal text",
+   "group": "wcag contrast",
+   "value": 4.5,
+   "unit": "ratio",
+   "source": "method 0x06003248 IL_0066 (uPrSyUCvrXq2S6sAcIGS::DHPCvYm1aRW)"
+  },
+  {
+   "name": "contrast ratio large text",
+   "group": "wcag contrast",
+   "value": 3.0,
+   "unit": "ratio",
+   "source": "method 0x06003248 IL_0058"
+  },
+  {
+   "name": "large text size",
+   "group": "wcag contrast",
+   "value": 18,
+   "unit": "pt",
+   "source": "method 0x06003248 IL_002f"
+  },
+  {
+   "name": "large text size bold",
+   "group": "wcag contrast",
+   "value": 14,
+   "unit": "pt",
+   "source": "method 0x06003248 IL_003d"
+  },
+  {
+   "name": "contrast sample coverage minimum",
+   "group": "wcag contrast",
+   "value": 0.45,
+   "source": "method 0x06003248 IL_015b"
+  },
+  {
+   "name": "contrast sample grid",
+   "group": "wcag contrast",
+   "value": "3x3 at centre +/- quarter size, weights 1-2-1/2-3-2/1-2-1",
+   "source": "method 0x0600324a (rGKCvZAfctv)"
+  },
+  {
+   "name": "contrast page bitmap resolution",
+   "group": "wcag contrast",
+   "value": 1,
+   "unit": "px/pt",
+   "source": "method 0x06003e7b (Kl7dwXmB1Gb), RenderText=false"
+  },
+  {
+   "name": "artifacted body margin",
+   "group": "quality checks",
+   "value": 0.15,
+   "unit": "page height",
+   "source": "zNR9YACLbRgaavnk9MZl::OnPageStart ldc.r8 0.15"
+  },
+  {
+   "name": "generated text pattern 1",
+   "group": "quality checks",
+   "value": "drive letter, file:/ or computer-name\\\\ prefix",
+   "source": "RTAkReCLCY2AFHpyLFsA::.cctor IL_000a"
+  },
+  {
+   "name": "generated text pattern 2",
+   "group": "quality checks",
+   "value": "^[^\\s]*\\.[a-zA-Z0-9]{3,4}$",
+   "source": "RTAkReCLCY2AFHpyLFsA::.cctor IL_0039"
+  },
+  {
+   "name": "tagged to artifacted ratio check",
+   "group": "quality checks",
+   "value": false,
+   "source": "no caller of Resources::get_CheckFailTaggedArtifactedTextRatio (0x060035b1)"
+  },
+  {
+   "name": "lowercase start check",
+   "group": "quality checks",
+   "value": false,
+   "source": "no caller of get_CheckWarnMarkedContentStartsWithCapitalLetter"
+  },
+  {
+   "name": "language syntax",
+   "group": "pdf/ua checks",
+   "value": "^[a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*$",
+   "source": "uR9TvBdjUlwlwZoBcjTw::.cctor"
+  },
+  {
+   "name": "language primary subtag lists",
+   "group": "pdf/ua checks",
+   "value": "ISO 639-1 (183), 639-2 (482), 639-3 (7920)",
+   "source": "uR9TvBdjUlwlwZoBcjTw::OnDocumentStart 0x06003b97 IL_0134 switch"
+  },
+  {
+   "name": "invalid parent set",
+   "group": "structure rules",
+   "value": "TOC, Table, TR, THead, TBody, TFoot, L, Ruby, Warichu",
+   "source": "wdQijcNNPoBSJZ5d254L::.cctor field S8wNNoVUqaF"
+  },
+  {
+   "name": "inappropriate parent set",
+   "group": "structure rules",
+   "value": "H, H1-H6, P",
+   "source": "wdQijcNNPoBSJZ5d254L::.cctor field H36NNIb7vMT"
+  },
+  {
+   "name": "inline parent set",
+   "group": "structure rules",
+   "value": "Span, Quote, Note, Reference, BibEntry, Code, Link, Annot, Ruby, Warichu, RB, RT, RP, WT, WP",
+   "source": "wdQijcNNPoBSJZ5d254L::.cctor field QDQNNsWMbZT"
+  },
+  {
+   "name": "document not root severity",
+   "group": "structure rules",
+   "value": "warning",
+   "source": "WApP25dCDpVTQ7cAXg5T::EXndw2cCbHs"
+  },
+  {
+   "name": "heading skip rule",
+   "group": "structure rules",
+   "value": "level <= previous or previous + 1",
+   "source": "IwogkZdBQBBYbGeq9pte::OnStructureElementStart IL_0051-IL_0071"
+  },
+  {
+   "name": "bookmarks without headings reported",
+   "group": "wcag checks",
+   "value": false,
+   "source": "WJ107ACokVBawrYYmeNA::OnDocumentEnd"
+  },
+  {
+   "name": "zoom steps",
+   "group": "viewer",
+   "value": "10,25,50,75,100,125,150,200,400,500 %, Fit Page, Fit Page Width",
+   "source": "MainForm resources barButtonItem17-28"
+  },
+  {
+   "name": "pixels per point at 100 %",
+   "group": "viewer",
+   "value": 1.0,
+   "unit": "px/pt",
+   "source": "100% sets zoom cyCT14gL1X6gM9q3Lbn::B3xdTtPLW37 = 1.0; the viewer only scales by DeviceDpi/96 (WACx8rAgQtB948L119r::Ud96cMIgYO); the original under Wine shows a 595 pt page 595 px wide at 100 % (.original-run/shots/z100.png)"
+  },
+  {
+   "name": "tag selection rule",
+   "group": "tools",
+   "value": "any overlap: every object whose bounds touch the box",
+   "source": "dZShA1B31XgCe76e8Bm::ryrlQNOjMI -> GetSelectionByFrame(frame, mode 1) -> PpHq7pMpfdUw9HCFdvZL::s17MidjR5Lr (intersects; mode 0 = contained, 2 = more than half)"
+  },
+  {
+   "name": "undo depth",
+   "group": "editing",
+   "value": 30,
+   "source": "TagCraft only: the original has no Undo command (its 67 ribbon commands, read from the original running under Wine with tools/original-host.cs); 30 is TagCraft's own limit (model.rs UNDO_DEPTH)"
+  },
+  {
+   "name": "placement enum Block",
+   "group": "structure rules",
+   "value": 1,
+   "source": "Kq6H1GCr5yjaZbgfLor::ukIdK7XFEe 0x060000e4 (Block=1, Inline=2, Start=3, End=4, Before=5)"
+  },
+  {
+   "name": "block element in inline parent allowed when",
+   "group": "structure rules",
+   "value": "never: reported even with Placement = Block (run against the original in Wine)",
+   "source": "PTag 0x06003a55 IL_01cd; base lnJrsJd1PvNAJdZ5vnFv::EXndw2cCbHs"
+  },
+  {
+   "name": "inline element in grouping parent allowed when",
+   "group": "structure rules",
+   "value": "Placement = Block",
+   "source": "LDft8Ad1bHduKxQXyAxq::EXndw2cCbHs"
+  },
+  {
+   "name": "remove all containers scope",
+   "group": "tools",
+   "value": "marked-content containers on every page; structure tree untouched",
+   "source": "A3JdeHJUtN7MvicWcrO::nnZJKscLBP 0x06000463"
+  },
+  {
+   "name": "remove artifacts keeps content",
+   "group": "tools",
+   "value": true,
+   "source": "bfGCKFJu415jUUf5Fme::yqPJi7R7sv 0x06000466 (Detach)"
+  },
+  {
+   "name": "artifact non-tagged grouping",
+   "group": "tools",
+   "value": "one Artifact container per run of untagged objects",
+   "source": "QCrlqvEPrRY76mgPaCI::hdOENGDJ0Y / eT5EdK2cB5 0x06000428"
+  },
+  {
+   "name": "fix placement targets",
+   "group": "tools",
+   "value": "Figure, Formula, Form, Note in a grouping parent without Placement -> Block",
+   "source": "uvLxeFEsINfOAQupcdC::RXZEot2YFB 0x06000452"
+  },
+  {
+   "name": "insert spaces word-break characters",
+   "group": "font tools",
+   "value": "U+0020 U+00A0 U+1680 U+2000-U+200B U+202F U+3000 U+00AD U+002D",
+   "source": "rQkkFIEz73t3sJYcaQP .cctor regex [\\u0020\\u00a0\\u1680\\u2000-\\u200b\\u202f\\u3000\\u00ad\\u002d]"
+  },
+  {
+   "name": "insert spaces option range",
+   "group": "font tools",
+   "value": "missing width 0-100, base line 0-100, truncation 0-100, extent 0-1000",
+   "unit": "percent",
+   "source": "dialog sfaOC4tYurZwmuCW6mV::onGtZ33bVi, RepositoryItemSpinEdit.MaxValue 100/100/100/1000 (spinEdit1..4)"
+  },
+  {
+   "name": "insert spaces defaults",
+   "group": "font tools",
+   "value": "missing space width 25 % of height, base line displacement 50 % of height, truncation 70 % of space width, extent 500 % of space width, built-in font off",
+   "source": "read from the original running under Wine: spinEdit1=25%, spinEdit2=50%, spinEdit3=70%, spinEdit4=500%, UseArialFontCheckBox off; meaning from rQkkFIEz73t3sJYcaQP::fwRJlN6trb 0x0600045F / elSJd3Jg4l 0x0600045A"
+  },
+  {
+   "name": "insert spaces without a font space",
+   "group": "font tools",
+   "value": "the space character is added anyway, its width counted as the missing space width (original: byte 32 appended, seen under Wine, file 057)",
+   "source": "original under Wine, test file 057 (P with F3)"
+  },
+  {
+   "name": "fix cid to gid target",
+   "group": "font tools",
+   "value": "embedded CIDFontType2 without a valid CIDToGIDMap -> /Identity",
+   "source": "handler LQrUevIgwd 0x0600050B -> tW0LPwEOE3O0aJjpKm8::exMdVgTH6aj, j2kEvQT3N9 (walks every font), LkfE4Zyboe"
+  },
+  {
+   "name": "toc links source elements",
+   "group": "tools",
+   "value": "every TOCI inside TOC (nested TOCs followed)",
+   "source": "handler nSxUSSoFHn 0x060004FF -> nxgBuID8QuasKgQex1Y::exMdVgTH6aj 'TOC', qqmDkv223J 'TOCI'/'TOC'"
+  },
+  {
+   "name": "insert spaces scope",
+   "group": "font tools",
+   "value": "tagged text only (marked content with an MCID, not artifacts), every string of Tj/TJ in content order, across tags and lines",
+   "source": "original under Wine: untagged files 048-051 unchanged, tagged file 057 changed"
+  },
+  {
+   "name": "insert spaces decision",
+   "group": "font tools",
+   "value": "space when the base line moves more than the displacement limit, or the gap is over truncation % of a space and under a space plus extent %",
+   "source": "rQkkFIEz73t3sJYcaQP::fwRJlN6trb 0x0600045F (Math.Max/Abs, GEBbVRlIM2, T3rb91X3AP), confirmed on file 057"
+  },
+  {
+   "name": "contrast text rendering modes",
+   "group": "wcag contrast",
+   "value": "Tr 0: fill colour; Tr 1 and 2: stroke colour; Tr 3 (invisible) and 4-7 (clipping): not checked",
+   "source": "uPrSyUCvrXq2S6sAcIGS::OnText IL_0054-IL_006f (mode 3 skipped), IL_00cc-IL_012c (1-2 stroke colour jVoNPQ77oVJ, 0 fill colour HqRNPBfjinl, others skipped)"
+  }
+ ]
+}

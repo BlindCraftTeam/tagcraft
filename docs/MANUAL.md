@@ -1,0 +1,626 @@
+# TagCraft – Getting Started
+
+TagCraft checks and repairs the accessibility of PDF files on Linux. It shows a PDF's
+**tags** (the hidden structure that tells a screen reader "this is a heading, this is a
+list, this picture means …"), lets you edit them, and tests the file against **PDF/UA**,
+**WCAG** and a set of quality rules.
+
+**Where to find this manual:** in TagCraft, click the **?** button at the top right of the
+window and choose **User Manual**; it opens in its own window inside TagCraft, with all
+screenshots. **Contents** jumps back to the
+chapter list, **Open as web page** hands it to your program for web pages, and **Copy file
+location** copies where the file is. After installing, the same page is the file
+`~/.local/share/doc/tagcraft/MANUAL.html`, and in the TagCraft folder it is
+`docs/MANUAL.html`. That one file holds every picture, so you can open it in any program
+or copy it anywhere. (`MANUAL.md` is the editable source; its pictures are separate files
+in the `images` folder beside it.)
+
+![The Help menu under the ? button: User Manual, Product Information, Open sample document](images/help.png)
+
+All screenshots in this manual show the built-in sample document, a two-page garden
+newsletter with typical mistakes left in on purpose. You can open it yourself from
+**? → Open sample document** and follow along.
+
+---
+
+## Contents
+
+1. [Install and start](#1-install-and-start)
+2. [The window at a glance](#2-the-window-at-a-glance)
+3. [Workflow A – Check a PDF](#3-workflow-a--check-a-pdf)
+4. [Workflow B – Fix document settings (title, language, PDF/UA)](#4-workflow-b--fix-document-settings)
+5. [Workflow C – Add alternative text to pictures](#5-workflow-c--add-alternative-text-to-pictures)
+6. [Workflow D – Edit the tag tree](#6-workflow-d--edit-the-tag-tree)
+7. [Workflow E – Tag content by drawing a box](#7-workflow-e--tag-content-by-drawing-a-box)
+8. [Workflow F – Custom tags and the role map](#8-workflow-f--custom-tags-and-the-role-map)
+9. [Workflow G – Clean-up and repair tools](#9-workflow-g--clean-up-and-repair-tools)
+10. [Workflow H – Bookmarks, destinations and links](#10-workflow-h--bookmarks-destinations-and-links)
+11. [Check the reading order with Preview](#11-check-the-reading-order-with-preview)
+12. [Save your work](#12-save-your-work)
+13. [Using TagCraft with Orca and the keyboard](#13-using-tagcraft-with-orca-and-the-keyboard)
+14. [A complete example, start to finish](#14-a-complete-example-start-to-finish)
+15. [Command line and troubleshooting](#15-command-line-and-troubleshooting)
+
+---
+
+## 1. Install and start
+
+TagCraft installs for your own user account only. It needs no administrator password and
+puts nothing outside your home folder.
+
+**Install** – open a terminal in the TagCraft folder and run:
+
+    sh packaging/install.sh
+
+This builds the program (the first time takes a few minutes), then installs:
+
+| What | Where |
+|---|---|
+| The program | `~/.local/bin/tagcraft` |
+| The application-menu entry | `~/.local/share/applications/tagcraft.desktop` |
+| The icon (all sizes) | `~/.local/share/icons/hicolor/…/tagcraft.png` and `.svg` |
+
+**Start** – any of these:
+
+- Open your application menu and choose **TagCraft** (under Office).
+- In your file manager, right-click a PDF → **Open With** → **TagCraft**.
+- In a terminal: `tagcraft my-file.pdf` (or `~/.local/bin/tagcraft my-file.pdf`).
+- Without installing: `./run.sh my-file.pdf` from the TagCraft folder.
+
+**Remove** – `sh packaging/install.sh --uninstall` deletes exactly the files listed above.
+
+When TagCraft starts without a file you see the start screen:
+
+![Start screen with no document open](images/start.png)
+
+Click **Open PDF…** (or press **Ctrl+O**), click **Open the sample document**, or simply
+drag a PDF file from your file manager onto the window.
+
+---
+
+## 2. The window at a glance
+
+![Main window with the sample document](images/overview.png)
+
+| Area | What it does |
+|---|---|
+| **Ribbon** (top) | **File** opens the file menu; the tabs **Logical Structure**, **Content**, **Font**, **Extras** and **Viewer** each show a row of buttons, sorted into named groups. Every button has a picture above its name. **?** at the far right opens the Help menu. If a tab has more buttons than fit, scroll it sideways. |
+| **Logical Structure Tree** (left) | Every tag in the document, in reading order, laid out as in the original program: each tag with a green-framed icon and its type (H1, P, Figure, Table…), and inside it its page content. Editing buttons at the top, **Search Tag** at the bottom. |
+| **Page view** (middle) | The PDF page. Click something on the page to select its tag in the tree. |
+| **Side panel** (right) | Five tabs on its right edge: **Properties** of the selected tag, document **Settings**, the **Checker** results, the **Rolemap**, and named **Destinations**. |
+| **Preview** (bottom) | Click it to see how a screen reader will read the document. |
+| **Status bar** (very bottom) | What the last action did (left) and the overall check result (right). |
+
+The title bar shows the document's name. A dot after it (for example
+*Sample document •*) means there are unsaved changes.
+
+**File menu:** Open, Close, Save, Save as..., Undo, Product Information, License
+Information, Quit.
+
+![The File menu](images/filemenu.png)
+
+**Viewer tab:** **Previous** / page number / **Next** (Navigation) · **Zoom Out**,
+**Zoom In**, **Zoom** (a menu of 10 % to 500 %, Fit Page and Fit Page Width) and
+**Page Width** (Zoom) · **Tag Selection**, **Table** and **Show tags on page**, which draws
+a labelled box around every tagged item (Tools). At 100 % a page is shown at the same size
+as in the original program: one screen pixel for each point of the page.
+
+![Viewer ribbon tab](images/viewer.png)
+
+---
+
+## 3. Workflow A – Check a PDF
+
+The checker runs by itself every time you open a file. After you change something it says
+*"The document changed: press Refresh to check it again."*
+
+1. Open the PDF.
+2. Click the **Checker** tab on the right edge of the window. The status bar at the very
+   bottom gives the verdict, for example *"This PDF contains errors: only partially
+   accessible."*
+3. The results are a tree with three branches, **PDF/UA**, **WCAG** and **Quality**, each
+   with the number of findings in the **Count** column: ✕ for errors, ⚠ for warnings, ✓ for
+   checks that passed. Click the ▸ arrow in front of a line to open it.
+4. Below the tree, tick or untick **PDF/UA**, **Quality** and **WCAG** to choose which sets
+   run, and choose **With Contrast** or **Without Contrast** for the WCAG colour-contrast
+   check. **AI** stays grey (see the feature list). Press **Refresh** or **F5** to run the
+   checks again.
+
+![The Checker tab with its results tree](images/checker.png)
+
+5. The branches go from topic (for example *Logical Structure*) to check
+   (*Alternative text for figures*) to each finding with its message.
+6. **Click a finding** to jump to the tag that causes it: the tag is selected in the tree,
+   shown on the page and opened in Properties.
+
+The **WCAG** branch orders the findings by WCAG principle and success criterion
+(1 Perceivable → 1.1 Text Alternatives → 1.1.1 Non-text Content, and so on):
+
+![WCAG results](images/wcag.png)
+
+The **Quality** branch lists things that are allowed but probably wrong, such as a
+document whose first heading isn't H1, alternative text or a title that looks
+machine-generated (for example a file name like `image001.png`), a Caption in the wrong
+place, or text tagged as an artifact in the middle of the page:
+
+![Quality results](images/quality.png)
+
+The checker's rules, messages and counts are the original program's: all 62 test files
+TagCraft was measured with give the same results in both programs (see `MECHANICS.md`).
+
+**Tip:** work through PDF/UA first. Most WCAG findings disappear with it.
+
+---
+
+## 4. Workflow B – Fix document settings
+
+Three errors show up in almost every untreated PDF: no title, no document language, and
+no PDF/UA identifier. All three are fixed in **Settings** on the right.
+
+![Settings tab](images/settings.png)
+
+1. Click the **Settings** tab in the right panel.
+2. **Title** – type the document's real title (not the file name) and press **Enter** or
+   click elsewhere.
+3. **Document language** – type a language tag such as `en-US`, `de-DE` or `fr-FR`, or
+   click one of the **Common languages** buttons. TagCraft warns you if the tag doesn't
+   look valid.
+4. **PDF/UA** – if it says *identifier missing*, go to the **Extras** ribbon tab and
+   click **Add PDF/UA identifier**.
+5. Under **User Interface**, set **Display in window title** to **Document title**.
+   PDF/UA requires this so that PDF readers show the title instead of the file name.
+6. The other options (**Navigation Tab**, **Page Layout**, window options) only change how
+   PDF readers open the file. They don't affect accessibility checks.
+
+The checker updates straight away; the title, language and identifier errors disappear.
+
+---
+
+## 5. Workflow C – Add alternative text to pictures
+
+Every picture that carries meaning needs a short description (alternative text). A
+screen reader reads it instead of the picture.
+
+1. Click the picture on the page, or click its **Figure** tag in the tree, or click the
+   *"Alternative text missing for Figure"* line in the checker.
+2. The right panel switches to **Properties**. A red line says
+   *"This element needs alternative text."*
+3. Type the description into **Alternative Text** and press **Enter** or click elsewhere.
+
+![A Figure with alternative text filled in](images/alttext.png)
+
+The tree now shows *"Alt: …"* next to the Figure, and *Alternative Descriptions* turns
+green in the checker.
+
+**Good alternative text** says what the picture means in this document, in one sentence,
+without "image of". If a picture is pure decoration, don't describe it: make it an
+artifact instead (see [Workflow E](#7-workflow-e--tag-content-by-drawing-a-box)).
+
+### Other fields in Properties
+
+![Properties of a selected tag](images/properties.png)
+
+| Field | Use it for |
+|---|---|
+| **Structure Type** | Change the tag type (for example P → H2). |
+| **Role** | The standard type a custom tag stands for (read-only here; set in Rolemap). |
+| **Title, ID** | Optional name and identifier for the tag. |
+| **Language** | Only when this part is in another language than the document. |
+| **Alternative Text** | Description for figures, formulas and links. |
+| **Actual Text** | The exact text a screen reader should read instead of the content (for example for a word drawn as an image, or a ligature). |
+| **Expansion Text** | The spoken form of an abbreviation, for example "Doctor" for "Dr.". |
+| **Layout → Placement** | *Block* or *Inline*. Figures, formulas and forms directly inside sections or other grouping tags must be *Block*. |
+| **Bounding Box** | Position of a figure on the page. **From content** fills it in automatically. |
+| **Table** (for TH/TD) | Scope, headers, row/column span. |
+
+---
+
+## 6. Workflow D – Edit the tag tree
+
+The tree is where you give the document its structure. It looks like the original
+program's tree. Click the ▸ arrow to open a tag and see what it holds:
+
+- **tags** have a green-framed icon and their type, for example *H1* or *P*; point at one to
+  see its text (and its role, for a custom tag);
+- **Marked Content (P)** rows (orange frame) are the pieces of the page a tag owns, named after
+  the tag written in the page; open one to see the page objects in it: text in quotes
+  ("Spring at the Garden"), *Path* for drawings, *Image* for pictures;
+- **Link Annotation** (or another annotation type) is a link or note the tag owns.
+
+![Opened tree: a table with rows, header cells and data cells](images/tree.png)
+
+### Selecting
+
+- **Click** a tag to select it. **Ctrl+click** adds or removes tags from the selection.
+- **Search Tag** (below the tree) filters by tag type or text, for example `Figure` or
+  `garden`.
+- Clicking on the page selects the tag of what you clicked.
+
+### Buttons above the tree
+
+| Button | What it does |
+|---|---|
+| **+ Insert** | Adds a new tag after the selected one (see below). |
+| **Delete** | Removes the selected tag; its content and children move up to its parent. |
+| **Up / Down** | Moves the tag before or after its neighbour. |
+| **Indent** | Makes the tag a child of the tag above it. |
+| **Outdent** | Moves the tag one level up, after its parent. |
+| **Enclose** | Wraps all selected tags in a new tag (for example several P tags in a Sect). |
+
+![Insert new tag dialog](images/insert.png)
+
+In the **Insert** dialog, choose the structure type from the list or type any name into
+the box next to it, then click **OK**.
+
+### Drag and drop
+
+Drag a tag with the mouse and drop it on another one:
+
+- dropped on the **upper edge** of a row → placed **before** it (a blue line shows),
+- on the **lower edge** → placed **after** it,
+- in the **middle** → placed **inside** it (the row gets a blue frame).
+
+### Right-click menu
+
+Right-click a tag for more options:
+
+- **Insert new tag** → Before / After / Subordinated (inside).
+- **Delete** → **Upmost tags** (remove only the tag, keep what's inside) or
+  **Tags and content** (remove the tag and everything inside it from the structure –
+  TagCraft asks for confirmation).
+- **Enclose elements** → based on tag order, or on the order you selected them in.
+- **Change type…**
+- **Expand all below** / **Collapse**.
+
+**Undo:** every change can be undone with **File → Undo** or **Ctrl+Z**, up to the last
+30 changes. Each tool counts as one change, however much it changed. (The original
+program has no Undo; this is a TagCraft addition.)
+
+---
+
+## 7. Workflow E – Tag content by drawing a box
+
+Use this for untagged PDFs, or for content that ended up in the wrong tag.
+
+1. Click **Tag Selection** on the **Viewer** tab (Tools group). The button stays
+   highlighted while the tool is on.
+
+   ![Tag Selection tool switched on](images/tagtool.png)
+
+2. On the page, **drag a box** over the content you want to tag. As in the original
+   program, everything the box **touches** counts, even if the box covers only part of it.
+3. A dialog asks what to do with that content:
+
+   ![Tag Selection dialog](images/tagregion.png)
+
+   - **Tag it as a structure element** – choose the type (P, H1, Figure…), then where
+     the new tag goes: inside the selected tag, after the selected tag, or at the end of
+     the document.
+   - **Mark it as an artifact** – for decoration, page numbers, running headers and
+     footers, background lines. Screen readers skip artifacts.
+
+4. Click **OK**. Content that was already tagged elsewhere moves into the new tag.
+5. Draw the next box, or click **Tag Selection** again to switch the tool off.
+
+**Tip:** tag in reading order (top to bottom, left column before right) and use
+"at the end of the document"; the tree then comes out in the right order.
+
+---
+
+## 8. Workflow F – Custom tags and the role map
+
+Many programs write their own tag names (for example `Heading4` or `Body Text`). A screen
+reader only understands the standard names, so every custom tag needs a **role**: the
+standard tag it stands for. In the tree, custom tags show their role after an arrow,
+for example *Volunteer days → H4*.
+
+![Rolemap tab](images/rolemap.png)
+
+- **Rolemap** tab (right panel): every custom type with its role. Change a role with the
+  drop-down, remove a mapping with ✕, add one with **+ Add**, then click **Apply**.
+- **Fix Roles** (Logical Structure tab) lists every custom tag in the document with a
+  suggested standard role, and removes mappings that wrongly remap standard tags:
+
+  ![Fix Rolemapping dialog](images/fixroles.png)
+
+- **Apply Standard Tags** (Logical Structure tab) goes further: it renames every custom
+  tag to its role, so the role map is no longer needed.
+- **Rename Tags** renames all tags of one type at once.
+
+---
+
+## 9. Workflow G – Clean-up and repair tools
+
+The ribbon has the same tabs, groups and buttons as the original program. Buttons that
+need more information first open a dialog.
+
+### Logical Structure tab
+
+![Logical Structure ribbon tab](images/structure.png)
+
+| Group | Button | What it does |
+|---|---|---|
+| Tags & Roles | **Rename Tags** | Renames every tag of one type. |
+| | **Fix Roles** | See [Workflow F](#8-workflow-f--custom-tags-and-the-role-map). |
+| | **Apply Standard Tags** | Renames custom tags to their standard role. |
+| | **Delete Empty Tags** | Removes tags that hold no content (see below). |
+| Properties | **Add Note IDs** | Gives every Note tag the unique ID that PDF/UA requires. |
+| | **Fix Placement** | Sets *Placement: Block* on figures, formulas, forms and notes that sit directly in a grouping tag. |
+| Advanced | **Remove broken MCRs**, **Repair Parent Keys**, **Remove Corrupt Elements** | Repair damaged structure trees. |
+| | **Rebuild Structural Parent Tree** | Rebuilds the table that links page content back to its tags. Use it when the checker reports parent-tree errors. |
+| | **Remove Logical Structure** | Deletes all tags (the page content stays). Asks first. |
+
+**Delete Empty Tags** lets you choose which tag types to remove, and protects tags that
+carry alternative or actual text:
+
+![Delete Empty Tags dialog](images/deleteempty.png)
+
+### Content tab
+
+![Content ribbon tab](images/content.png)
+
+| Button | What it does |
+|---|---|
+| **Artifact non-tagged content** | Marks every piece of page content that has no tag as an artifact. Do this **last**, after everything meaningful is tagged. |
+| **Remove Artifacts** | Turns artifacts back into normal content so you can tag it. |
+| **Remove All Containers** | Unwraps every marked-content container in the page content and keeps what was inside. This also cuts the link between content and its tags, so use it only when you are going to re-tag the document from scratch. |
+| **Insert Spaces** | Adds real space characters between pieces of tagged text that are separated only by a gap or a line break, so screen readers and copy-and-paste don't run words together (see below). |
+| **Flatten FormXObjects** | Moves drawings kept in separate "form" objects into the page itself, which makes them easier to tag. Forms that already hold tagged content are left alone. |
+| **OCR Text in Images** | Reads the text in scanned pages and pictures of text and tags it (see below). A TagCraft addition. |
+| **Tag Text Automatically** | Tags all the untagged text in one go (see below). A TagCraft addition. |
+
+**Insert Spaces** works like the original's and has the same four settings, in percent:
+
+![Insert Spaces dialog](images/spaces.png)
+
+| Setting | Default | Meaning |
+|---|---|---|
+| **Missing space width** (% of height) | 25 | How wide a space counts as, for fonts that have no space character. |
+| **Acceptable base line displacement** (% of height) | 50 | Text that moves further up or down than this starts a new line: a space goes in. |
+| **Max. truncation of space** (% of space width) | 70 | A gap narrower than a space still counts as one when it is at least this wide. |
+| **Max. extent of space** (% of space width) | 500 | A gap wider than a space still counts as one up to a space plus this much; wider gaps are layout (columns, tables), not word breaks. |
+
+**Force use of built-in space font** writes every space with TagCraft's own invisible
+space font instead of the text's own font. Only tagged text is changed; untagged text and
+artifacts are left as they are, and no space goes after a hyphen or a space that is already
+there.
+
+### OCR Text in Images (Content tab)
+
+Scanned pages, and text that was turned into a picture, carry no real text: a screen reader
+finds nothing to read. **OCR Text in Images** (Content tab, *Recognition* group) reads that
+text with the free **Tesseract** OCR engine, which is built into TagCraft (nothing else to
+install), and puts it into the document. It is a TagCraft
+addition; the original program has no OCR.
+
+![OCR Text in Images dialog](images/ocr.png)
+
+1. Choose what to read: **the selected tags** (for example a Figure tag over a scan),
+   **the pictures on this page**, or **the pictures on all pages**. A page with no text at all
+   is read as a whole even when TagCraft can't single out its picture (for example a scan
+   painted through a pattern or kept in an annotation). Turned (landscape) pages are read
+   upright.
+   Many scanners add their own hidden text layer; pictures that have one are left out unless
+   you tick **Read again**, which makes that old text an artifact and puts the new, tagged
+   text in its place.
+2. Choose the **language** of the text. The dialog starts with the document's language.
+   **English is built into TagCraft.** For another language, pick it in the second list and
+   click **Download**: TagCraft fetches Tesseract's official language file (1–15 MB) into
+   `~/.local/share/tagcraft/tessdata`, with no administrator password, once. Language files
+   installed with your system's package manager are listed too.
+3. Choose the **result**:
+   - **Tag the text** (usually right for scans): the words are written as invisible text
+     exactly over the picture, the way scanners make "searchable" PDFs. Each paragraph
+     becomes a **P** tag, placed where the picture's tag was, and the picture itself becomes
+     an artifact, so a screen reader reads the text instead of the picture.
+   - **Use the text as the alternative text** of the picture's Figure tag (for a picture
+     that should stay a picture, such as a logo with words or a chart title).
+4. Click **OK**. A window shows how many pictures have been read; **Cancel** stops without
+   changing anything.
+
+**Check the result:** OCR makes mistakes, especially with poor scans, small print, tables
+and hand-writing. Read the new text in **Preview**, fix wrong words in the P tags'
+**Actual Text** or re-tag, and use **Undo** (one step for the whole OCR run) if it went
+wrong.
+
+
+### Tag Text Automatically (Content tab)
+
+Many PDFs made with a word processor's "Save as PDF" or "Print to PDF" have **real text but
+no tags**. They can look like a picture, and a screen reader can't follow them, but the text
+is there; OCR isn't needed (OCR says so and offers this instead). When you open such a file,
+the empty Logical Structure Tree says so and has a **Tag the text automatically** button (for
+a file with no text at all it offers **Read the text (OCR)** instead). **Tag Text
+Automatically** (also on the Content tab) gives every untagged text a tag:
+
+- lines are found from where the text sits, and neighbouring lines of the same size become
+  one paragraph (**P**);
+- clearly larger text becomes a heading (**H1** for the largest, then **H2**, **H3**);
+- each field line of a form (a label ending in a colon, or a line of underscores) becomes a
+  paragraph of its own, and the blank writing lines become artifacts;
+- words a program wrote in pieces are kept whole;
+- a font that says a space is several blank characters (macOS writes it as tab, line break,
+  space and no-break space) is corrected, so a space reads as one space.
+
+Pictures, tables and lists aren't recognised. Read the result in **Preview**, change any
+tag type in Properties (for example a line of choices that came out as a heading), and set
+the document's title and language in **Settings**. **Undo** takes the whole run back.
+
+### Font tab
+
+![Font ribbon tab](images/font.png)
+
+| Button | What it does |
+|---|---|
+| **Fix CID to GID Mapping** | Repairs a font setting PDF/UA requires for one kind of embedded font (the checker reports it as *Invalid "CIDToGIDMap" entry*). |
+| **Edit Unicode Mapping** | When a screen reader reads gibberish or nothing for some text, the font is missing its "this code means this letter" table. Pick the font (the list says how many codes have no mapping), tick **Show only codes without a Unicode mapping**, and type the right letter for each code; **Used in** shows where each code appears. **OK** writes the corrections into the font. |
+
+![Edit Unicode Mapping dialog](images/unicode.png)
+
+### Extras tab
+
+![Extras ribbon tab](images/extras.png)
+
+| Group | Button | What it does |
+|---|---|---|
+| Metadata | **Add PDF/UA identifier** | Writes the PDF/UA marker into the document's metadata. |
+| | **Remove Suspect Flag** | Clears the "tags may be wrong" flag some converters set. |
+| | **Flag as tagged** | Marks the file as a tagged PDF (needed for PDF/UA). |
+| Annotations | **Set Contents key of Link annotations** | Gives every link a description taken from its text. |
+| | **Delete Non-Referenced Link Annotations** | Removes links that aren't connected to the tag tree. Asks first. |
+| Navigation | **Add Bookmarks**, **Create Destinations**, **Add Links to Table of Content** | See [Workflow H](#10-workflow-h--bookmarks-destinations-and-links). |
+| | **Set Tab Order** | Sets the tab order of every page to "follow the structure" (a PDF/UA rule). |
+| | **Reset Zooms** | Makes every link keep the reader's zoom: links that jump to a fixed zoom level get "keep the current zoom" instead. |
+| Accessibility Support Properties | **Remove Language Assignments / Alternate Descriptions / Replacement Text / Expansion Text** | Removes those properties everywhere, to start over. A dialog asks where (structure, tagged content, untagged content). |
+
+![Remove Language Assignments dialog](images/removelang.png)
+
+### Viewer tab: Tag Selection and Table
+
+**Tag Selection** is [Workflow E](#7-workflow-e--tag-content-by-drawing-a-box).
+
+**Table** works on the selected Table tag (or any tag inside a table). It shows the table
+as a grid: tick **Header** for header cells (TH) and choose their **scope**: *Column* for
+headers above their column, *Row* for headers at the start of their row. **First row are
+column headers** and **First column are row headers** do a whole row or column at once.
+Changes apply straight away; Undo works.
+
+![Table editor](images/tableedit.png)
+
+---
+
+## 10. Workflow H – Bookmarks, destinations and links
+
+Documents longer than a few pages should have bookmarks.
+
+1. Make sure the headings are tagged as H1…H6.
+2. **Extras → Add Bookmarks**
+3. Choose which heading levels become bookmarks, and their style (bold, italic, colour,
+   open or closed):
+
+   ![Create Bookmarks dialog](images/bookmarks.png)
+
+4. Click **OK**. Existing bookmarks are replaced.
+
+**Destinations** (right panel) lists the named jump targets in the document.
+**Create Destinations** (Extras tab) makes one for every heading, caption, link, list or
+note (you choose which kinds), so other documents and links can point to them. In the
+Destinations tab, click a name to go to its page, and ✕ to delete one you don't need.
+
+![Destinations tab](images/dests.png)
+
+**Links:** a link needs a Link tag, and the link itself needs a description. Use
+**Set Contents key of Link annotations** for the description; the checker lists links that
+are missing either. **Reset Zooms** stops links from changing the reader's zoom.
+
+**Table of contents:** for a table of contents tagged as TOC with one TOCI per entry,
+**Add Links to Table of Content** gives each entry a working link to its heading. TagCraft
+matches entries to headings by their text (leaders and page numbers are ignored); check
+the matches, change any with the drop-down, untick entries to skip, then **OK**.
+
+**Add Note IDs** (Logical Structure tab) gives every Note tag the unique ID that PDF/UA
+requires.
+
+---
+
+## 11. Check the reading order with Preview
+
+Click **Preview** at the bottom. It shows the document the way a screen reader reads it:
+in tag order, with the tag type in front of each line. Figures show their alternative
+text, or a red *[Figure without alternative text]*.
+
+![Preview of the reading order](images/preview.png)
+
+Read it from top to bottom. If something comes in the wrong place, move its tag in the
+tree ([Workflow D](#6-workflow-d--edit-the-tag-tree)).
+
+---
+
+## 12. Save your work
+
+- **File → Save** (**Ctrl+S**) writes the changes into the file you opened.
+- **File → Save as...** writes a new file and leaves the original untouched. **Recommended for
+  your first edits of a file.**
+- Closing a document or quitting with unsaved changes asks whether to save first.
+
+---
+
+## 13. Using TagCraft with Orca and the keyboard
+
+TagCraft works with the **Orca** screen reader. Buttons, check boxes, text fields, the
+checker results, the page view and every tag in the tree have spoken names, for example
+*"H1 tag, level 2, collapsed: Spring at the Garden"*.
+
+| Keys | Action |
+|---|---|
+| **Tab / Shift+Tab** | Move between controls |
+| **Ctrl+O** | Open a PDF |
+| **Ctrl+S** | Save |
+| **Ctrl+Z** | Undo |
+| **F5** | Run the checks again |
+| **Page Up / Page Down** | Previous / next page |
+| In the tag tree: **Up / Down** | Move to the previous / next row |
+| In the tag tree: **Right / Left** | Open / close a tag |
+| In the tag tree: **Enter** or **Space** | Select the tag (Properties then shows it) |
+| **Enter** in a text field | Apply the value |
+| **Escape** | Close a menu |
+
+The ribbon buttons, the File and Help menus and the tabs on the right edge are read by
+their names (for example *"Rename Tags, button"*, *"Checker, tab, selected"*).
+
+If Orca says nothing in TagCraft, make sure Orca is running, then close and start
+TagCraft again.
+
+---
+
+## 14. A complete example, start to finish
+
+Making a typical exported PDF accessible usually follows this order (for a scanned PDF,
+start with **Content → OCR Text in Images** on all pages, so there is text to tag):
+
+1. **Open** the PDF and **Save as...** a copy right away.
+2. Look at the **Checker** tab to see how much work there is. If the tree is empty, the PDF
+   has no tags: tag it with **Tag Selection** ([Workflow E](#7-workflow-e--tag-content-by-drawing-a-box)).
+3. **Settings**: title, document language, *Display in window title → Document title*;
+   **Extras → Add PDF/UA identifier**; **Extras → Flag as tagged**.
+4. **Fix Roles** or **Apply Standard Tags** for custom tag names.
+5. Go through the tree from top to bottom: right tag types (H1 before H2, lists as
+   L/LI/Lbl/LBody, tables as Table/TR/TH/TD), **alternative text** for every figure.
+6. **Delete Empty Tags**, **Fix Placement**, **Set Tab Order**,
+   **Set Contents key of Link annotations**, **Add Note IDs** if there are notes.
+7. **Add Bookmarks** for longer documents.
+8. **Artifact non-tagged content** to mark everything left over as decoration.
+9. **Preview**: read it through once.
+10. **F5**: the verdict should now read that the PDF passes. Fix what's left by clicking
+    each finding in the Checker tab.
+11. **Save**.
+
+---
+
+## 15. Command line and troubleshooting
+
+| Command | What it does |
+|---|---|
+| `tagcraft file.pdf` | Opens the file. |
+| `tagcraft --check file.pdf` | Prints the checker's findings in the terminal and exits (no window). Handy for checking many files. |
+| `tagcraft --screenshot out.png [file.pdf]` | Draws the window and saves a picture of it. |
+| `tagcraft --mcp` | Runs TagCraft as an MCP server, so an AI assistant (Claude Code, Claude Desktop…) can check and fix PDFs with TagCraft's tools. How to connect it: `docs/MCP.md` in the TagCraft folder, or `~/.local/share/doc/tagcraft/MCP.md` after installing. |
+| `tagcraft --help` | Shows these options. |
+
+**The menu entry doesn't appear after installing** – log out and back in once, or run
+`update-desktop-database ~/.local/share/applications`.
+
+**`tagcraft: command not found`** – `~/.local/bin` isn't on your PATH. Use the full
+path `~/.local/bin/tagcraft`, or start it from the menu.
+
+**A PDF won't open** – PDFs that need a password to open can't be loaded; remove the
+protection in the program that made the file first. TagCraft shows the reason in a
+message.
+
+**Text on the page looks slightly different from my PDF viewer** – TagCraft's page view
+is for finding and selecting content; small font differences don't affect the tags.
+
+**Greyed-out buttons** – most buttons need an open document; some need a selected tag
+(for example Delete, Up, Down, and **Table** on the Viewer tab, which needs a Table tag or a
+tag inside one). The **AI** box under the checker stays grey: the original sends pages to
+an online AI service, and TagCraft doesn't (see the feature list, `docs/FEATURES.md`).

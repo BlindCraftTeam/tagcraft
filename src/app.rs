@@ -1,0 +1,3526 @@
+//! The main window: ribbon, logical structure tree, page view, side panels and dialogs.
+
+use crate::checks::{self, Report, Sev, Summary};
+use crate::model::{InsertPos, Kid, PdfDoc, STANDARD_TYPES};
+use crate::render::{Job, Renderer};
+use crate::tools::{self, BookmarkLevel, DestKinds, RemoveIn};
+use crate::util::*;
+use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use lopdf::{Object, ObjectId};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Zoom steps offered in the Zoom menu (percent), from the original's zoom list.
+pub const ZOOM_STEPS: &[f32] = &[10.0, 25.0, 50.0, 75.0, 100.0, 125.0, 150.0, 200.0, 400.0, 500.0];
+/// Screen pixels per PDF point at 100 % (96 dpi / 72 pt per inch).
+/// Screen pixels per PDF point at 100 % zoom: 1, as the original draws pages (a 595 pt wide
+/// page is 595 px wide at 100 %, before the display's own scaling).
+pub(crate) const PX_PER_PT: f32 = 1.0;
+
+const ACCENT: Color32 = Color32::from_rgb(0x1f, 0x5f, 0xa8);
+const RIBBON_BG: Color32 = Color32::from_rgb(0xf3, 0xf5, 0xf8);
+
+/// What Tag Text Automatically does, asked before it runs.
+const TAG_TEXT_ASK: &str = "Tag Text Automatically gives every untagged text a tag: neighbouring lines become one paragraph (P) and clearly larger text a heading (H1, H2, H3); blank filler becomes an artifact. Pictures, tables and lists aren't recognised: check the result in Preview. Undo takes it back.\n\nTag the text now?";
+
+/// File > License Information: TagCraft's licence and the parts it is built from.
+const LICENSE_INFO: &str = "TagCraft is free software with no licence key, no trial period and no watermark: \
+it never asks to be activated and works offline.\n\n\
+It is built with these open-source parts, each under its own licence:\n\
+- egui and eframe (user interface): MIT or Apache-2.0\n\
+- lopdf (reading and writing PDF files): MIT\n\
+- hayro (drawing PDF pages, standard font widths): Apache-2.0 or MIT\n\
+- Phosphor Icons (toolbar icons): MIT\n\
+- Tesseract OCR 5.5.4, built in, with its English language file and GlyphLessFont: Apache-2.0\n\
+- Leptonica 1.87.0 (image library used by Tesseract): BSD 2-clause\n\
+- ureq, rustls and ring (downloading more OCR languages): MIT, Apache-2.0, ISC\n\
+- pulldown-cmark (User Manual): MIT\n\
+- serde_json, image, rfd and their dependencies: MIT or Apache-2.0\n\n\
+The full licence texts come with each part's source code.";
+const FAIL: Color32 = Color32::from_rgb(0xc6, 0x28, 0x28);
+const WARN: Color32 = Color32::from_rgb(0xd9, 0x8a, 0x00);
+const PASS: Color32 = Color32::from_rgb(0x2e, 0x7d, 0x32);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Zoom {
+    Percent(f32),
+    FitPage,
+    FitWidth,
+}
+
+/// OCR running in the background: what it reads and how far it got.
+struct OcrJob {
+    regions: Vec<crate::ocr::Region>,
+    notes: Vec<String>,
+    mode: crate::ocr::Mode,
+    total: usize,
+    done: Arc<std::sync::atomic::AtomicUsize>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    rx: std::sync::mpsc::Receiver<Result<(Vec<Vec<crate::ocr::Para>>, usize), String>>,
+    /// the document's revision when it started: a changed document isn't written to
+    rev: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RibbonTab {
+    Structure,
+    Content,
+    Font,
+    Extras,
+    Viewer,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RightTab {
+    Properties,
+    Settings,
+    Checker,
+    Rolemap,
+    Destinations,
+}
+
+
+#[derive(Clone)]
+enum After {
+    Open,
+    OpenPath(PathBuf),
+    Sample,
+    Close,
+    Quit,
+}
+
+enum Dialog {
+    Insert { target: Option<ObjectId>, pos: InsertPos, s: String },
+    Enclose { s: String, selection_order: bool },
+    ChangeType { id: ObjectId, s: String },
+    DeleteEmpty { types: BTreeSet<String>, non_standard: bool, keep_alt: bool, keep_actual: bool },
+    Rename { rows: Vec<(String, String)> },
+    FixRoles { rows: Vec<(String, String)> },
+    RemoveProp { key: &'static str, title: &'static str, opt: RemoveIn },
+    Bookmarks { levels: [BookmarkLevel; 6] },
+    Destinations { kinds: DestKinds },
+    Confirm { title: String, text: String, action: ConfirmAction },
+    NotSaved { then: After },
+    Message { title: String, text: String },
+    About,
+    TagRegion { page: usize, rect: [f64; 4], s: String, artifact: bool, place: Place },
+    InsertSpaces { opt: crate::spaces::SpaceOptions },
+    /// OCR: what to read (0 selected tags, 1 this page, 2 all pages), language, result, installed
+    /// languages, Tesseract's version or why it can't run, language to download
+    Ocr { scope: u8, lang: String, mode: crate::ocr::Mode, langs: Vec<(String, PathBuf)>, tess: Result<String, String>, get: String, redo: bool },
+    Table { table: ObjectId },
+    /// TOCI, its text, chosen heading, already linked, include
+    LinkToc { rows: Vec<(ObjectId, String, Option<ObjectId>, bool, bool)>, heads: Vec<(ObjectId, String)> },
+    Unicode { fonts: Vec<crate::extra::FontCodes>, sel: usize, edits: BTreeMap<u32, String>, only_unmapped: bool },
+}
+
+#[derive(Clone, Copy)]
+enum ConfirmAction {
+    RemoveStructure,
+    DeleteLinks,
+    DeleteWithContent(ObjectId),
+    TagText,
+}
+
+#[derive(Default, Clone)]
+struct PropBuf {
+    id: Option<ObjectId>,
+    rev: u64,
+    t: String,
+    lang: String,
+    alt: String,
+    actual: String,
+    e: String,
+    idstr: String,
+    headers: String,
+    summary: String,
+    bbox: [f64; 4],
+}
+
+#[derive(Default, Clone)]
+struct SettingsBuf {
+    rev: u64,
+    loaded: bool,
+    title: String,
+    lang: String,
+}
+
+#[derive(Clone)]
+/// One row of the Logical Structure Tree, laid out as the original's: tags, their "Marked
+/// Content (…)" sections, and the page objects inside those.
+enum Row {
+    Elem(ObjectId, usize),
+    /// an annotation reference or a broken reference: (tag, its kid index, depth)
+    Content(ObjectId, usize, usize),
+    /// a marked-content section: (tag, its kid index, depth)
+    Marked(ObjectId, usize, usize),
+    /// a page object inside a marked-content section: (tag, kid index, object number, depth)
+    Item(ObjectId, usize, usize, usize),
+}
+
+pub struct App {
+    doc: Option<PdfDoc>,
+    doc_gen: u64,
+    rev: u64,
+    renderer: Renderer,
+    textures: HashMap<usize, (egui::TextureHandle, f32)>,
+    requested: Option<(u64, usize, f32)>,
+    page_error: Option<String>,
+    page: usize,
+    page_box: String,
+    zoom: Zoom,
+    show_tags: bool,
+    selected: Vec<ObjectId>,
+    expanded: HashSet<ObjectId>,
+    /// opened "Marked Content" rows: (tag, kid index)
+    expanded_mc: HashSet<(ObjectId, usize)>,
+    search: String,
+    scroll_tree_to: Option<ObjectId>,
+    ribbon: RibbonTab,
+    right: RightTab,
+    /// The Preview strip at the bottom is open.
+    preview_open: bool,
+    /// Checker rows whose open/closed state differs from the default (sets open, the rest closed).
+    check_toggled: HashSet<String>,
+    report: Option<Report>,
+    report_rev: u64,
+    check_opts: checks::Options,
+    cycle: HashMap<String, usize>,
+    status: String,
+    manual: crate::manual::Viewer,
+    dialog: Option<Dialog>,
+    props: PropBuf,
+    settings: SettingsBuf,
+    rolemap_rows: Option<(u64, Vec<(String, String)>)>,
+    screenshot: Option<PathBuf>,
+    frames: u32,
+    shot_requested: bool,
+    allow_close: bool,
+    hover_elem: Option<ObjectId>,
+    tag_tool: bool,
+    /// a running OCR job and a language download
+    ocr_job: Option<OcrJob>,
+    ocr_dl: Option<(String, std::sync::mpsc::Receiver<Result<PathBuf, String>>)>,
+    /// the File menu is open
+    file_menu: bool,
+    /// the Help (?) menu is open
+    help_menu: bool,
+    drag_from: Option<Pos2>,
+    last_title: String,
+    focus_row: Option<egui::Id>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    InsideSelected,
+    AfterSelected,
+    EndOfDocument,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>, screenshot: Option<PathBuf>) -> App {
+        let ctx = cc.egui_ctx.clone();
+        ctx.set_visuals(egui::Visuals::light());
+        // symbol fallback: a common system font, when present
+        for path in ["/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/run/host/fonts/dejavu/DejaVuSans.ttf"] {
+            if let Ok(bytes) = std::fs::read(path) {
+                ctx.add_font(egui::epaint::text::FontInsert {
+                    name: "dejavu".into(),
+                    data: egui::FontData::from_owned(bytes),
+                    families: vec![
+                        egui::epaint::text::InsertFontFamily { family: egui::FontFamily::Proportional, priority: egui::epaint::text::FontPriority::Lowest },
+                        egui::epaint::text::InsertFontFamily { family: egui::FontFamily::Monospace, priority: egui::epaint::text::FontPriority::Lowest },
+                    ],
+                });
+                break;
+            }
+        }
+        crate::icons::install(&ctx);
+        ctx.global_style_mut(|s| {
+            s.visuals.selection.bg_fill = ACCENT;
+            s.visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+            s.visuals.hyperlink_color = ACCENT;
+            s.spacing.item_spacing = Vec2::new(6.0, 4.0);
+        });
+        let mut app = App {
+            doc: None,
+            doc_gen: 0,
+            rev: 0,
+            renderer: Renderer::new(ctx),
+            textures: HashMap::new(),
+            requested: None,
+            page_error: None,
+            page: 0,
+            page_box: "1".into(),
+            zoom: Zoom::FitWidth,
+            show_tags: false,
+            selected: vec![],
+            expanded: HashSet::new(),
+            expanded_mc: HashSet::new(),
+            search: String::new(),
+            scroll_tree_to: None,
+            ribbon: RibbonTab::Structure,
+            right: RightTab::Properties,
+            preview_open: false,
+            check_toggled: HashSet::new(),
+            report: None,
+            report_rev: 0,
+            check_opts: checks::Options::default(),
+            cycle: HashMap::new(),
+            status: "Open a PDF document to begin.".into(),
+            dialog: None,
+            props: PropBuf::default(),
+            settings: SettingsBuf::default(),
+            rolemap_rows: None,
+            screenshot,
+            frames: 0,
+            shot_requested: false,
+            allow_close: false,
+            hover_elem: None,
+            tag_tool: false,
+            ocr_job: None,
+            ocr_dl: None,
+            file_menu: false,
+            help_menu: false,
+            drag_from: None,
+            last_title: String::new(),
+            focus_row: None,
+            manual: Default::default(),
+        };
+        match open {
+            Some(p) => app.open_path(p),
+            None if app.screenshot.is_some() => app.load_bytes(crate::sample::sample_pdf(), None),
+            None => {}
+        }
+        // TAGCRAFT_DEMO picks a view for screenshots (used to test the panels)
+        if let (Some(_), Ok(demo)) = (&app.screenshot, std::env::var("TAGCRAFT_DEMO")) {
+            app.demo(&demo);
+        }
+        app
+    }
+
+    fn demo(&mut self, what: &str) {
+        let find = |d: &PdfDoc, s: &str| d.tree.order.iter().copied().find(|i| d.tree.nodes[i].s == s);
+        for w in what.split(',') {
+            match w {
+                "figure" | "table" | "list" => {
+                    let s = match w { "figure" => "Figure", "table" => "TH", _ => "L" };
+                    if let Some(id) = self.doc.as_ref().and_then(|d| find(d, s)) {
+                        self.select(id);
+                    }
+                }
+                "tags" => self.show_tags = true,
+                "settings" => self.right = RightTab::Settings,
+                "rolemap" => self.right = RightTab::Rolemap,
+                "dests" => self.right = RightTab::Destinations,
+                "preview" => self.preview_open = true,
+                "checker" => self.right = RightTab::Checker,
+                "wcag" => {
+                    self.right = RightTab::Checker;
+                    self.check_toggled.insert("PDF/UA".into());
+                    self.check_toggled.insert("WCAG/1 Perceivable".into());
+                    self.check_toggled.insert("WCAG/1 Perceivable/1.1 Text Alternatives".into());
+                    self.check_toggled.insert("WCAG/1 Perceivable/1.1 Text Alternatives/1.1.1 Non-text Content".into());
+                }
+                "quality" => {
+                    self.right = RightTab::Checker;
+                    self.check_toggled.insert("PDF/UA".into());
+                    self.check_toggled.insert("WCAG".into());
+                }
+                "structure" => self.ribbon = RibbonTab::Structure,
+                "content" => self.ribbon = RibbonTab::Content,
+                "page2" => self.set_page(1),
+                "expand" => {
+                    if let Some(d) = &self.doc {
+                        self.expanded.extend(d.tree.order.iter().copied());
+                        for id in &d.tree.order {
+                            for (i, k) in d.tree.nodes[id].kids.iter().enumerate() {
+                                if matches!(k, Kid::Mcr { .. }) {
+                                    self.expanded_mc.insert((*id, i));
+                                }
+                            }
+                        }
+                    }
+                }
+                "bookmarks" => {
+                    let mut levels = [BookmarkLevel::default(); 6];
+                    levels[0].bold = true;
+                    self.dialog = Some(Dialog::Bookmarks { levels });
+                }
+                "empty" => self.do_after(After::Close),
+                "extras" => self.ribbon = RibbonTab::Extras,
+                "help" => self.help_menu = true,
+                "filemenu" => self.file_menu = true,
+                "autotag" => {
+                    if let Some(d) = self.doc.as_mut() {
+                        let m = d.one_step(crate::autotag::tag_text);
+                        self.changed(m);
+                        self.run_checks();
+                    }
+                    if let Some(d) = &self.doc {
+                        self.expanded.extend(d.tree.order.iter().copied());
+                    }
+                }
+                "ocr" => {
+                    self.ribbon = RibbonTab::Content;
+                    self.open_ocr();
+                }
+                "viewer" => self.ribbon = RibbonTab::Viewer,
+                "font" => self.ribbon = RibbonTab::Font,
+                "spaces" => self.dialog = Some(Dialog::InsertSpaces { opt: crate::spaces::SpaceOptions::default() }),
+                "unicode" => {
+                    if let Some(d) = &self.doc {
+                        let fonts = crate::extra::fonts_and_codes(d);
+                        self.dialog = Some(Dialog::Unicode { fonts, sel: 0, edits: BTreeMap::new(), only_unmapped: false });
+                    }
+                }
+                "tableedit" => {
+                    let t = self.doc.as_ref().and_then(|d| d.tree.order.iter().find(|i| d.tree.nodes[i].role() == "Table").copied());
+                    if let Some(t) = t {
+                        self.select(t);
+                        self.ribbon = RibbonTab::Viewer;
+                        self.dialog = Some(Dialog::Table { table: t });
+                    }
+                }
+                "manual" => self.manual.show_window(),
+                "tagtool" => {
+                    self.ribbon = RibbonTab::Viewer;
+                    self.tag_tool = true;
+                }
+                "tagregion" => {
+                    self.ribbon = RibbonTab::Viewer;
+                    self.tag_tool = true;
+                    self.dialog = Some(Dialog::TagRegion { page: self.page, rect: [50.0, 390.0, 420.0, 420.0], s: "P".into(), artifact: false, place: Place::EndOfDocument });
+                }
+                "insert" => {
+                    let target = self.selected.last().copied();
+                    self.dialog = Some(Dialog::Insert { target, pos: InsertPos::After, s: "P".into() });
+                }
+                "deleteempty" => {
+                    self.dialog = Some(Dialog::DeleteEmpty { types: STANDARD_TYPES.iter().filter(|t| !["Figure", "Formula", "Form", "Annot", "Link", "Document"].contains(t)).map(|s| s.to_string()).collect(), non_standard: true, keep_alt: true, keep_actual: true });
+                }
+                "fixroles" => self.open_fix_roles(),
+                "removelang" => self.dialog = Some(Dialog::RemoveProp { key: "Lang", title: "Remove Language Assignments", opt: RemoveIn { structure: true, tagged_content: true, untagged_content: true } }),
+                "alt" => {
+                    if let Some(id) = self.primary() {
+                        if let Some(d) = self.doc.as_mut() {
+                            d.set_text(id, "Alt", Some("Green hills behind the garden beds"));
+                        }
+                        self.changed("Alternative text set.");
+                        self.run_checks();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // ---------- documents ----------
+
+    fn load_bytes(&mut self, bytes: Vec<u8>, path: Option<PathBuf>) {
+        match PdfDoc::load(bytes, path.clone()) {
+            Ok(d) => {
+                self.doc_gen += 1;
+                self.rev += 1;
+                self.textures.clear();
+                self.requested = None;
+                self.page = 0;
+                self.page_box = "1".into();
+                self.selected.clear();
+                self.expanded = d.tree.roots.iter().copied().collect();
+                self.status = format!("Opened {} ({} pages, {} tags).", d.title_for_window(), d.pages.len(), d.tree.nodes.len());
+                self.doc = Some(d);
+                self.settings.loaded = false;
+                self.rolemap_rows = None;
+                self.run_checks();
+            }
+            Err(e) => {
+                self.dialog = Some(Dialog::Message { title: "Error".into(), text: format!("An error occurred while opening the document.\n\n{e}") });
+            }
+        }
+    }
+
+    fn open_path(&mut self, p: PathBuf) {
+        match std::fs::read(&p) {
+            Ok(b) => self.load_bytes(b, Some(p)),
+            Err(e) => self.dialog = Some(Dialog::Message { title: "Error".into(), text: format!("The file could not be read.\n\n{e}") }),
+        }
+    }
+
+    fn guarded(&mut self, then: After) {
+        if self.doc.as_ref().map(|d| d.dirty).unwrap_or(false) {
+            self.dialog = Some(Dialog::NotSaved { then });
+        } else {
+            self.do_after(then);
+        }
+    }
+
+    fn do_after(&mut self, then: After) {
+        match then {
+            After::Open => {
+                if let Some(p) = rfd::FileDialog::new().set_title("Open PDF file").add_filter("PDF documents", &["pdf", "PDF"]).pick_file() {
+                    self.open_path(p);
+                }
+            }
+            After::OpenPath(p) => self.open_path(p),
+            After::Sample => self.load_bytes(crate::sample::sample_pdf(), None),
+            After::Close => {
+                self.doc = None;
+                self.report = None;
+                self.textures.clear();
+                self.selected.clear();
+                self.status = "Document closed.".into();
+            }
+            After::Quit => {
+                self.allow_close = true;
+            }
+        }
+    }
+
+    fn save(&mut self, save_as: bool) -> bool {
+        let Some(d) = self.doc.as_mut() else { return false };
+        let path = if save_as || d.path.is_none() {
+            let mut dlg = rfd::FileDialog::new().set_title("Save PDF").add_filter("PDF documents", &["pdf"]);
+            if let Some(p) = &d.path {
+                if let Some(dir) = p.parent() {
+                    dlg = dlg.set_directory(dir);
+                }
+                if let Some(f) = p.file_name() {
+                    dlg = dlg.set_file_name(f.to_string_lossy());
+                }
+            } else {
+                dlg = dlg.set_file_name("document.pdf");
+            }
+            match dlg.save_file() {
+                Some(p) => p,
+                None => return false,
+            }
+        } else {
+            d.path.clone().unwrap()
+        };
+        match d.save(path.clone()) {
+            Ok(()) => {
+                self.status = format!("Saved {}.", path.display());
+                self.doc_gen += 1;
+                self.textures.clear();
+                self.requested = None;
+                true
+            }
+            Err(e) => {
+                self.dialog = Some(Dialog::Message { title: "Error".into(), text: e });
+                false
+            }
+        }
+    }
+
+    fn changed(&mut self, msg: impl Into<String>) {
+        self.rev += 1;
+        self.status = msg.into();
+        if let Some(d) = &self.doc {
+            self.selected.retain(|s| d.tree.nodes.contains_key(s));
+        }
+        self.rolemap_rows = None;
+        // page content changed: draw the pages again from a fresh copy of the file
+        if let Some(d) = self.doc.as_mut() {
+            if d.render_dirty {
+                if let Ok(b) = d.to_bytes() {
+                    d.bytes = std::sync::Arc::new(b);
+                    d.render_dirty = false;
+                    self.doc_gen += 1;
+                    self.textures.clear();
+                    self.requested = None;
+                }
+            }
+        }
+    }
+
+    fn run_checks(&mut self) {
+        if let Some(d) = &self.doc {
+            self.report = Some(checks::run(d, self.check_opts));
+            self.report_rev = self.rev;
+            self.cycle.clear();
+        }
+    }
+
+    fn select(&mut self, id: ObjectId) {
+        self.selected = vec![id];
+        if let Some(d) = &self.doc {
+            let mut cur = d.tree.nodes.get(&id).and_then(|n| n.parent);
+            while let Some(p) = cur {
+                self.expanded.insert(p);
+                cur = d.tree.nodes.get(&p).and_then(|n| n.parent);
+            }
+            if let Some(pg) = d.first_page_of(id) {
+                self.set_page(pg);
+            }
+        }
+        self.scroll_tree_to = Some(id);
+        self.right = RightTab::Properties;
+    }
+
+    fn set_page(&mut self, p: usize) {
+        if let Some(d) = &self.doc {
+            self.page = p.min(d.pages.len().saturating_sub(1));
+            self.page_box = format!("{}", self.page + 1);
+        }
+    }
+
+    fn primary(&self) -> Option<ObjectId> {
+        self.selected.last().copied()
+    }
+
+    // ---------- frame ----------
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+        let (open, save, undo, check, pgup, pgdn) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::COMMAND, Key::O),
+                i.consume_key(Modifiers::COMMAND, Key::S),
+                i.consume_key(Modifiers::COMMAND, Key::Z),
+                i.consume_key(Modifiers::NONE, Key::F5),
+                i.consume_key(Modifiers::NONE, Key::PageUp),
+                i.consume_key(Modifiers::NONE, Key::PageDown),
+            )
+        });
+        if self.dialog.is_some() {
+            return;
+        }
+        if open {
+            self.guarded(After::Open);
+        }
+        if save {
+            self.save(false);
+        }
+        if undo {
+            self.undo();
+        }
+        if check {
+            self.run_checks();
+        }
+        if pgup && self.page > 0 {
+            self.set_page(self.page - 1);
+        }
+        if pgdn {
+            self.set_page(self.page + 1);
+        }
+    }
+
+    fn undo(&mut self) {
+        if let Some(d) = self.doc.as_mut() {
+            if d.undo() {
+                self.changed("Last change undone.");
+            } else {
+                self.status = "Nothing to undo.".into();
+            }
+        }
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("header").frame(egui::Frame::NONE.fill(ACCENT).inner_margin(egui::Margin::symmetric(10, 6))).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("TagCraft").color(Color32::WHITE).strong().size(16.0));
+                ui.label(RichText::new("PDF accessibility editor").color(Color32::from_rgb(0xd6, 0xe4, 0xf5)));
+                if let Some(d) = &self.doc {
+                    ui.separator();
+                    let t = format!("{}{}", d.title_for_window(), if d.dirty { " •" } else { "" });
+                    ui.label(RichText::new(t).color(Color32::WHITE));
+                }
+            });
+        });
+    }
+
+    fn ribbon(&mut self, ui: &mut egui::Ui) {
+        use crate::icons::{self as ic, icon, with, Badge};
+        egui::Panel::top("ribbon").frame(egui::Frame::NONE.fill(RIBBON_BG).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 2 })).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                // File opens a menu, as in the original; the other tabs switch the ribbon
+                let file = ui.add(egui::Button::new(RichText::new("File").color(Color32::WHITE)).fill(ACCENT).min_size(Vec2::new(54.0, 22.0)));
+                if file.clicked() {
+                    self.file_menu = !self.file_menu;
+                }
+                let mut open = self.file_menu;
+                let has = self.doc.is_some();
+                let can_undo = self.doc.as_ref().map(|d| !d.undo.is_empty()).unwrap_or(false);
+                let mut pick: Option<&'static str> = None;
+                egui::Popup::from_response(&file)
+                    .kind(egui::PopupKind::Menu)
+                    .layout(egui::Layout::top_down_justified(egui::Align::Min))
+                    .gap(2.0)
+                    .open_bool(&mut open)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.set_min_width(230.0);
+                        ui.set_max_width(250.0);
+                        for (ico, name, enabled) in [
+                            (icon(ic::FOLDER_OPEN), "Open", true),
+                            (icon(ic::FILE_X), "Close", has),
+                            (icon(ic::FLOPPY_DISK), "Save", has),
+                            (with(ic::FLOPPY_DISK, Badge::Edit), "Save as...", has),
+                            (icon(ic::UNDO), "Undo", can_undo),
+                            (icon(ic::INFO), "Product Information", true),
+                            (icon(ic::CERTIFICATE), "License Information", true),
+                            (icon(ic::SIGN_OUT), "Quit", true),
+                        ] {
+                            if name == "Undo" || name == "Product Information" || name == "Quit" {
+                                ui.separator();
+                            }
+                            if ic::menu_item(ui, ico, name, enabled).clicked() {
+                                pick = Some(name);
+                            }
+                        }
+                    });
+                if pick.is_some() {
+                    open = false;
+                }
+                self.file_menu = open;
+                match pick {
+                    Some("Open") => self.guarded(After::Open),
+                    Some("Close") => self.guarded(After::Close),
+                    Some("Save") => {
+                        self.save(false);
+                    }
+                    Some("Save as...") => {
+                        self.save(true);
+                    }
+                    Some("Undo") => self.undo(),
+                    Some("Product Information") => self.dialog = Some(Dialog::About),
+                    Some("License Information") => self.dialog = Some(Dialog::Message { title: "License Information".into(), text: LICENSE_INFO.into() }),
+                    Some("Quit") => self.guarded(After::Quit),
+                    _ => {}
+                }
+                for (t, label) in [(RibbonTab::Structure, "Logical Structure"), (RibbonTab::Content, "Content"), (RibbonTab::Font, "Font"), (RibbonTab::Extras, "Extras"), (RibbonTab::Viewer, "Viewer")] {
+                    let sel = self.ribbon == t;
+                    let txt = if sel { RichText::new(label).strong().color(Color32::WHITE) } else { RichText::new(label) };
+                    let r = ui.selectable_label(sel, txt);
+                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, sel, label));
+                    if r.clicked() {
+                        self.ribbon = t;
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let help = ui.add(egui::Button::new(RichText::new(ic::QUESTION).family(egui::FontFamily::Name("tc-icons".into())).size(18.0)).frame(false)).on_hover_text("Help: User Manual, Product Information, sample document");
+                    help.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Help"));
+                    if help.clicked() {
+                        self.help_menu = !self.help_menu;
+                    }
+                    let mut hopen = self.help_menu;
+                    let mut hpick: Option<&'static str> = None;
+                    egui::Popup::from_response(&help)
+                        .kind(egui::PopupKind::Menu)
+                        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+                        .gap(2.0)
+                        .open_bool(&mut hopen)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            ui.set_min_width(220.0);
+                            ui.set_max_width(240.0);
+                            for (ico, name) in [(icon(ic::BOOK_OPEN), "User Manual"), (icon(ic::INFO), "Product Information"), (icon(ic::FILE_PDF), "Open sample document")] {
+                                if ic::menu_item(ui, ico, name, true).clicked() {
+                                    hpick = Some(name);
+                                }
+                            }
+                        });
+                    if hpick.is_some() {
+                        hopen = false;
+                    }
+                    self.help_menu = hopen;
+                    match hpick {
+                        Some("User Manual") => {
+                            self.manual.show_window();
+                            self.status = "User Manual opened.".into();
+                        }
+                        Some("Product Information") => self.dialog = Some(Dialog::About),
+                        Some("Open sample document") => self.guarded(After::Sample),
+                        _ => {}
+                    }
+                });
+            });
+            ui.add_space(2.0);
+            let has = self.doc.is_some();
+            egui::ScrollArea::horizontal().id_salt("ribbonscroll").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    match self.ribbon {
+                        RibbonTab::Structure => {
+                            group(ui, "Tags & Roles", |ui| {
+                                if ic::big(ui, with(ic::TAG, Badge::Edit), "Rename Tags", has, false).on_hover_text("Give tags new names").clicked() {
+                                    if let Some(d) = &self.doc {
+                                        let mut names: Vec<String> = d.tree.nodes.values().map(|n| n.s.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+                                        names.sort();
+                                        self.dialog = Some(Dialog::Rename { rows: names.into_iter().map(|n| (n.clone(), n)).collect() });
+                                    }
+                                }
+                                if ic::big(ui, with(ic::MASK, Badge::Fix), "Fix Roles", has, false).on_hover_text("Map custom tag names to standard types").clicked() {
+                                    self.open_fix_roles();
+                                }
+                                if ic::big(ui, with(ic::TAG, Badge::Check), "Apply Standard Tags", has, false).on_hover_text("Replace custom tag names by the standard type they are mapped to").clicked() {
+                                    self.tool(tools::apply_standard_tags);
+                                }
+                                if ic::big(ui, with(ic::TAG, Badge::Remove), "Delete Empty Tags", has, false).on_hover_text("Take out tags that hold no content").clicked() {
+                                    self.dialog = Some(Dialog::DeleteEmpty { types: STANDARD_TYPES.iter().filter(|t| !["Figure", "Formula", "Form", "Annot", "Link", "Document"].contains(t)).map(|s| s.to_string()).collect(), non_standard: true, keep_alt: true, keep_actual: true });
+                                }
+                            });
+                            group(ui, "Properties", |ui| {
+                                if ic::big(ui, with(ic::NOTE, Badge::Add), "Add Note IDs", has, false).on_hover_text("Give every Note tag a unique ID").clicked() {
+                                    self.tool(tools::add_note_ids);
+                                }
+                                if ic::big(ui, with(ic::LAYOUT, Badge::Fix), "Fix Placement", has, false).on_hover_text("Set Placement Block on figures, formulas, forms and notes inside grouping tags").clicked() {
+                                    self.tool(tools::fix_placement);
+                                }
+                            });
+                            group(ui, "Advanced", |ui| {
+                                if ic::big(ui, icon(ic::LINK_BREAK), "Remove broken MCRs", has, false).on_hover_text("Take out marked-content references that point to nothing").clicked() {
+                                    self.tool(tools::remove_broken_mcrs);
+                                }
+                                if ic::big(ui, with(ic::KEY, Badge::Fix), "Repair Parent Keys", has, false).on_hover_text("Repair the parent keys of structure elements").clicked() {
+                                    self.tool(tools::repair_parent_keys);
+                                }
+                                if ic::big(ui, with(ic::BUG, Badge::Remove), "Remove Corrupt Elements", has, false).on_hover_text("Take out structure elements that are damaged").clicked() {
+                                    self.tool(tools::remove_corrupt_elements);
+                                }
+                                if ic::big(ui, with(ic::TREE, Badge::Refresh), "Rebuild Structural Parent Tree", has, false).on_hover_text("Rebuild the table that links page content to its tags").clicked() {
+                                    self.tool(tools::rebuild_parent_tree);
+                                }
+                                if ic::big(ui, with(ic::TREE, Badge::Delete), "Remove Logical Structure", has, false).on_hover_text("Take out every tag; the content stays").clicked() {
+                                    self.dialog = Some(Dialog::Confirm { title: "Remove Logical Structure".into(), text: "This process removes all tags from the document; the content stays as it is.\n\nDo you want to continue?".into(), action: ConfirmAction::RemoveStructure });
+                                }
+                            });
+                        }
+                        RibbonTab::Content => {
+                            group(ui, "Content", |ui| {
+                                if ic::big(ui, with(ic::EYE_SLASH, Badge::Add), "Artifact non-tagged content", has, false).on_hover_text("Mark all untagged page content as artifacts").clicked() {
+                                    self.tool(tools::artifact_untagged_content);
+                                }
+                                if ic::big(ui, with(ic::EYE_SLASH, Badge::Remove), "Remove Artifacts", has, false).on_hover_text("Unmark artifacts so their content can be tagged").clicked() {
+                                    self.tool(tools::remove_artifacts);
+                                }
+                                if ic::big(ui, with(ic::BRACKETS, Badge::Remove), "Remove All Containers", has, false).on_hover_text("Unwrap every marked-content container on the pages, keeping the content").clicked() {
+                                    self.tool(tools::remove_all_containers);
+                                }
+                                if ic::big(ui, with(ic::SPACE, Badge::Add), "Insert Spaces", has, false).on_hover_text("Add real space characters where words are separated only by a gap").clicked() {
+                                    self.dialog = Some(Dialog::InsertSpaces { opt: crate::spaces::SpaceOptions::default() });
+                                }
+                                if ic::big(ui, icon(ic::STACK), "Flatten FormXObjects", has, false).on_hover_text("Put the drawing of form XObjects into the page content").clicked() {
+                                    self.tool(crate::extra::flatten_forms);
+                                }
+                            });
+                            group(ui, "Recognition", |ui| {
+                                if ic::big(ui, with(ic::SCAN, Badge::Add), "OCR Text in Images", has && self.ocr_job.is_none(), false).on_hover_text("Read the text in scanned pages and pictures of text, and tag it (TagCraft addition)").clicked() {
+                                    self.open_ocr();
+                                }
+                                if ic::big(ui, with(ic::TEXT_T, Badge::Add), "Tag Text Automatically", has, false).on_hover_text("Give every untagged text a tag: paragraphs, and headings for larger text (TagCraft addition)").clicked() {
+                                    self.dialog = Some(Dialog::Confirm { title: "Tag Text Automatically".into(), text: TAG_TEXT_ASK.into(), action: ConfirmAction::TagText });
+                                }
+                            });
+                        }
+                        RibbonTab::Font => {
+                            group(ui, "Font", |ui| {
+                                if ic::big(ui, with(ic::TEXT_AA, Badge::Fix), "Fix CID to GID Mapping", has, false).on_hover_text("Give embedded Type 2 CID fonts the CIDToGIDMap PDF/UA requires").clicked() {
+                                    self.tool(crate::extra::fix_cid_to_gid);
+                                }
+                                if ic::big(ui, with(ic::TRANSLATE, Badge::Edit), "Edit Unicode Mapping", has, false).on_hover_text("See and correct the Unicode text each character code of a font stands for").clicked() {
+                                    if let Some(d) = &self.doc {
+                                        let fonts = crate::extra::fonts_and_codes(d);
+                                        let sel = fonts.iter().position(|f| f.unmapped() > 0).unwrap_or(0);
+                                        self.dialog = Some(if fonts.is_empty() {
+                                            Dialog::Message { title: "Edit Unicode Mapping".into(), text: "The pages show no text.".into() }
+                                        } else {
+                                            Dialog::Unicode { fonts, sel, edits: BTreeMap::new(), only_unmapped: false }
+                                        });
+                                    }
+                                }
+                            });
+                        }
+                        RibbonTab::Extras => {
+                            group(ui, "Metadata", |ui| {
+                                if ic::big(ui, with(ic::FILE_PDF, Badge::Add), "Add PDF/UA identifier", has, false).on_hover_text("Write the PDF/UA identifier into the XMP metadata").clicked() {
+                                    if let Some(d) = self.doc.as_mut() {
+                                        d.snapshot();
+                                        d.add_pdfua_identifier();
+                                    }
+                                    self.changed("PDF/UA identifier added to the XMP metadata.");
+                                }
+                                if ic::big(ui, with(ic::FLAG, Badge::Remove), "Remove Suspect Flag", has, false).on_hover_text("Clear the flag that says the tags may be wrong").clicked() {
+                                    self.tool(tools::remove_suspect_flag);
+                                }
+                                if ic::big(ui, with(ic::FLAG, Badge::Check), "Flag as tagged", has, false).on_hover_text("Mark the document as a tagged PDF").clicked() {
+                                    self.tool(tools::flag_as_tagged);
+                                }
+                            });
+                            group(ui, "Annotations", |ui| {
+                                if ic::big(ui, with(ic::LINK, Badge::Edit), "Set Contents key of Link annotations", has, false).on_hover_text("Give every link annotation a description from its text").clicked() {
+                                    self.tool(tools::set_link_contents);
+                                }
+                                if ic::big(ui, with(ic::LINK, Badge::Delete), "Delete Non-Referenced Link Annotations", has, false).on_hover_text("Take out link annotations that aren't in the tag tree").clicked() {
+                                    self.dialog = Some(Dialog::Confirm { title: "Warning".into(), text: "This task removes all link annotations that are not referenced in the logical structure. This can't be undone after saving.\n\nDo you want to continue?".into(), action: ConfirmAction::DeleteLinks });
+                                }
+                            });
+                            group(ui, "Navigation", |ui| {
+                                if ic::big(ui, with(ic::BOOKMARK, Badge::Add), "Add Bookmarks", has, false).on_hover_text("Make bookmarks from the headings").clicked() {
+                                    let mut levels = [BookmarkLevel::default(); 6];
+                                    levels[0].bold = true;
+                                    self.dialog = Some(Dialog::Bookmarks { levels });
+                                }
+                                if ic::big(ui, with(ic::LIST_NUMBERS, Badge::Fix), "Set Tab Order", has, false).on_hover_text("Set every page's tab order to follow the structure").clicked() {
+                                    self.tool(tools::set_tab_order);
+                                }
+                                if ic::big(ui, with(ic::MAP_PIN, Badge::Add), "Create Destinations", has, false).on_hover_text("Make named destinations for headings, tables and more").clicked() {
+                                    self.dialog = Some(Dialog::Destinations { kinds: DestKinds { headings: true, ..Default::default() } });
+                                }
+                                if ic::big(ui, with(ic::MAGNIFIER, Badge::Refresh), "Reset Zooms", has, false).on_hover_text("Make links keep the reader's zoom: set the zoom of every link destination to 0").clicked() {
+                                    self.tool(tools::reset_zooms);
+                                }
+                                if ic::big(ui, with(ic::LIST_BULLETS, Badge::Link), "Add Links to Table of Content", has, false).on_hover_text("Link each table of contents entry (TOCI) to its heading").clicked() {
+                                    if let Some(d) = &self.doc {
+                                        let (rows, heads) = crate::extra::toc_rows(d);
+                                        self.dialog = Some(if rows.is_empty() {
+                                            Dialog::Message { title: "Add Links to Table of Content".into(), text: "This document has no table of contents entries (TOCI tags). Tag the table of contents as TOC with one TOCI per entry first.".into() }
+                                        } else {
+                                            Dialog::LinkToc { rows: rows.into_iter().map(|r| (r.toci, r.text, r.target, r.linked, !r.linked && r.target.is_some())).collect(), heads }
+                                        });
+                                    }
+                                }
+                            });
+                            group(ui, "Accessibility Support Properties", |ui| {
+                                for (key, title, ico) in [("Lang", "Remove Language Assignments", ic::TRANSLATE), ("Alt", "Remove Alternate Descriptions", ic::IMAGE), ("ActualText", "Remove Replacement Text", ic::TEXT_T), ("E", "Remove Expansion Text", ic::EXPAND)] {
+                                    if ic::big(ui, with(ico, Badge::Remove), title, has, false).clicked() {
+                                        self.dialog = Some(Dialog::RemoveProp { key, title, opt: RemoveIn { structure: true, tagged_content: true, untagged_content: true } });
+                                    }
+                                }
+                            });
+                        }
+                        RibbonTab::Viewer => {
+                            let n = self.doc.as_ref().map(|d| d.pages.len()).unwrap_or(0);
+                            group(ui, "Navigation", |ui| {
+                                if ic::big(ui, icon(ic::ARROW_LEFT), "Previous", has && self.page > 0, false).clicked() {
+                                    self.set_page(self.page - 1);
+                                }
+                                ui.vertical(|ui| {
+                                    ui.add_space(22.0);
+                                    ui.horizontal(|ui| {
+                                        let r = ui.add_enabled(has, egui::TextEdit::singleline(&mut self.page_box).desired_width(36.0)).on_hover_text("Page number");
+                                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Page number"));
+                                        if r.lost_focus() {
+                                            if let Ok(p) = self.page_box.trim().parse::<usize>() {
+                                                self.set_page(p.max(1) - 1);
+                                            } else {
+                                                self.page_box = format!("{}", self.page + 1);
+                                            }
+                                        }
+                                        ui.label(format!("/ {n}"));
+                                    });
+                                });
+                                if ic::big(ui, icon(ic::ARROW_RIGHT), "Next", has && self.page + 1 < n, false).clicked() {
+                                    self.set_page(self.page + 1);
+                                }
+                            });
+                            group(ui, "Zoom", |ui| {
+                                if ic::big(ui, icon(ic::ZOOM_OUT), "Zoom Out", has, false).clicked() {
+                                    self.zoom = Zoom::Percent(step_zoom(self.current_zoom_percent(), -1));
+                                }
+                                if ic::big(ui, icon(ic::ZOOM_IN), "Zoom In", has, false).clicked() {
+                                    self.zoom = Zoom::Percent(step_zoom(self.current_zoom_percent(), 1));
+                                }
+                                let label = match self.zoom {
+                                    Zoom::Percent(p) => format!("Zoom {p:.0}%"),
+                                    Zoom::FitPage => "Zoom: Fit Page".into(),
+                                    Zoom::FitWidth => "Zoom: Fit Page Width".into(),
+                                };
+                                let zr = ic::big(ui, icon(ic::MAGNIFIER), "Zoom", has, false).on_hover_text(label);
+                                egui::Popup::menu(&zr).show(|ui| {
+                                    for z in ZOOM_STEPS {
+                                        if ui.selectable_label(self.zoom == Zoom::Percent(*z), format!("{z:.0}%")).clicked() {
+                                            self.zoom = Zoom::Percent(*z);
+                                            ui.close();
+                                        }
+                                    }
+                                    if ui.selectable_label(self.zoom == Zoom::FitPage, "Fit Page").clicked() {
+                                        self.zoom = Zoom::FitPage;
+                                        ui.close();
+                                    }
+                                    if ui.selectable_label(self.zoom == Zoom::FitWidth, "Fit Page Width").clicked() {
+                                        self.zoom = Zoom::FitWidth;
+                                        ui.close();
+                                    }
+                                });
+                                if ic::big(ui, icon(ic::PAGE_WIDTH), "Page Width", has, self.zoom == Zoom::FitWidth).clicked() {
+                                    self.zoom = Zoom::FitWidth;
+                                }
+                            });
+                            group(ui, "Tools", |ui| {
+                                if ic::big(ui, with(ic::SELECTION, Badge::Add), "Tag Selection", has, self.tag_tool).on_hover_text("Draw a box on the page to tag or artifact what it touches").clicked() {
+                                    self.tag_tool = !self.tag_tool;
+                                }
+                                let table = self.doc.as_ref().and_then(|d| {
+                                    let mut cur = self.primary();
+                                    while let Some(id) = cur {
+                                        let n = d.tree.nodes.get(&id)?;
+                                        if n.role() == "Table" {
+                                            return Some(id);
+                                        }
+                                        cur = n.parent;
+                                    }
+                                    None
+                                });
+                                if ic::big(ui, with(ic::TABLE, Badge::Edit), "Table", table.is_some(), false).on_hover_text("Edit the header and data cells of the selected table").on_disabled_hover_text("Select a Table tag (or a tag inside one) first").clicked() {
+                                    if let Some(t) = table {
+                                        self.dialog = Some(Dialog::Table { table: t });
+                                    }
+                                }
+                                ui.vertical(|ui| {
+                                    ui.add_space(24.0);
+                                    ui.add_enabled(has, egui::Checkbox::new(&mut self.show_tags, "Show tags on page"));
+                                });
+                            });
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    // ---------- OCR (a TagCraft addition) ----------
+
+    fn open_ocr(&mut self) {
+        let Some(d) = &self.doc else { return };
+        let langs = crate::ocr::installed();
+        let want = crate::ocr::language_for(d.lang().as_deref()).to_string();
+        // the document's language, even when it still has to be downloaded (offered first)
+        let lang = want.clone();
+        let figure_selected = self.selected.iter().any(|s| d.tree.nodes.get(s).map(|n| n.role() == "Figure").unwrap_or(false));
+        self.dialog = Some(Dialog::Ocr { scope: if figure_selected { 0 } else { 1 }, lang, mode: crate::ocr::Mode::TextTags, langs, tess: crate::ocr::tesseract(), get: want, redo: false });
+    }
+
+    fn start_ocr(&mut self, scope: u8, lang: String, mode: crate::ocr::Mode, dir: PathBuf, redo: bool) {
+        let target = match scope {
+            0 => crate::ocr::Target::Elements(self.selected.clone()),
+            1 => crate::ocr::Target::Page(self.page),
+            _ => crate::ocr::Target::AllPages,
+        };
+        let Some(d) = self.doc.as_mut() else { return };
+        let (regions, notes) = crate::ocr::plan(d, &target, redo);
+        if regions.is_empty() {
+            // real text, no picture: what such a file needs is tags, not OCR
+            let pages: Vec<usize> = match scope {
+                1 => vec![self.page],
+                _ => (0..d.pages.len()).collect(),
+            };
+            let untagged_text = pages.iter().any(|p| d.content.get(*p).map(|pc| pc.items.iter().any(|it| it.kind == crate::content::Kind::Text && it.mcid.is_none() && !it.in_artifact && it.text.chars().any(|c| c.is_alphanumeric()))).unwrap_or(false));
+            if scope != 0 && untagged_text {
+                self.dialog = Some(Dialog::Confirm {
+                    title: "OCR Text in Images".into(),
+                    text: format!("There is no picture of text to read here: the text on {} is real text already (as a word processor makes it), so OCR isn't needed.\n\nWhat it lacks is tags, so screen readers can't follow it. {TAG_TEXT_ASK}", if scope == 1 { "this page" } else { "these pages" }),
+                    action: ConfirmAction::TagText,
+                });
+                return;
+            }
+            let mut t = match scope {
+                0 => String::from("The selected tags cover no area to read."),
+                1 => format!("Nothing to read was found on page {}: it has no picture, or the pictures are too small (under 20 points) or already have tagged text. Pages with text and no picture aren't read.", self.page + 1),
+                _ => String::from("Nothing to read was found on any page: no page has a picture, or a page without any text."),
+            };
+            for n in &notes {
+                t.push(' ');
+                t.push_str(n);
+            }
+            self.dialog = Some(Dialog::Message { title: "OCR Text in Images".into(), text: t });
+            return;
+        }
+        let bytes = match d.to_bytes() {
+            Ok(b) => Arc::new(b),
+            Err(e) => {
+                self.dialog = Some(Dialog::Message { title: "OCR Text in Images".into(), text: format!("The document couldn't be prepared for OCR.\n\n{e}") });
+                return;
+            }
+        };
+        let boxes = crate::ocr::page_boxes(d);
+        let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (r2, d2, c2) = (regions.clone(), done.clone(), cancel.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::ocr::recognize(bytes, &boxes, &r2, &lang, &dir, &d2, &c2));
+        });
+        self.status = format!("Reading text in {} pictures…", regions.len());
+        self.ocr_job = Some(OcrJob { total: regions.len(), regions, notes, mode, done, cancel, rx, rev: self.rev });
+    }
+
+    /// Follows a running OCR job and language download: progress window, then the result.
+    fn ocr_poll(&mut self, ctx: &egui::Context) {
+        if let Some((code, rx)) = &self.ocr_dl {
+            match rx.try_recv() {
+                Ok(r) => {
+                    let name = crate::ocr::language_name(code);
+                    let code = code.clone();
+                    self.ocr_dl = None;
+                    match r {
+                        Ok(_) => {
+                            self.status = format!("{name} OCR language downloaded.");
+                            if let Some(Dialog::Ocr { langs, lang, .. }) = self.dialog.as_mut() {
+                                *langs = crate::ocr::installed();
+                                *lang = code;
+                            }
+                        }
+                        Err(e) => self.status = e,
+                    }
+                }
+                Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+            }
+        }
+        let Some(job) = &self.ocr_job else { return };
+        match job.rx.try_recv() {
+            Ok(res) => {
+                let job = self.ocr_job.take().unwrap();
+                match res {
+                    Err(e) => self.dialog = Some(Dialog::Message { title: "OCR Text in Images".into(), text: e }),
+                    Ok(_) if self.rev != job.rev => {
+                        self.dialog = Some(Dialog::Message { title: "OCR Text in Images".into(), text: "The document changed while the text was being read, so nothing was added. Run OCR again.".into() });
+                    }
+                    Ok((results, undrawn)) => {
+                        let mut notes = job.notes.clone();
+                        if undrawn > 0 {
+                            notes.push(format!("{undrawn} pictures couldn't be drawn for reading."));
+                        }
+                        if let Some(d) = self.doc.as_mut() {
+                            let msg = d.one_step(|d| crate::ocr::apply(d, &job.regions, &results, job.mode, &notes));
+                            self.changed(msg);
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                let (n, total) = (job.done.load(std::sync::atomic::Ordering::Relaxed), job.total);
+                let cancel = job.cancel.clone();
+                egui::Window::new("OCR Text in Images").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+                    ui.label(format!("Reading text: {n} of {total} pictures done."));
+                    ui.add(egui::ProgressBar::new(n as f32 / total.max(1) as f32).desired_width(260.0));
+                    if ui.button("Cancel").clicked() {
+                        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
+    }
+
+    fn tool(&mut self, f: fn(&mut PdfDoc) -> String) {
+        if let Some(d) = self.doc.as_mut() {
+            let msg = d.one_step(f);
+            self.changed(msg);
+        }
+    }
+
+    fn open_fix_roles(&mut self) {
+        if let Some(d) = &self.doc {
+            let mut rows: Vec<(String, String)> = vec![];
+            let used: BTreeSet<String> = d.tree.nodes.values().map(|n| n.s.clone()).filter(|s| !crate::model::is_standard(s)).collect();
+            for u in used {
+                let role = d.tree.resolve(&u).unwrap_or_default();
+                rows.push((u, role));
+            }
+            for (a, b) in &d.tree.role_map {
+                if !rows.iter().any(|(x, _)| x == a) && !crate::model::is_standard(a) {
+                    rows.push((a.clone(), d.tree.resolve(b).unwrap_or_default()));
+                }
+            }
+            self.dialog = Some(Dialog::FixRoles { rows });
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("status").frame(egui::Frame::NONE.fill(RIBBON_BG).inner_margin(egui::Margin::symmetric(8, 3))).show(ui, |ui| {
+            // the verdict on the right first, then the message in the room that is left (cut
+            // off with "…", the whole of it on hover and for screen readers)
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let (Some(r), Some(_)) = (&self.report, &self.doc) {
+                    let (c, _) = summary_color(r.summary);
+                    ui.label(RichText::new(r.summary.text()).small().color(c));
+                    ui.add_space(12.0);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let status = self.status.clone();
+                    ui.add(egui::Label::new(RichText::new(&status).small()).truncate()).on_hover_text(&status);
+                });
+            });
+        });
+    }
+
+    // ---------- tree ----------
+
+    fn tree_panel(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::left("tree").resizable(true).default_size(340.0).min_size(220.0).show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.label(RichText::new("Logical Structure Tree").strong());
+            let Some(_) = &self.doc else {
+                ui.label("No document open.");
+                return;
+            };
+            // Search Tag at the bottom of the panel, as in the original
+            egui::Panel::bottom("treesearch").frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4))).show(ui, |ui| {
+                let l = ui.label("Search Tag");
+                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("tag type or text").desired_width(f32::INFINITY)).labelled_by(l.id);
+            });
+            let sel = self.primary();
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("+ Insert").on_hover_text("Insert new tag after the selection").clicked() {
+                    self.dialog = Some(Dialog::Insert { target: sel, pos: if sel.is_some() { InsertPos::After } else { InsertPos::Inside }, s: "P".into() });
+                }
+                if ui.add_enabled(sel.is_some(), egui::Button::new("Delete").small()).on_hover_text("Delete tag (keep its content)").clicked() {
+                    if let (Some(id), Some(d)) = (sel, self.doc.as_mut()) {
+                        d.delete(id, true);
+                        self.changed("Tag deleted; its content moved up.");
+                    }
+                }
+                if ui.add_enabled(sel.is_some(), egui::Button::new("Up").small()).on_hover_text("Move up").clicked() {
+                    if let (Some(id), Some(d)) = (sel, self.doc.as_mut()) {
+                        d.move_sibling(id, -1);
+                        self.changed("Moved up.");
+                    }
+                }
+                if ui.add_enabled(sel.is_some(), egui::Button::new("Down").small()).on_hover_text("Move down").clicked() {
+                    if let (Some(id), Some(d)) = (sel, self.doc.as_mut()) {
+                        d.move_sibling(id, 1);
+                        self.changed("Moved down.");
+                    }
+                }
+                if ui.add_enabled(sel.is_some(), egui::Button::new("Indent").small()).on_hover_text("Move into the previous tag").clicked() {
+                    if let (Some(id), Some(d)) = (sel, self.doc.as_mut()) {
+                        d.indent(id);
+                        self.changed("Moved into the previous tag.");
+                    }
+                }
+                if ui.add_enabled(sel.is_some(), egui::Button::new("Outdent").small()).on_hover_text("Move out of the parent tag").clicked() {
+                    if let (Some(id), Some(d)) = (sel, self.doc.as_mut()) {
+                        d.outdent(id);
+                        self.changed("Moved out of the parent tag.");
+                    }
+                }
+                if ui.add_enabled(!self.selected.is_empty(), egui::Button::new("Enclose").small()).on_hover_text("Put the selected tags inside a new tag").clicked() {
+                    self.dialog = Some(Dialog::Enclose { s: "Sect".into(), selection_order: false });
+                }
+            });
+            ui.separator();
+            if self.doc.as_ref().map(|d| d.tree.roots.is_empty()).unwrap_or(false) {
+                // what an untagged document needs first: its text tagged, or (a scan) read
+                let has_text = self.doc.as_ref().map(|d| d.content.iter().any(|pc| pc.items.iter().any(|it| it.kind == crate::content::Kind::Text && !it.in_artifact && it.text.chars().any(|c| c.is_alphanumeric())))).unwrap_or(false);
+                if has_text {
+                    ui.label(RichText::new("This document has text, but no tags yet.").strong());
+                    ui.label("Screen readers need tags to follow it. TagCraft can tag all the text for you: paragraphs, and headings for larger text. You can check and change the result afterwards; Undo takes it back.");
+                    ui.add_space(4.0);
+                    if ui.add(egui::Button::new(RichText::new("Tag the text automatically").strong().color(Color32::WHITE)).fill(ACCENT).min_size(Vec2::new(0.0, 30.0))).on_hover_text("Content tab → Tag Text Automatically").clicked() {
+                        if let Some(d) = self.doc.as_mut() {
+                            let m = d.one_step(crate::autotag::tag_text);
+                            self.changed(m);
+                            self.run_checks();
+                        }
+                    }
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Or tag it piece by piece: turn on Tag Selection and draw a box around content on the page.").small());
+                    if ui.button("Tag by drawing boxes").clicked() {
+                        self.ribbon = RibbonTab::Viewer;
+                        self.tag_tool = true;
+                    }
+                } else {
+                    ui.label(RichText::new("This document has no tags and no text yet.").strong());
+                    ui.label("Its pages are probably scanned pictures. TagCraft can read the text in them (OCR) and tag it.");
+                    ui.add_space(4.0);
+                    if ui.add(egui::Button::new(RichText::new("Read the text (OCR)").strong().color(Color32::WHITE)).fill(ACCENT).min_size(Vec2::new(0.0, 30.0))).on_hover_text("Content tab → OCR Text in Images").clicked() {
+                        self.ribbon = RibbonTab::Content;
+                        self.open_ocr();
+                    }
+                    ui.add_space(4.0);
+                    if ui.button("Tag by drawing boxes").clicked() {
+                        self.ribbon = RibbonTab::Viewer;
+                        self.tag_tool = true;
+                    }
+                }
+            }
+            let rows = self.visible_rows();
+            let row_h = 20.0;
+            let focus_idx = self.focus_row.and_then(|f| rows.iter().position(|r| row_id(r) == f));
+            let scroll_idx = self.scroll_tree_to.take().and_then(|t| rows.iter().position(|r| matches!(r, Row::Elem(i, _) if *i == t))).or(focus_idx);
+            let mut sa = egui::ScrollArea::both().auto_shrink([false, false]).id_salt("treescroll");
+            if let Some(i) = scroll_idx {
+                sa = sa.vertical_scroll_offset((i as f32 * (row_h + ui.spacing().item_spacing.y) - 120.0).max(0.0));
+            }
+            let mut actions: Vec<TreeAction> = vec![];
+            let ids: Vec<egui::Id> = rows.iter().map(row_id).collect();
+            sa.show_rows(ui, row_h, rows.len(), |ui, range| {
+                for i in range {
+                    let prev = if i > 0 { Some(ids[i - 1]) } else { None };
+                    let next = ids.get(i + 1).copied();
+                    self.tree_row(ui, &rows[i], row_h, &mut actions, prev, next);
+                }
+            });
+            for a in actions {
+                self.apply_tree_action(a);
+            }
+        });
+    }
+
+    /// The page objects (page, item index) a tag's marked-content kid shows.
+    fn marked_items(&self, id: ObjectId, kid: usize) -> Vec<(usize, usize)> {
+        let Some(d) = &self.doc else { return vec![] };
+        let Some(n) = d.tree.nodes.get(&id) else { return vec![] };
+        match n.kids.get(kid) {
+            Some(Kid::Mcr { mcid, pg, stm, .. }) => {
+                let Some(p) = d.page_of_mcr(n, *pg) else { return vec![] };
+                d.content[p].by_mcid.get(&(*stm, *mcid)).map(|v| v.iter().map(|i| (p, *i)).collect()).unwrap_or_default()
+            }
+            _ => vec![],
+        }
+    }
+
+    fn visible_rows(&self) -> Vec<Row> {
+        let Some(d) = &self.doc else { return vec![] };
+        let mut out = vec![];
+        let q = self.search.trim().to_lowercase();
+        if !q.is_empty() {
+            for id in &d.tree.order {
+                let n = &d.tree.nodes[id];
+                if n.s.to_lowercase().contains(&q) || n.role().to_lowercase() == q || d.direct_text(n).to_lowercase().contains(&q) || n.alt.as_deref().unwrap_or("").to_lowercase().contains(&q) {
+                    out.push(Row::Elem(*id, 0));
+                }
+            }
+            return out;
+        }
+        let mut stack: Vec<Row> = d.tree.roots.iter().rev().map(|r| Row::Elem(*r, 0)).collect();
+        while let Some(r) = stack.pop() {
+            if let Row::Elem(id, depth) = &r {
+                if self.expanded.contains(id) {
+                    if let Some(n) = d.tree.nodes.get(id) {
+                        for (i, k) in n.kids.iter().enumerate().rev() {
+                            match k {
+                                Kid::Elem(c) => stack.push(Row::Elem(*c, depth + 1)),
+                                Kid::Mcr { .. } => {
+                                    // the section's page objects follow it when it is open
+                                    if self.expanded_mc.contains(&(*id, i)) {
+                                        for j in (0..self.marked_items(*id, i).len()).rev() {
+                                            stack.push(Row::Item(*id, i, j, depth + 2));
+                                        }
+                                    }
+                                    stack.push(Row::Marked(*id, i, depth + 1));
+                                }
+                                _ => stack.push(Row::Content(*id, i, depth + 1)),
+                            }
+                        }
+                    }
+                }
+            }
+            out.push(r);
+            if out.len() > 200000 {
+                break;
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tree_row(&mut self, ui: &mut egui::Ui, row: &Row, h: f32, actions: &mut Vec<TreeAction>, prev: Option<egui::Id>, next: Option<egui::Id>) {
+        let Some(d) = &self.doc else { return };
+        let width = ui.available_width().max(260.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
+        let rid = row_id(row);
+        let resp = ui.interact(rect, rid, Sense::click_and_drag());
+        if self.focus_row == Some(rid) {
+            resp.request_focus();
+            resp.scroll_to_me(None);
+            self.focus_row = None;
+        }
+        // keyboard: Up/Down move, Right/Left open/close, Enter/Space select
+        let mut key_select = false;
+        let mut key_toggle: Option<bool> = None;
+        if resp.has_focus() {
+            use egui::Key;
+            let (up, down, right, left, enter) = ui.input_mut(|i| (
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowRight),
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowLeft),
+                i.consume_key(egui::Modifiers::NONE, Key::Enter) || i.consume_key(egui::Modifiers::NONE, Key::Space),
+            ));
+            if up {
+                self.focus_row = prev;
+            }
+            if down {
+                self.focus_row = next;
+            }
+            if right {
+                key_toggle = Some(true);
+            }
+            if left {
+                key_toggle = Some(false);
+            }
+            key_select = enter;
+        }
+        let painter = ui.painter_at(rect.expand(1.0));
+        if resp.has_focus() {
+            painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+        }
+        match row {
+            Row::Elem(id, depth) => {
+                let Some(n) = d.tree.nodes.get(id) else { return };
+                let selected = self.selected.contains(id);
+                let hovered_page = self.hover_elem == Some(*id);
+                if selected {
+                    painter.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(0xd6, 0xe6, 0xfa));
+                } else if resp.hovered() || hovered_page {
+                    painter.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(0xee, 0xf3, 0xfa));
+                }
+                let x0 = rect.min.x + 4.0 + *depth as f32 * 16.0;
+                let has_kids = !n.kids.is_empty();
+                let tri = Rect::from_min_size(Pos2::new(x0, rect.min.y), Vec2::new(14.0, h));
+                if has_kids {
+                    let open = self.expanded.contains(id);
+                    painter.text(tri.center(), Align2::CENTER_CENTER, if open { "▾" } else { "▸" }, FontId::proportional(13.0), Color32::DARK_GRAY);
+                }
+                // a framed icon and the tag type, as the original shows it; the text is in the
+                // tooltip and in what a screen reader says
+                crate::icons::framed(&painter, Pos2::new(x0 + 25.0, rect.center().y), tag_glyph(n.role()), crate::icons::FRAME_TAG);
+                let mut text = n.t.clone().or_else(|| n.alt.clone().map(|a| format!("Alt: {a}"))).unwrap_or_default();
+                if text.is_empty() {
+                    text = d.direct_text(n);
+                    if text.trim().is_empty() {
+                        text = n.elem_kids().next().and_then(|c| d.tree.nodes.get(&c)).map(|c| d.direct_text(c)).unwrap_or_default();
+                    }
+                }
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                painter.text(Pos2::new(x0 + 38.0, rect.center().y), Align2::LEFT_CENTER, &n.s, FontId::proportional(12.5), if n.std.is_none() { FAIL } else { Color32::from_gray(30) });
+                let mut tip = n.s.clone();
+                if n.std.as_deref().map(|s| s != n.s).unwrap_or(false) {
+                    tip.push_str(&format!(" (role {})", n.role()));
+                } else if n.std.is_none() {
+                    tip.push_str(" (no role: map it in Rolemap)");
+                }
+                if !text.trim().is_empty() {
+                    tip.push_str(&format!("\n{}", short(&text, 200)));
+                }
+                let resp = resp.on_hover_text(tip);
+                let open = self.expanded.contains(id);
+                let spoken = format!(
+                    "{} tag{}, level {}{}{}",
+                    n.s,
+                    if n.std.as_deref().map(|s| s != n.s).unwrap_or(false) { format!(" mapped to {}", n.role()) } else { String::new() },
+                    depth + 1,
+                    if has_kids { if open { ", expanded" } else { ", collapsed" } } else { "" },
+                    if text.trim().is_empty() { String::new() } else { format!(": {}", short(&text, 120)) }
+                );
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::TreeItem, true, selected, spoken.clone()));
+                if key_select {
+                    actions.push(TreeAction::Select(*id));
+                }
+                if let Some(o) = key_toggle {
+                    if has_kids && o != open {
+                        actions.push(TreeAction::Toggle(*id));
+                    } else if !o {
+                        if let Some(p) = n.parent {
+                            self.focus_row = Some(tree_row_id(p));
+                        }
+                    }
+                }
+                if resp.clicked() {
+                    if let Some(p) = resp.interact_pointer_pos() {
+                        if tri.contains(p) && has_kids {
+                            actions.push(TreeAction::Toggle(*id));
+                            return;
+                        }
+                    }
+                    let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                    actions.push(if ctrl { TreeAction::ToggleSelect(*id) } else { TreeAction::Select(*id) });
+                }
+                if resp.double_clicked() && has_kids {
+                    actions.push(TreeAction::Toggle(*id));
+                }
+                resp.dnd_set_drag_payload(*id);
+                if let Some(src) = resp.dnd_hover_payload::<ObjectId>() {
+                    if *src != *id {
+                        let y = ui.input(|i| i.pointer.hover_pos()).map(|p| p.y).unwrap_or(rect.center().y);
+                        let pos = drop_pos(rect, y);
+                        let line = match pos {
+                            InsertPos::Before => Some(rect.min.y),
+                            InsertPos::After => Some(rect.max.y),
+                            InsertPos::Inside => None,
+                        };
+                        match line {
+                            Some(y) => {
+                                painter.line_segment([Pos2::new(x0, y), Pos2::new(rect.max.x, y)], Stroke::new(2.0, ACCENT));
+                            }
+                            None => {
+                                painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+                            }
+                        }
+                    }
+                }
+                if let Some(src) = resp.dnd_release_payload::<ObjectId>() {
+                    let y = ui.input(|i| i.pointer.hover_pos()).map(|p| p.y).unwrap_or(rect.center().y);
+                    if *src != *id {
+                        actions.push(TreeAction::Move(*src, *id, drop_pos(rect, y)));
+                    }
+                }
+                let idc = *id;
+                resp.context_menu(|ui| {
+                    if !self.selected.contains(&idc) {
+                        actions.push(TreeAction::Select(idc));
+                    }
+                    ui.menu_button("Insert new tag", |ui| {
+                        if ui.button("Before").clicked() {
+                            actions.push(TreeAction::Dialog(Dialog::Insert { target: Some(idc), pos: InsertPos::Before, s: "P".into() }));
+                            ui.close();
+                        }
+                        if ui.button("After").clicked() {
+                            actions.push(TreeAction::Dialog(Dialog::Insert { target: Some(idc), pos: InsertPos::After, s: "P".into() }));
+                            ui.close();
+                        }
+                        if ui.button("Subordinated").clicked() {
+                            actions.push(TreeAction::Dialog(Dialog::Insert { target: Some(idc), pos: InsertPos::Inside, s: "Span".into() }));
+                            ui.close();
+                        }
+                    });
+                    ui.menu_button("Delete", |ui| {
+                        if ui.button("Upmost tags").on_hover_text("Delete the tag, keep its content and child tags").clicked() {
+                            actions.push(TreeAction::Delete(idc, true));
+                            ui.close();
+                        }
+                        if ui.button("Tags and content").on_hover_text("Delete the tag with everything inside it from the structure").clicked() {
+                            actions.push(TreeAction::Dialog(Dialog::Confirm { title: "Delete".into(), text: "This process removes content unrecoverably from the logical structure.\n\nDo you want to continue?".into(), action: ConfirmAction::DeleteWithContent(idc) }));
+                            ui.close();
+                        }
+                    });
+                    ui.menu_button("Enclose elements", |ui| {
+                        if ui.button("Based on tag order").clicked() {
+                            actions.push(TreeAction::Dialog(Dialog::Enclose { s: "Sect".into(), selection_order: false }));
+                            ui.close();
+                        }
+                        if ui.button("Based on selection order").clicked() {
+                            actions.push(TreeAction::Dialog(Dialog::Enclose { s: "Sect".into(), selection_order: true }));
+                            ui.close();
+                        }
+                    });
+                    if ui.button("Change type…").clicked() {
+                        actions.push(TreeAction::Dialog(Dialog::ChangeType { id: idc, s: n.s.clone() }));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Expand all below").clicked() {
+                        actions.push(TreeAction::ExpandAll(idc));
+                        ui.close();
+                    }
+                    if ui.button("Collapse").clicked() {
+                        actions.push(TreeAction::Collapse(idc));
+                        ui.close();
+                    }
+                });
+            }
+            Row::Content(parent, idx, depth) | Row::Marked(parent, idx, depth) | Row::Item(parent, idx, _, depth) => {
+                let Some(n) = d.tree.nodes.get(parent) else { return };
+                let Some(k) = n.kids.get(*idx) else { return };
+                let x0 = rect.min.x + 4.0 + *depth as f32 * 16.0;
+                let mut can_open = false;
+                let open = self.expanded_mc.contains(&(*parent, *idx));
+                let (glyph, text): (&str, String) = match (row, k) {
+                    (Row::Marked(..), Kid::Mcr { mcid, pg, stm, .. }) => {
+                        // named after the tag written in the page content, as the original does
+                        let pi = d.page_of_mcr(n, *pg);
+                        let tag = pi.and_then(|p| d.content[p].sections.iter().find(|s| s.mcid == Some(*mcid)).map(|s| s.tag.clone())).unwrap_or_else(|| n.s.clone());
+                        can_open = pi.map(|p| d.content[p].by_mcid.get(&(*stm, *mcid)).map(|v| !v.is_empty()).unwrap_or(false)).unwrap_or(false);
+                        (crate::icons::BRACKETS_SQUARE, format!("Marked Content ({tag})"))
+                    }
+                    (Row::Item(_, _, j, _), _) => {
+                        let items = self.marked_items(*parent, *idx);
+                        let Some((p, i)) = items.get(*j).copied() else { return };
+                        let it = &d.content[p].items[i];
+                        match it.kind {
+                            crate::content::Kind::Text => (crate::icons::TEXT_LINES, format!("\"{}\"", short(&it.text.split_whitespace().collect::<Vec<_>>().join(" "), 60))),
+                            crate::content::Kind::Image => (crate::icons::IMAGE, "Image".into()),
+                            crate::content::Kind::Shading => (crate::icons::GRADIENT, "Shading".into()),
+                            crate::content::Kind::Path => (crate::icons::PATH, "Path".into()),
+                        }
+                    }
+                    (_, Kid::Objr { obj, .. }) => {
+                        let sub = obj.and_then(|o| d.doc.get_dictionary(o).ok()).and_then(|a| get_name(&d.doc, a, b"Subtype")).unwrap_or_else(|| "Object".into());
+                        (crate::icons::LINK, format!("{sub} Annotation"))
+                    }
+                    (_, Kid::BadMcr) => (crate::icons::BROKEN, "Broken content reference".into()),
+                    _ => return,
+                };
+                if resp.hovered() {
+                    painter.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(0xf4, 0xf6, 0xf8));
+                }
+                let tri = Rect::from_min_size(Pos2::new(x0, rect.min.y), Vec2::new(14.0, h));
+                if can_open {
+                    painter.text(tri.center(), Align2::CENTER_CENTER, if open { "▾" } else { "▸" }, FontId::proportional(13.0), Color32::DARK_GRAY);
+                }
+                crate::icons::framed(&painter, Pos2::new(x0 + 25.0, rect.center().y), glyph, crate::icons::FRAME_CONTENT);
+                painter.text(Pos2::new(x0 + 38.0, rect.center().y), Align2::LEFT_CENTER, &text, FontId::proportional(12.0), Color32::from_gray(45));
+                let spoken = format!("{text}{}", if can_open { if open { ", expanded" } else { ", collapsed" } } else { "" });
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, spoken.clone()));
+                if key_select {
+                    actions.push(TreeAction::Select(*parent));
+                }
+                match key_toggle {
+                    Some(o) if can_open && o != open => actions.push(TreeAction::ToggleMarked(*parent, *idx)),
+                    Some(false) => self.focus_row = Some(tree_row_id(*parent)),
+                    _ => {}
+                }
+                if resp.clicked() {
+                    let on_tri = resp.interact_pointer_pos().map(|p| tri.contains(p)).unwrap_or(false);
+                    if on_tri && can_open {
+                        actions.push(TreeAction::ToggleMarked(*parent, *idx));
+                    } else {
+                        actions.push(TreeAction::Select(*parent));
+                    }
+                }
+                if resp.double_clicked() && can_open {
+                    actions.push(TreeAction::ToggleMarked(*parent, *idx));
+                }
+            }
+        }
+    }
+
+    fn apply_tree_action(&mut self, a: TreeAction) {
+        match a {
+            TreeAction::Toggle(id) => {
+                if !self.expanded.remove(&id) {
+                    self.expanded.insert(id);
+                }
+            }
+            TreeAction::Select(id) => {
+                self.selected = vec![id];
+                if let Some(pg) = self.doc.as_ref().and_then(|d| d.first_page_of(id)) {
+                    self.set_page(pg);
+                }
+                self.right = RightTab::Properties;
+            }
+            TreeAction::ToggleSelect(id) => {
+                if let Some(i) = self.selected.iter().position(|x| *x == id) {
+                    self.selected.remove(i);
+                } else {
+                    self.selected.push(id);
+                }
+            }
+            TreeAction::Move(src, dst, pos) => {
+                if let Some(d) = self.doc.as_mut() {
+                    d.move_to(src, dst, pos);
+                    if pos == InsertPos::Inside {
+                        self.expanded.insert(dst);
+                    }
+                    self.changed("Tag moved.");
+                }
+            }
+            TreeAction::Delete(id, keep) => {
+                if let Some(d) = self.doc.as_mut() {
+                    d.delete(id, keep);
+                    self.changed(if keep { "Tag deleted; its content moved up." } else { "Tag and its content deleted from the structure." });
+                }
+            }
+            TreeAction::Dialog(dl) => self.dialog = Some(dl),
+            TreeAction::ToggleMarked(id, i) => {
+                if !self.expanded_mc.remove(&(id, i)) {
+                    self.expanded_mc.insert((id, i));
+                }
+            }
+            TreeAction::ExpandAll(id) => {
+                if let Some(d) = &self.doc {
+                    let mut st = vec![id];
+                    while let Some(x) = st.pop() {
+                        self.expanded.insert(x);
+                        if let Some(n) = d.tree.nodes.get(&x) {
+                            st.extend(n.elem_kids());
+                            for (i, k) in n.kids.iter().enumerate() {
+                                if matches!(k, Kid::Mcr { .. }) {
+                                    self.expanded_mc.insert((x, i));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            TreeAction::Collapse(id) => {
+                self.expanded.remove(&id);
+            }
+        }
+    }
+
+    // ---------- right panel ----------
+
+    /// The original's tab strip down the right edge of the window: Properties, Settings,
+    /// Checker, Rolemap, Destinations, written sideways.
+    fn right_tabs(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::right("righttabs").resizable(false).exact_size(28.0).frame(egui::Frame::NONE.fill(RIBBON_BG)).show(ui, |ui| {
+            ui.add_space(6.0);
+            for (t, l) in [(RightTab::Properties, "Properties"), (RightTab::Settings, "Settings"), (RightTab::Checker, "Checker"), (RightTab::Rolemap, "Rolemap"), (RightTab::Destinations, "Destinations")] {
+                let sel = self.right == t;
+                let font = egui::FontId::proportional(13.0);
+                let color = if sel { Color32::WHITE } else { ui.visuals().text_color() };
+                let galley = ui.painter().layout_no_wrap(l.to_string(), font, color);
+                let size = Vec2::new(24.0, galley.size().x + 16.0);
+                let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+                let resp = resp.on_hover_text(l);
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, sel, l));
+                let fill = if sel { ACCENT } else if resp.hovered() { Color32::from_rgb(0xdd, 0xe6, 0xf3) } else { Color32::TRANSPARENT };
+                ui.painter().rect_filled(rect.shrink(1.0), CornerRadius::same(3), fill);
+                if resp.has_focus() {
+                    ui.painter().rect_stroke(rect.shrink(1.0), CornerRadius::same(3), Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+                }
+                // text turned a quarter clockwise, reading top to bottom like the original's tabs
+                let pos = Pos2::new(rect.center().x + galley.size().y / 2.0, rect.min.y + 8.0);
+                ui.painter().add(egui::epaint::TextShape::new(pos, galley, color).with_angle(std::f32::consts::FRAC_PI_2));
+                if resp.clicked() {
+                    self.right = t;
+                }
+                ui.add_space(4.0);
+            }
+        });
+    }
+
+    fn right_panel(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::right("right").resizable(true).default_size(340.0).min_size(250.0).show(ui, |ui| {
+            ui.add_space(4.0);
+            let title = match self.right {
+                RightTab::Properties => "Properties",
+                RightTab::Settings => "Settings",
+                RightTab::Checker => "Checker",
+                RightTab::Rolemap => "Rolemap",
+                RightTab::Destinations => "Destinations",
+            };
+            ui.label(RichText::new(title).size(15.0).color(ACCENT));
+            ui.separator();
+            if self.doc.is_none() {
+                ui.label("No document open.");
+                return;
+            }
+            if self.right == RightTab::Checker {
+                self.checker(ui);
+                return;
+            }
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.right {
+                RightTab::Properties => self.properties(ui),
+                RightTab::Rolemap => self.rolemap(ui),
+                RightTab::Settings => self.settings_panel(ui),
+                RightTab::Destinations => self.destinations(ui),
+                RightTab::Checker => {}
+            });
+        });
+    }
+
+    fn properties(&mut self, ui: &mut egui::Ui) {
+        let Some(id) = self.primary() else {
+            ui.label("Select a tag in the tree or click on the page to see its properties.");
+            return;
+        };
+        let Some(d) = self.doc.as_ref() else { return };
+        let Some(n) = d.tree.nodes.get(&id).cloned() else { return };
+        if self.props.id != Some(id) || self.props.rev != self.rev {
+            let bbox = d.bbox_attr(id).unwrap_or_else(|| d.element_boxes(id).values().next().copied().unwrap_or([0.0; 4]));
+            self.props = PropBuf {
+                id: Some(id),
+                rev: self.rev,
+                t: n.t.clone().unwrap_or_default(),
+                lang: n.lang.clone().unwrap_or_default(),
+                alt: n.alt.clone().unwrap_or_default(),
+                actual: n.actual.clone().unwrap_or_default(),
+                e: n.e.clone().unwrap_or_default(),
+                idstr: n.idstr.clone().unwrap_or_default(),
+                headers: d.attr(id, "Table", b"Headers").map(|o| as_list(&d.doc, &o).iter().filter_map(text_of).collect::<Vec<_>>().join(", ")).unwrap_or_default(),
+                summary: d.attr(id, "Table", b"Summary").and_then(|o| text_of(&o)).unwrap_or_default(),
+                bbox,
+            };
+        }
+        let role = n.role().to_string();
+        let mut commit: Vec<(&'static str, String)> = vec![];
+        let mut attr_commit: Vec<(&'static str, &'static str, Option<Object>)> = vec![];
+        let mut new_type: Option<String> = None;
+        section(ui, "General");
+        egui::Grid::new("props").num_columns(2).spacing([8.0, 6.0]).striped(false).show(ui, |ui| {
+            ui.label("Structure Type");
+            let mut s = n.s.clone();
+            egui::ComboBox::from_id_salt("stype").selected_text(&s).width(170.0).show_ui(ui, |ui| {
+                for t in STANDARD_TYPES {
+                    ui.selectable_value(&mut s, t.to_string(), *t);
+                }
+                for (a, _) in &d.tree.role_map {
+                    ui.selectable_value(&mut s, a.clone(), a.as_str());
+                }
+            });
+            if s != n.s {
+                new_type = Some(s);
+            }
+            ui.end_row();
+            ui.label("Role");
+            ui.label(RichText::new(n.std.clone().unwrap_or_else(|| "(not mapped to a standard type)".into())).color(if n.std.is_some() { Color32::from_gray(60) } else { FAIL }));
+            ui.end_row();
+            for (label, key, buf, multi) in [
+                ("Title", "T", &mut self.props.t, false),
+                ("ID", "ID", &mut self.props.idstr, false),
+                ("Language", "Lang", &mut self.props.lang, false),
+                ("Alternative Text", "Alt", &mut self.props.alt, true),
+                ("Actual Text", "ActualText", &mut self.props.actual, true),
+                ("Expansion Text", "E", &mut self.props.e, false),
+            ] {
+                let l = ui.label(label);
+                let te = if multi { egui::TextEdit::multiline(buf).desired_rows(2) } else { egui::TextEdit::singleline(buf) };
+                let r = ui.add(te.desired_width(180.0)).labelled_by(l.id);
+                if r.lost_focus() {
+                    commit.push((key, buf.clone()));
+                }
+                ui.end_row();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Common languages:").small());
+            for l in ["en-US", "en-GB", "de-DE", "fr-FR", "es-ES"] {
+                if ui.small_button(l).clicked() {
+                    self.props.lang = l.into();
+                    commit.push(("Lang", l.into()));
+                }
+            }
+        });
+        if role == "Figure" || role == "Formula" {
+            if self.props.alt.trim().is_empty() {
+                ui.label(RichText::new("⚠ This element needs alternative text.").color(FAIL));
+            }
+        }
+
+        section(ui, "Layout");
+        egui::Grid::new("layout").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            ui.label("Placement");
+            let cur = d.attr(id, "Layout", b"Placement").and_then(|o| name_of(&o)).unwrap_or_default();
+            let mut v = cur.clone();
+            egui::ComboBox::from_id_salt("placement").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
+                ui.selectable_value(&mut v, String::new(), "(none)");
+                for p in ["Block", "Inline", "Before", "Start", "End"] {
+                    ui.selectable_value(&mut v, p.to_string(), p);
+                }
+            });
+            if v != cur {
+                attr_commit.push(("Layout", "Placement", if v.is_empty() { None } else { Some(name_obj(&v)) }));
+            }
+            ui.end_row();
+            ui.label("Writing Mode");
+            let cur = d.attr(id, "Layout", b"WritingMode").and_then(|o| name_of(&o)).unwrap_or_default();
+            let mut v = cur.clone();
+            egui::ComboBox::from_id_salt("wmode").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
+                ui.selectable_value(&mut v, String::new(), "(none)");
+                for p in ["LrTb", "RlTb", "TbRl"] {
+                    ui.selectable_value(&mut v, p.to_string(), p);
+                }
+            });
+            if v != cur {
+                attr_commit.push(("Layout", "WritingMode", if v.is_empty() { None } else { Some(name_obj(&v)) }));
+            }
+            ui.end_row();
+            ui.label("Bounding Box");
+            ui.vertical(|ui| {
+                let has = d.bbox_attr(id).is_some();
+                ui.horizontal(|ui| {
+                    for (i, l) in ["Left", "Bottom", "Right", "Top"].iter().enumerate() {
+                        ui.add(egui::DragValue::new(&mut self.props.bbox[i]).speed(1.0).max_decimals(1)).on_hover_text(*l);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.small_button(if has { "Update" } else { "Set" }).clicked() {
+                        let b = self.props.bbox;
+                        attr_commit.push(("Layout", "BBox", Some(Object::Array(b.iter().map(|v| Object::Real(*v as f32)).collect()))));
+                    }
+                    if ui.small_button("From content").clicked() {
+                        if let Some(b) = d.element_boxes(id).values().next() {
+                            self.props.bbox = *b;
+                        }
+                    }
+                    if has && ui.small_button("Remove").clicked() {
+                        attr_commit.push(("Layout", "BBox", None));
+                    }
+                });
+            });
+            ui.end_row();
+        });
+
+        if ["Table", "TR", "TH", "TD", "THead", "TBody", "TFoot"].contains(&role.as_str()) {
+            section(ui, "Table");
+            egui::Grid::new("table").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                if role == "TH" {
+                    ui.label("Scope");
+                    let cur = d.attr(id, "Table", b"Scope").and_then(|o| name_of(&o)).unwrap_or_default();
+                    let mut v = cur.clone();
+                    egui::ComboBox::from_id_salt("scope").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut v, String::new(), "(none)");
+                        for p in ["Row", "Column", "Both"] {
+                            ui.selectable_value(&mut v, p.to_string(), p);
+                        }
+                    });
+                    if v != cur {
+                        attr_commit.push(("Table", "Scope", if v.is_empty() { None } else { Some(name_obj(&v)) }));
+                    }
+                    ui.end_row();
+                }
+                if role == "TH" || role == "TD" {
+                    for (label, key) in [("Row Span ↕", "RowSpan"), ("Column Span ↔", "ColSpan")] {
+                        ui.label(label);
+                        let cur = d.attr(id, "Table", key.as_bytes()).and_then(|o| num_of(&o)).unwrap_or(1.0) as i64;
+                        let mut v = cur;
+                        ui.add(egui::DragValue::new(&mut v).range(1..=100));
+                        if v != cur {
+                            attr_commit.push(("Table", key, if v <= 1 { None } else { Some(Object::Integer(v)) }));
+                        }
+                        ui.end_row();
+                    }
+                    let l = ui.label("Headers");
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.props.headers).hint_text("IDs of header cells, comma separated").desired_width(180.0)).labelled_by(l.id);
+                    if r.lost_focus() {
+                        let ids: Vec<Object> = self.props.headers.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).map(text_obj).collect();
+                        attr_commit.push(("Table", "Headers", if ids.is_empty() { None } else { Some(Object::Array(ids)) }));
+                    }
+                    ui.end_row();
+                }
+                if role == "Table" {
+                    let l = ui.label("Summary");
+                    let r = ui.add(egui::TextEdit::multiline(&mut self.props.summary).desired_rows(2).desired_width(180.0)).labelled_by(l.id);
+                    if r.lost_focus() {
+                        attr_commit.push(("Table", "Summary", if self.props.summary.is_empty() { None } else { Some(text_obj(&self.props.summary)) }));
+                    }
+                    ui.end_row();
+                }
+            });
+        }
+        if role == "L" {
+            section(ui, "List");
+            let cur = d.attr(id, "List", b"ListNumbering").and_then(|o| name_of(&o)).unwrap_or_default();
+            let mut v = cur.clone();
+            ui.horizontal(|ui| {
+                ui.label("Numbering");
+                egui::ComboBox::from_id_salt("numbering").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut v, String::new(), "(none)");
+                    for p in ["None", "Disc", "Circle", "Square", "Decimal", "UpperRoman", "LowerRoman", "UpperAlpha", "LowerAlpha"] {
+                        ui.selectable_value(&mut v, p.to_string(), p);
+                    }
+                });
+            });
+            if v != cur {
+                attr_commit.push(("List", "ListNumbering", if v.is_empty() { None } else { Some(name_obj(&v)) }));
+            }
+        }
+        section(ui, "Content");
+        let pages: Vec<String> = d.element_boxes(id).keys().map(|p| (p + 1).to_string()).collect();
+        ui.label(format!("Pages: {}", if pages.is_empty() { "–".into() } else { pages.join(", ") }));
+        ui.label(format!("Child tags: {}   Content items: {}", n.elem_kids().count(), n.kids.iter().filter(|k| !matches!(k, Kid::Elem(_))).count()));
+        let txt = d.full_text(id);
+        if !txt.trim().is_empty() {
+            ui.label(RichText::new(short(&txt, 400)).italics().color(Color32::from_gray(80)));
+        }
+
+        // apply edits after reading
+        if let Some(d) = self.doc.as_mut() {
+            let mut any = false;
+            if let Some(s) = new_type {
+                d.set_type(id, &s);
+                any = true;
+            }
+            for (key, val) in commit {
+                let cur = match key {
+                    "T" => n.t.clone(),
+                    "ID" => n.idstr.clone(),
+                    "Lang" => n.lang.clone(),
+                    "Alt" => n.alt.clone(),
+                    "ActualText" => n.actual.clone(),
+                    _ => n.e.clone(),
+                }
+                .unwrap_or_default();
+                if cur != val {
+                    d.set_text(id, key, Some(val.as_str()));
+                    any = true;
+                }
+            }
+            for (owner, key, val) in attr_commit {
+                d.set_attr(id, owner, key, val);
+                any = true;
+            }
+            if any {
+                self.changed("Properties changed.");
+            }
+        }
+    }
+
+    fn rolemap(&mut self, ui: &mut egui::Ui) {
+        let Some(d) = &self.doc else { return };
+        if self.rolemap_rows.as_ref().map(|(r, _)| *r != self.rev).unwrap_or(true) {
+            self.rolemap_rows = Some((self.rev, d.tree.role_map.clone()));
+        }
+        let used: HashSet<String> = d.tree.nodes.values().map(|n| n.s.clone()).collect();
+        let (_, rows) = self.rolemap_rows.as_mut().unwrap();
+        ui.label(RichText::new("Custom structure types and the standard role each one stands for.").small());
+        let mut remove = None;
+        egui::Grid::new("rolemap").num_columns(3).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
+            ui.label(RichText::new("Structure Type").strong());
+            ui.label(RichText::new("Role").strong());
+            ui.label("");
+            ui.end_row();
+            for (i, (a, b)) in rows.iter_mut().enumerate() {
+                ui.add(egui::TextEdit::singleline(a).desired_width(110.0));
+                egui::ComboBox::from_id_salt(("role", i)).selected_text(b.as_str()).width(110.0).show_ui(ui, |ui| {
+                    for t in STANDARD_TYPES {
+                        ui.selectable_value(b, t.to_string(), *t);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.small_button("✕").clicked() {
+                        remove = Some(i);
+                    }
+                    if !used.contains(a.as_str()) {
+                        ui.label(RichText::new("unused").small().color(Color32::GRAY));
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        if let Some(i) = remove {
+            rows.remove(i);
+        }
+        let mut apply = false;
+        let mut fix = false;
+        ui.horizontal(|ui| {
+            if ui.button("+ Add").clicked() {
+                rows.push(("MyTag".into(), "P".into()));
+            }
+            if ui.button("Apply").clicked() {
+                apply = true;
+            }
+            if ui.button("Fix Roles…").clicked() {
+                fix = true;
+            }
+        });
+        if fix {
+            self.rolemap_rows = None;
+            self.open_fix_roles();
+            return;
+        }
+        if apply {
+            let rows = self.rolemap_rows.as_ref().map(|(_, r)| r.clone()).unwrap_or_default();
+            if let Some(d) = self.doc.as_mut() {
+                d.set_role_map(&rows);
+                self.changed("Role map updated.");
+            }
+        }
+    }
+
+    fn settings_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(d) = self.doc.as_ref() else { return };
+        if !self.settings.loaded || self.settings.rev != self.rev {
+            self.settings = SettingsBuf { rev: self.rev, loaded: true, title: d.title().or_else(|| d.info_title()).unwrap_or_default(), lang: d.lang().unwrap_or_default() };
+        }
+        let mut ops: Vec<SettingOp> = vec![];
+        section(ui, "Metadata");
+        egui::Grid::new("meta").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            let l = ui.label("Title");
+            let r = ui.add(egui::TextEdit::singleline(&mut self.settings.title).desired_width(190.0)).labelled_by(l.id);
+            if r.lost_focus() && Some(self.settings.title.clone()) != d.title() {
+                ops.push(SettingOp::Title(self.settings.title.clone()));
+            }
+            ui.end_row();
+            let l = ui.label("Document language");
+            let r = ui.add(egui::TextEdit::singleline(&mut self.settings.lang).hint_text("e.g. en-US").desired_width(190.0)).labelled_by(l.id);
+            if r.lost_focus() && Some(self.settings.lang.clone()) != d.lang() {
+                ops.push(SettingOp::Lang(self.settings.lang.clone()));
+            }
+            ui.end_row();
+        });
+        // outside the grid: a wrapped row inside a grid cell overlaps the next row
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Common languages:").small());
+            for l in ["en-US", "en-GB", "de-DE", "fr-FR", "es-ES", "it-IT", "nl-NL"] {
+                if ui.small_button(l).clicked() {
+                    self.settings.lang = l.into();
+                    ops.push(SettingOp::Lang(l.into()));
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label("PDF/UA");
+            match d.pdfua_part() {
+                Some(p) => ui.label(format!("identifier present (part {p})")),
+                None => ui.label(RichText::new("identifier missing").color(FAIL)),
+            };
+        });
+        if !self.settings.lang.is_empty() && !lang_syntax_ok(&self.settings.lang) {
+            ui.label(RichText::new("This language tag doesn't look valid (expected e.g. en-US).").color(FAIL).small());
+        }
+        section(ui, "User Interface");
+        let ddt = d.viewer_pref(b"DisplayDocTitle").map(|o| matches!(o, Object::Boolean(true))).unwrap_or(false);
+        egui::Grid::new("ui").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            ui.label("Display in window title");
+            let mut v = ddt;
+            egui::ComboBox::from_id_salt("ddt").selected_text(if v { "Document title" } else { "File name" }).show_ui(ui, |ui| {
+                ui.selectable_value(&mut v, false, "File name");
+                ui.selectable_value(&mut v, true, "Document title");
+            });
+            if v != ddt {
+                ops.push(SettingOp::Pref("DisplayDocTitle", v));
+            }
+            ui.end_row();
+            ui.label("Navigation Tab");
+            let cur = tools::page_mode(d);
+            let mut v = if cur == "FullScreen" { get_name(&d.doc, &d.catalog(), b"NonFullScreenPageMode").unwrap_or_else(|| "UseNone".into()) } else { cur.clone() };
+            let before = v.clone();
+            let label = |m: &str| match m {
+                "UseOutlines" => "Bookmarks",
+                "UseThumbs" => "Pages",
+                "UseOC" => "Layers",
+                "UseAttachments" => "Attachments",
+                _ => "Page only",
+            };
+            egui::ComboBox::from_id_salt("pagemode").selected_text(label(&v)).show_ui(ui, |ui| {
+                for m in ["UseNone", "UseOutlines", "UseThumbs", "UseOC", "UseAttachments"] {
+                    ui.selectable_value(&mut v, m.to_string(), label(m));
+                }
+            });
+            if v != before {
+                ops.push(SettingOp::PageMode(v, cur == "FullScreen"));
+            }
+            ui.end_row();
+            ui.label("Page Layout");
+            let cur = tools::page_layout(d);
+            let mut v = cur.clone();
+            egui::ComboBox::from_id_salt("layout").selected_text(&v).show_ui(ui, |ui| {
+                for m in ["SinglePage", "OneColumn", "TwoColumnLeft", "TwoColumnRight", "TwoPageLeft", "TwoPageRight"] {
+                    ui.selectable_value(&mut v, m.to_string(), m);
+                }
+            });
+            if v != cur {
+                ops.push(SettingOp::Catalog("PageLayout", Some(name_obj(&v))));
+            }
+            ui.end_row();
+        });
+        section(ui, "Window");
+        for (label, key) in [("Resize window to initial page", "FitWindow"), ("Center window on screen", "CenterWindow"), ("Hide menu bar", "HideMenubar"), ("Hide tool bars", "HideToolbar"), ("Hide window controls", "HideWindowUI")] {
+            let cur = d.viewer_pref(key.as_bytes()).map(|o| matches!(o, Object::Boolean(true))).unwrap_or(false);
+            let mut v = cur;
+            ui.checkbox(&mut v, label);
+            if v != cur {
+                ops.push(SettingOp::Pref(key, v));
+            }
+        }
+        let fs = tools::page_mode(d) == "FullScreen";
+        let mut v = fs;
+        ui.checkbox(&mut v, "Open in fullscreen mode");
+        if v != fs {
+            ops.push(SettingOp::FullScreen(v));
+        }
+        ui.add_space(6.0);
+        if ui.button("Defaults").on_hover_text("Show the document title, page only, single page, no window options").clicked() {
+            ops.push(SettingOp::Defaults);
+        }
+        if ops.is_empty() {
+            return;
+        }
+        let Some(d) = self.doc.as_mut() else { return };
+        d.snapshot();
+        for op in ops {
+            match op {
+                SettingOp::Title(t) => {
+                    if t.trim().is_empty() {
+                        self.dialog = Some(Dialog::Message { title: "Error".into(), text: "The title can't be empty.".into() });
+                    } else {
+                        d.set_title(t.trim());
+                    }
+                }
+                SettingOp::Lang(l) => d.set_catalog_entry("Lang", if l.trim().is_empty() { None } else { Some(text_obj(l.trim())) }),
+                SettingOp::Pref(k, v) => d.set_viewer_pref(k, if v { Some(Object::Boolean(true)) } else { None }),
+                SettingOp::Catalog(k, v) => d.set_catalog_entry(k, v),
+                SettingOp::PageMode(m, fullscreen) => {
+                    if fullscreen {
+                        d.set_viewer_pref("NonFullScreenPageMode", Some(name_obj(&m)));
+                    } else {
+                        d.set_catalog_entry("PageMode", Some(name_obj(&m)));
+                    }
+                }
+                SettingOp::FullScreen(on) => {
+                    if on {
+                        let cur = tools::page_mode(d);
+                        d.set_viewer_pref("NonFullScreenPageMode", Some(name_obj(&cur)));
+                        d.set_catalog_entry("PageMode", Some(name_obj("FullScreen")));
+                    } else {
+                        let back = d.viewer_pref(b"NonFullScreenPageMode").and_then(|o| name_of(&o)).unwrap_or_else(|| "UseNone".into());
+                        d.set_catalog_entry("PageMode", Some(name_obj(&back)));
+                        d.set_viewer_pref("NonFullScreenPageMode", None);
+                    }
+                }
+                SettingOp::Defaults => {
+                    d.set_viewer_pref("DisplayDocTitle", Some(Object::Boolean(true)));
+                    for k in ["FitWindow", "CenterWindow", "HideMenubar", "HideToolbar", "HideWindowUI", "NonFullScreenPageMode"] {
+                        d.set_viewer_pref(k, None);
+                    }
+                    d.set_catalog_entry("PageMode", Some(name_obj("UseNone")));
+                    d.set_catalog_entry("PageLayout", Some(name_obj("SinglePage")));
+                }
+            }
+        }
+        d.dirty = true;
+        self.changed("Document settings changed.");
+    }
+
+    fn destinations(&mut self, ui: &mut egui::Ui) {
+        let Some(d) = &self.doc else { return };
+        let dests = tools::named_dests(d);
+        ui.horizontal(|ui| {
+            if ui.button("Create Destinations…").clicked() {
+                self.dialog = Some(Dialog::Destinations { kinds: DestKinds { headings: true, ..Default::default() } });
+            }
+            ui.label(format!("{} destinations", dests.len()));
+        });
+        let mut goto = None;
+        let mut delete = None;
+        egui::Grid::new("dests").num_columns(4).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
+            ui.label(RichText::new("Name").strong());
+            ui.label(RichText::new("Page").strong());
+            ui.label(RichText::new("Type").strong());
+            ui.label("");
+            ui.end_row();
+            for (name, v) in dests.iter().take(2000) {
+                let arr = match v {
+                    Object::Array(a) => a.clone(),
+                    Object::Dictionary(dd) => get(&d.doc, dd, b"D").map(|x| as_list(&d.doc, x)).unwrap_or_default(),
+                    _ => vec![],
+                };
+                let page = arr.first().and_then(|p| if let Object::Reference(r) = p { d.page_index.get(r).copied() } else { None });
+                let ty = arr.get(1).and_then(name_of).unwrap_or_default();
+                if ui.link(name).clicked() {
+                    goto = page;
+                }
+                ui.label(page.map(|p| (p + 1).to_string()).unwrap_or_else(|| "–".into()));
+                ui.label(ty);
+                if ui.small_button("✕").clicked() {
+                    delete = Some(name.clone());
+                }
+                ui.end_row();
+            }
+        });
+        if let Some(p) = goto {
+            self.set_page(p);
+        }
+        if let (Some(n), Some(d)) = (delete, self.doc.as_mut()) {
+            tools::delete_destination(d, &n);
+            self.changed(format!("Destination {n} deleted."));
+        }
+    }
+
+    // ---------- bottom panel ----------
+
+    // ---------- bottom: the Preview strip ----------
+
+    fn bottom_panel(&mut self, ui: &mut egui::Ui) {
+        if !self.preview_open {
+            egui::Panel::bottom("previewbar").resizable(false).show(ui, |ui| {
+                if ui.selectable_label(false, "Preview").on_hover_text("Show how assistive technology reads the document").clicked() {
+                    self.preview_open = true;
+                }
+            });
+            return;
+        }
+        egui::Panel::bottom("bottom").resizable(true).default_size(220.0).min_size(100.0).show(ui, |ui| {
+            ui.add_space(2.0);
+            if ui.selectable_label(true, "Preview").on_hover_text("Hide the preview").clicked() {
+                self.preview_open = false;
+            }
+            ui.separator();
+            if self.doc.is_none() {
+                ui.label("No document open.");
+                return;
+            }
+            self.preview(ui);
+        });
+    }
+
+    // ---------- the checker, laid out like the original's ----------
+
+    fn checker(&mut self, ui: &mut egui::Ui) {
+        let controls_h = 92.0;
+        let Some(r) = self.report.clone() else {
+            ui.label("Press Refresh to check the document.");
+            self.checker_controls(ui);
+            return;
+        };
+        let (rows, _) = crate::checktree::rows(&r, false);
+        // worst severity below each row: 2 error, 1 warning, 0 passed
+        let sev_of = |k: usize| if r.issues[k].sev == Sev::Fail { 2u8 } else { 1u8 };
+        let mut worst = vec![0u8; rows.len()];
+        for i in (0..rows.len()).rev() {
+            let mut w = rows[i].findings.iter().map(|f| sev_of(f.issue)).max().unwrap_or(0);
+            for j in i + 1..rows.len() {
+                if rows[j].depth <= rows[i].depth {
+                    break;
+                }
+                w = w.max(worst[j]);
+            }
+            worst[i] = w;
+        }
+        if self.report_rev != self.rev {
+            ui.label(RichText::new("The document changed: press Refresh to check it again.").small().color(WARN));
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Issue").strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new("Count").strong());
+            });
+        });
+        ui.separator();
+        let mut jump: Option<(String, Vec<usize>, usize)> = None;
+        let mut toggle: Option<String> = None;
+        let height = (ui.available_height() - controls_h).max(80.0);
+        egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]).id_salt("checkscroll").show(ui, |ui| {
+            let mut path: Vec<&str> = vec![];
+            let mut closed_at: Option<usize> = None;
+            for (i, row) in rows.iter().enumerate() {
+                path.truncate(row.depth);
+                path.push(&row.caption);
+                if let Some(d) = closed_at {
+                    if row.depth > d {
+                        continue;
+                    }
+                    closed_at = None;
+                }
+                let key = path.join("/");
+                let expandable = !row.leaf || !row.findings.is_empty();
+                let open = expandable && ((row.depth == 0) != self.check_toggled.contains(&key));
+                let (icon, col) = match worst[i] {
+                    2 => ("✖", FAIL),
+                    1 => ("⚠", WARN),
+                    _ => ("✔", PASS),
+                };
+                let h = 22.0;
+                let width = ui.available_width();
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, h), Sense::click());
+                let state = if !expandable { String::new() } else if open { ", expanded".into() } else { ", collapsed".into() };
+                let label = format!("{}: {} {}{state}", row.caption, row.count, match worst[i] { 2 => "errors", 1 => "warnings", _ => "passed" });
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &label));
+                let p = ui.painter_at(rect);
+                if resp.hovered() || resp.has_focus() {
+                    p.rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(0xea, 0xf0, 0xf8));
+                }
+                if resp.has_focus() {
+                    p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+                }
+                let x0 = rect.min.x + 4.0 + row.depth as f32 * 14.0;
+                if expandable {
+                    p.text(Pos2::new(x0 + 5.0, rect.center().y), Align2::CENTER_CENTER, if open { "▾" } else { "▸" }, FontId::proportional(13.0), Color32::DARK_GRAY);
+                }
+                p.text(Pos2::new(x0 + 18.0, rect.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(13.0), col);
+                let txt = if row.depth == 0 { RichText::new(&row.caption).strong() } else { RichText::new(&row.caption) };
+                let galley = egui::WidgetText::from(txt).into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.max.x - x0 - 70.0, egui::TextStyle::Body);
+                p.galley(Pos2::new(x0 + 34.0, rect.center().y - galley.size().y / 2.0), galley, ui.visuals().text_color());
+                p.text(Pos2::new(rect.max.x - 8.0, rect.center().y), Align2::RIGHT_CENTER, row.count.to_string(), FontId::proportional(13.0), ui.visuals().text_color());
+                let enter = resp.has_focus() && ui.input_mut(|inp| inp.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || inp.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+                if (resp.clicked() || enter) && expandable {
+                    toggle = Some(key.clone());
+                }
+                if !open {
+                    if expandable {
+                        closed_at = Some(row.depth);
+                    }
+                    continue;
+                }
+                // a check's findings: click one to show where it is
+                for (n, f) in row.findings.iter().enumerate() {
+                    let iss = &r.issues[f.issue];
+                    let (ic, fc) = if iss.sev == Sev::Fail { ("✖", FAIL) } else { ("⚠", WARN) };
+                    let (frect, fresp) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click());
+                    let fresp = fresp.on_hover_text("Click to show where");
+                    fresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &f.msg));
+                    let fp = ui.painter_at(frect);
+                    if fresp.hovered() || fresp.has_focus() {
+                        fp.rect_filled(frect, CornerRadius::same(2), Color32::from_rgb(0xf4, 0xf6, 0xfa));
+                    }
+                    let fx = x0 + 32.0;
+                    fp.text(Pos2::new(fx, frect.center().y), Align2::LEFT_CENTER, ic, FontId::proportional(12.0), fc);
+                    let g = egui::WidgetText::from(RichText::new(&f.msg).color(fc)).into_galley(ui, Some(egui::TextWrapMode::Truncate), frect.max.x - fx - 20.0, egui::TextStyle::Body);
+                    fp.galley(Pos2::new(fx + 16.0, frect.center().y - g.size().y / 2.0), g, fc);
+                    let enter = fresp.has_focus() && ui.input_mut(|inp| inp.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                    if fresp.clicked() || enter {
+                        jump = Some((key.clone(), row.findings.iter().map(|x| x.issue).collect(), n));
+                    }
+                }
+            }
+        });
+        if let Some(k) = toggle {
+            if !self.check_toggled.remove(&k) {
+                self.check_toggled.insert(k);
+            }
+        }
+        if let Some((_, list, n)) = jump {
+            let issue = r.issues[list[n]].clone();
+            if let Some(e) = issue.elem {
+                if self.doc.as_ref().map(|d| d.tree.nodes.contains_key(&e)).unwrap_or(false) {
+                    self.select(e);
+                }
+            }
+            if let Some(p) = issue.page {
+                self.set_page(p);
+            }
+            self.status = format!("{} ({} of {})", issue.msg, n + 1, list.len());
+        }
+        self.checker_controls(ui);
+    }
+
+    /// The check boxes and Refresh button under the checker tree, as in the original.
+    fn checker_controls(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.checkbox(&mut self.check_opts.pdfua, "PDF/UA");
+                ui.checkbox(&mut self.check_opts.quality, "Quality");
+                ui.add_enabled(false, egui::Checkbox::new(&mut false, "AI")).on_disabled_hover_text("The AI-assisted check isn't part of TagCraft.");
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.checkbox(&mut self.check_opts.wcag, "WCAG");
+                let l = if self.check_opts.contrast { "With Contrast" } else { "Without Contrast" };
+                ui.add_enabled_ui(self.check_opts.wcag, |ui| {
+                    egui::ComboBox::from_id_salt("contrast").selected_text(l).width(120.0).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.check_opts.contrast, true, "With Contrast");
+                        ui.selectable_value(&mut self.check_opts.contrast, false, "Without Contrast");
+                    });
+                });
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let has = self.doc.is_some();
+                if egui::Frame::NONE.stroke(Stroke::new(1.0, Color32::from_gray(200))).corner_radius(CornerRadius::same(3)).show(ui, |ui| crate::icons::big(ui, crate::icons::icon(crate::icons::REFRESH), "Refresh", has, false)).inner.on_hover_text("Run the checks again (F5)").clicked() {
+                    self.run_checks();
+                }
+            });
+        });
+        // the verdict is in the status bar below
+    }
+
+    fn preview(&mut self, ui: &mut egui::Ui) {
+        let Some(d) = &self.doc else { return };
+        ui.label(RichText::new("How assistive technology reads the document, in tag order.").small());
+        let mut click = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("preview").show(ui, |ui| {
+            let mut shown = 0;
+            for id in &d.tree.order {
+                let n = &d.tree.nodes[id];
+                let role = n.role();
+                let leafish = !n.kids.iter().any(|k| matches!(k, Kid::Elem(_))) || ["P", "H", "H1", "H2", "H3", "H4", "H5", "H6", "Figure", "Formula", "Lbl", "LBody", "TH", "TD", "Caption", "Link"].contains(&role);
+                if !leafish {
+                    continue;
+                }
+                // skip if an ancestor was already rendered as a leaf
+                let mut anc = n.parent;
+                let mut covered = false;
+                while let Some(a) = anc {
+                    let ar = d.tree.nodes[&a].role();
+                    if ["P", "H", "H1", "H2", "H3", "H4", "H5", "H6", "Figure", "Formula", "Lbl", "LBody", "TH", "TD", "Caption", "Link"].contains(&ar) {
+                        covered = true;
+                        break;
+                    }
+                    anc = d.tree.nodes[&a].parent;
+                }
+                if covered {
+                    continue;
+                }
+                let text = match role {
+                    "Figure" | "Formula" => n.alt.clone().or(n.actual.clone()).map(|a| format!("[{role}: {a}]")).unwrap_or_else(|| format!("[{role} without alternative text]")),
+                    _ => n.actual.clone().unwrap_or_else(|| d.full_text(*id)),
+                };
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let indent = (n.depth as f32 * 8.0).min(120.0);
+                let rt = match role {
+                    "H1" | "H" => RichText::new(text).size(20.0).strong(),
+                    "H2" => RichText::new(text).size(17.0).strong(),
+                    "H3" => RichText::new(text).size(15.0).strong(),
+                    "H4" | "H5" | "H6" => RichText::new(text).size(14.0).strong(),
+                    "Figure" | "Formula" => RichText::new(text).italics().color(if n.alt.is_some() { Color32::from_gray(70) } else { FAIL }),
+                    "Link" => RichText::new(text).underline().color(ACCENT),
+                    "TH" => RichText::new(format!("▦ {text}")).strong(),
+                    "TD" => RichText::new(format!("▦ {text}")),
+                    "Lbl" => RichText::new(format!("• {text}")),
+                    _ => RichText::new(text),
+                };
+                ui.horizontal(|ui| {
+                    ui.add_space(indent);
+                    ui.label(RichText::new(&n.s).monospace().small().color(type_color(role)));
+                    if ui.add(egui::Label::new(rt).wrap().sense(Sense::click())).clicked() {
+                        click = Some(*id);
+                    }
+                });
+                shown += 1;
+                if shown > 3000 {
+                    ui.label("… (preview shortened)");
+                    break;
+                }
+            }
+            if shown == 0 {
+                ui.label("No tagged text found.");
+            }
+        });
+        if let Some(c) = click {
+            self.select(c);
+        }
+    }
+
+    // ---------- page view ----------
+
+    fn current_zoom_percent(&self) -> f32 {
+        match self.zoom {
+            Zoom::Percent(p) => p,
+            _ => 100.0,
+        }
+    }
+
+    fn page_view(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default_margins().frame(egui::Frame::NONE.fill(Color32::from_rgb(0xe4, 0xe7, 0xeb))).show(ui, |ui| {
+            let Some(d) = &self.doc else {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.3);
+                    ui.label(RichText::new("Open a PDF to check and repair its accessibility").size(20.0).color(Color32::from_gray(70)));
+                    ui.add_space(10.0);
+                    if ui.button(RichText::new("Open PDF…").size(16.0)).clicked() {
+                        self.guarded(After::Open);
+                    }
+                    if ui.button("Open the sample document").clicked() {
+                        self.guarded(After::Sample);
+                    }
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Tip: drop a PDF file onto this window.").small().color(Color32::GRAY));
+                });
+                return;
+            };
+            if d.pages.is_empty() {
+                ui.label("This document has no pages.");
+                return;
+            }
+            let page = self.page.min(d.pages.len() - 1);
+            let pd = d.doc.get_dictionary(d.pages[page]).ok().cloned().unwrap_or_default();
+            let crop = checks::inherited_rect(d, &pd, b"CropBox").or_else(|| checks::inherited_rect(d, &pd, b"MediaBox")).unwrap_or([0.0, 0.0, 612.0, 792.0]);
+            let rot = (get_int(&d.doc, &pd, b"Rotate").unwrap_or(0).rem_euclid(360)) as i32;
+            let (w, h) = ((crop[2] - crop[0]) as f32, (crop[3] - crop[1]) as f32);
+            let (dw, dh) = if rot == 90 || rot == 270 { (h, w) } else { (w, h) };
+            let avail = ui.available_size() - Vec2::splat(24.0);
+            let scale = match self.zoom {
+                Zoom::Percent(p) => p / 100.0 * PX_PER_PT,
+                Zoom::FitWidth => (avail.x / dw).max(0.05),
+                Zoom::FitPage => (avail.x / dw).min(avail.y / dh).max(0.05),
+            };
+            let size = Vec2::new(dw * scale, dh * scale);
+            let ppp = ui.ctx().pixels_per_point();
+            let want = scale * ppp;
+            // texture management
+            let have = self.textures.get(&page).map(|(_, s)| *s);
+            let need = have.map(|s| (s - want).abs() / want > 0.15).unwrap_or(true);
+            if need && self.requested != Some((self.doc_gen, page, want)) {
+                self.renderer.request(Job { doc_gen: self.doc_gen, bytes: d.bytes.clone(), page, scale: want });
+                self.requested = Some((self.doc_gen, page, want));
+            }
+            while let Ok(done) = self.renderer.rx.try_recv() {
+                if done.doc_gen != self.doc_gen {
+                    continue;
+                }
+                match done.error {
+                    Some(e) => self.page_error = Some(e),
+                    None => {
+                        let img = egui::ColorImage::from_rgba_premultiplied([done.width, done.height], &done.rgba);
+                        let tex = ui.ctx().load_texture(format!("page{}", done.page), img, egui::TextureOptions::LINEAR);
+                        self.textures.insert(done.page, (tex, done.scale));
+                        self.page_error = None;
+                    }
+                }
+            }
+            let geom = PageGeom { crop, rot };
+            let mut clicked_at: Option<(f64, f64)> = None;
+            let mut region: Option<[f64; 4]> = None;
+            let mut hover_at: Option<(f64, f64)> = None;
+            egui::ScrollArea::both().auto_shrink([false, false]).id_salt("pagescroll").show(ui, |ui| {
+                let total = Vec2::new(size.x.max(ui.available_width()), size.y + 24.0);
+                let (outer, _) = ui.allocate_exact_size(total, Sense::hover());
+                let rect = Rect::from_min_size(Pos2::new(outer.center().x - size.x / 2.0, outer.min.y + 12.0), size);
+                let resp = ui.interact(rect, ui.scope_id().with("page"), if self.tag_tool { Sense::click_and_drag() } else { Sense::click() });
+                {
+                    let sel = self.selected.last().and_then(|s| d.tree.nodes.get(s)).map(|n| format!(" Selected tag: {}.", n.s)).unwrap_or_default();
+                    let label = format!("Page {} of {}.{}{}", page + 1, d.pages.len(), sel, if self.tag_tool { " Tag Selection tool is on: drag to draw a box." } else { "" });
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, label.clone()));
+                }
+                if self.tag_tool {
+                    if resp.drag_started() {
+                        self.drag_from = resp.interact_pointer_pos();
+                    }
+                    if let (Some(a), Some(b)) = (self.drag_from, ui.input(|i| i.pointer.hover_pos())) {
+                        if resp.dragged() || resp.drag_stopped() {
+                            let r = Rect::from_two_pos(a, b).intersect(rect);
+                            ui.painter().rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(0x1f, 0x5f, 0xa8, 40));
+                            ui.painter().rect_stroke(r, 0.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+                            if resp.drag_stopped() {
+                                let (x0, y0) = geom.to_pdf(rect, r.min);
+                                let (x1, y1) = geom.to_pdf(rect, r.max);
+                                if r.width() > 3.0 && r.height() > 3.0 {
+                                    region = Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]);
+                                }
+                                self.drag_from = None;
+                            }
+                        }
+                    }
+                }
+                let painter = ui.painter_at(outer);
+                painter.rect_filled(rect.translate(Vec2::new(3.0, 3.0)), 0.0, Color32::from_black_alpha(40));
+                painter.rect_filled(rect, 0.0, Color32::WHITE);
+                if let Some((tex, _)) = self.textures.get(&page) {
+                    painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                } else {
+                    painter.text(rect.center(), Align2::CENTER_CENTER, self.page_error.clone().unwrap_or_else(|| "Drawing page…".into()), FontId::proportional(14.0), Color32::GRAY);
+                }
+                // overlays
+                if self.show_tags {
+                    for id in &d.tree.order {
+                        let n = &d.tree.nodes[id];
+                        if n.kids.iter().all(|k| matches!(k, Kid::Elem(_))) {
+                            continue;
+                        }
+                        if let Some(b) = d.element_boxes(*id).get(&page) {
+                            let r = geom.rect(rect, *b);
+                            let c = type_color(n.role());
+                            painter.rect_stroke(r, 1.0, Stroke::new(1.0, c.gamma_multiply(0.8)), StrokeKind::Outside);
+                            painter.text(r.left_top() + Vec2::new(1.0, -1.0), Align2::LEFT_BOTTOM, &n.s, FontId::monospace(9.0), c);
+                        }
+                    }
+                }
+                for (i, id) in self.selected.iter().enumerate() {
+                    if let Some(b) = d.element_boxes(*id).get(&page) {
+                        let r = geom.rect(rect, *b).expand(2.0);
+                        let primary = i + 1 == self.selected.len();
+                        painter.rect_filled(r, 2.0, ACCENT.gamma_multiply(if primary { 0.18 } else { 0.1 }));
+                        painter.rect_stroke(r, 2.0, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+                    }
+                }
+                if let Some(hv) = self.hover_elem {
+                    if !self.selected.contains(&hv) {
+                        if let Some(b) = d.element_boxes(hv).get(&page) {
+                            let r = geom.rect(rect, *b).expand(1.0);
+                            painter.rect_stroke(r, 2.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.6)), StrokeKind::Outside);
+                        }
+                    }
+                }
+                if let Some(p) = resp.hover_pos() {
+                    hover_at = Some(geom.to_pdf(rect, p));
+                }
+                if resp.clicked() {
+                    if let Some(p) = resp.interact_pointer_pos() {
+                        clicked_at = Some(geom.to_pdf(rect, p));
+                    }
+                }
+            });
+            self.hover_elem = hover_at.and_then(|(x, y)| d.element_at(page, x, y));
+            if let Some(r) = region {
+                self.dialog = Some(Dialog::TagRegion { page, rect: r, s: "P".into(), artifact: false, place: if self.selected.is_empty() { Place::EndOfDocument } else { Place::AfterSelected } });
+            }
+            if let Some((x, y)) = clicked_at {
+                match d.element_at(page, x, y) {
+                    Some(e) => self.select(e),
+                    None => self.status = "No tagged content at this spot.".into(),
+                }
+            }
+        });
+    }
+
+    // ---------- dialogs ----------
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        let Some(dlg) = self.dialog.take() else { return };
+        let mut keep = true;
+        let mut next: Option<Dialog> = None;
+        let mut dlg = dlg;
+        let title: String = match &dlg {
+            Dialog::Insert { .. } => "Insert new tag".into(),
+            Dialog::Enclose { .. } => "Enclose elements".into(),
+            Dialog::ChangeType { .. } => "Change type".into(),
+            Dialog::DeleteEmpty { .. } => "Delete Empty Tags".into(),
+            Dialog::Rename { .. } => "Rename Tags".into(),
+            Dialog::FixRoles { .. } => "Fix Rolemapping".into(),
+            Dialog::RemoveProp { title, .. } => title.to_string(),
+            Dialog::Bookmarks { .. } => "Create Bookmarks".into(),
+            Dialog::Destinations { .. } => "Create Destinations".into(),
+            Dialog::Confirm { title, .. } => title.clone(),
+            Dialog::NotSaved { .. } => "TagCraft".into(),
+            Dialog::Message { title, .. } => title.clone(),
+            Dialog::About => "Product Information".into(),
+            Dialog::TagRegion { .. } => "Tag Selection".into(),
+            Dialog::InsertSpaces { .. } => "Insert Spaces".into(),
+            Dialog::Ocr { .. } => "OCR Text in Images".into(),
+            Dialog::Table { .. } => "Table".into(),
+            Dialog::LinkToc { .. } => "Add Links to Table of Content".into(),
+            Dialog::Unicode { .. } => "Edit Unicode Mapping".into(),
+        };
+        egui::Window::new(title).collapsible(false).resizable(true).anchor(Align2::CENTER_CENTER, Vec2::ZERO).default_width(380.0).show(ctx, |ui| {
+            match &mut dlg {
+                Dialog::Insert { target, pos, s } => {
+                    ui.label(match pos {
+                        InsertPos::Before => "A new tag is inserted before the selected tag.",
+                        InsertPos::After => "A new tag is inserted after the selected tag.",
+                        InsertPos::Inside => "A new tag is inserted inside the selected tag (as its last child).",
+                    });
+                    type_picker(ui, s, self.doc.as_ref());
+                    if ok_cancel(ui, &mut keep) {
+                        if let Some(d) = self.doc.as_mut() {
+                            let id = d.insert(*target, *pos, s);
+                            if let Some(t) = target {
+                                self.expanded.insert(*t);
+                            }
+                            self.selected = vec![id];
+                            self.changed(format!("New {s} tag inserted."));
+                        }
+                    }
+                }
+                Dialog::Enclose { s, selection_order } => {
+                    ui.label(format!("The {} selected tags are put inside one new tag.", self.selected.len()));
+                    ui.checkbox(selection_order, "Keep the order they were selected in (otherwise tag order)");
+                    type_picker(ui, s, self.doc.as_ref());
+                    if ok_cancel(ui, &mut keep) {
+                        let sel = self.selected.clone();
+                        if let Some(d) = self.doc.as_mut() {
+                            if let Some(id) = d.enclose(&sel, s, *selection_order) {
+                                self.expanded.insert(id);
+                                self.selected = vec![id];
+                                self.changed(format!("{} tags enclosed in a new {s} tag.", sel.len()));
+                            }
+                        }
+                    }
+                }
+                Dialog::ChangeType { id, s } => {
+                    type_picker(ui, s, self.doc.as_ref());
+                    if ok_cancel(ui, &mut keep) {
+                        if let Some(d) = self.doc.as_mut() {
+                            d.set_type(*id, s);
+                            self.changed(format!("Type changed to {s}."));
+                        }
+                    }
+                }
+                Dialog::DeleteEmpty { types, non_standard, keep_alt, keep_actual } => {
+                    ui.label("Delete tags of these types that hold no content:");
+                    egui::Grid::new("det").num_columns(6).show(ui, |ui| {
+                        for (i, t) in STANDARD_TYPES.iter().enumerate() {
+                            let mut on = types.contains(*t);
+                            if ui.checkbox(&mut on, *t).changed() {
+                                if on {
+                                    types.insert(t.to_string());
+                                } else {
+                                    types.remove(*t);
+                                }
+                            }
+                            if i % 6 == 5 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                    ui.checkbox(non_standard, "Non-Standard Tag");
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Select all").clicked() {
+                            *types = STANDARD_TYPES.iter().map(|s| s.to_string()).collect();
+                        }
+                        if ui.small_button("Deselect all").clicked() {
+                            types.clear();
+                        }
+                    });
+                    ui.separator();
+                    ui.checkbox(keep_alt, "Keep Tags With Alternative Text");
+                    ui.checkbox(keep_actual, "Keep Tags With Actual Text");
+                    if ok_cancel(ui, &mut keep) {
+                        if let Some(d) = self.doc.as_mut() {
+                            let msg = tools::delete_empty_tags(d, types, *non_standard, *keep_alt, *keep_actual);
+                            self.changed(msg);
+                        }
+                    }
+                }
+                Dialog::Rename { rows } => {
+                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        egui::Grid::new("ren").num_columns(2).striped(true).show(ui, |ui| {
+                            ui.label(RichText::new("Current Tag Name").strong());
+                            ui.label(RichText::new("New Tag Name").strong());
+                            ui.end_row();
+                            for (a, b) in rows.iter_mut() {
+                                ui.label(a.as_str());
+                                ui.add(egui::TextEdit::singleline(b).desired_width(140.0));
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    if ok_cancel(ui, &mut keep) {
+                        if let Some(d) = self.doc.as_mut() {
+                            let msg = tools::rename_tags(d, rows);
+                            self.changed(msg);
+                        }
+                    }
+                }
+                Dialog::FixRoles { rows } => {
+                    ui.label("Choose the standard role for each custom tag. Standard tags that were remapped get their mapping removed.");
+                    egui::Grid::new("fixroles").num_columns(2).striped(true).show(ui, |ui| {
+                        ui.label(RichText::new("Tag").strong());
+                        ui.label(RichText::new("Role").strong());
+                        ui.end_row();
+                        for (i, (a, b)) in rows.iter_mut().enumerate() {
+                            ui.label(a.as_str());
+                            egui::ComboBox::from_id_salt(("fr", i)).selected_text(if b.is_empty() { "(choose)" } else { b.as_str() }).show_ui(ui, |ui| {
+                                for t in STANDARD_TYPES {
+                                    ui.selectable_value(b, t.to_string(), *t);
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
+                    if rows.is_empty() {
+                        ui.label("All tags already use standard types.");
+                    }
+                    if ok_cancel(ui, &mut keep) {
+                        let map: Vec<(String, String)> = rows.iter().filter(|(a, b)| !b.is_empty() && !crate::model::is_standard(a)).cloned().collect();
+                        if let Some(d) = self.doc.as_mut() {
+                            d.set_role_map(&map);
+                            self.changed(format!("Role map now has {} entries.", map.len()));
+                        }
+                    }
+                }
+                Dialog::RemoveProp { key, title, opt } => {
+                    ui.label("Remove in:");
+                    ui.checkbox(&mut opt.structure, "Logical Structure");
+                    ui.checkbox(&mut opt.tagged_content, "Tagged content");
+                    ui.checkbox(&mut opt.untagged_content, "Untagged content");
+                    if ok_cancel(ui, &mut keep) {
+                        if let Some(d) = self.doc.as_mut() {
+                            let msg = tools::remove_property(d, key, *opt);
+                            self.changed(format!("{title}: {msg}"));
+                        }
+                    }
+                }
+                Dialog::Table { table } => {
+                    // rows: TR elements directly in the table or in THead / TBody / TFoot
+                    let mut rows: Vec<Vec<(ObjectId, String, String, String)>> = vec![];
+                    if let Some(d) = self.doc.as_ref() {
+                        let mut trs = vec![];
+                        if let Some(t) = d.tree.nodes.get(table) {
+                            for k in t.elem_kids() {
+                                match d.tree.nodes.get(&k).map(|n| n.role().to_string()).as_deref() {
+                                    Some("TR") => trs.push(k),
+                                    Some("THead") | Some("TBody") | Some("TFoot") => trs.extend(d.tree.nodes[&k].elem_kids().filter(|r| d.tree.nodes.get(r).map(|n| n.role() == "TR").unwrap_or(false))),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        for tr in trs {
+                            let cells = d.tree.nodes[&tr]
+                                .elem_kids()
+                                .filter_map(|c| {
+                                    let n = d.tree.nodes.get(&c)?;
+                                    let r = n.role().to_string();
+                                    if r != "TH" && r != "TD" {
+                                        return None;
+                                    }
+                                    let scope = d.attr(c, "Table", b"Scope").and_then(|o| name_of(&o)).unwrap_or_default();
+                                    Some((c, r, scope, short(d.full_text(c).trim(), 24)))
+                                })
+                                .collect();
+                            rows.push(cells);
+                        }
+                    }
+                    ui.label("Each cell of the table. Header cells (TH) need a scope: Column for headers above their column, Row for headers at the start of their row.");
+                    let mut ops: Vec<(ObjectId, Option<&'static str>, Option<&'static str>)> = vec![];
+                    ui.horizontal(|ui| {
+                        if ui.button("First row are column headers").clicked() {
+                            for (c, ..) in rows.first().into_iter().flatten() {
+                                ops.push((*c, Some("TH"), Some("Column")));
+                            }
+                        }
+                        if ui.button("First column are row headers").clicked() {
+                            for r in rows.iter().skip(1) {
+                                if let Some((c, ..)) = r.first() {
+                                    ops.push((*c, Some("TH"), Some("Row")));
+                                }
+                            }
+                        }
+                    });
+                    if rows.is_empty() {
+                        ui.label(RichText::new("This table has no rows (TR tags) yet.").color(FAIL));
+                    }
+                    egui::ScrollArea::both().max_height(380.0).show(ui, |ui| {
+                        egui::Grid::new("tablegrid").spacing([6.0, 6.0]).show(ui, |ui| {
+                            for (ri, r) in rows.iter().enumerate() {
+                                ui.label(RichText::new(format!("Row {}", ri + 1)).small());
+                                for (ci, (c, role, scope, text)) in r.iter().enumerate() {
+                                    egui::Frame::new().stroke(Stroke::new(1.0, if role == "TH" { ACCENT } else { Color32::from_gray(0xc8) })).inner_margin(4.0).corner_radius(3.0).show(ui, |ui| {
+                                        ui.set_width(150.0);
+                                        ui.vertical(|ui| {
+                                            ui.label(if text.is_empty() { RichText::new("(empty)").italics() } else { RichText::new(text) });
+                                            ui.horizontal(|ui| {
+                                                let mut is_th = role == "TH";
+                                                if ui.checkbox(&mut is_th, "Header").on_hover_text(format!("Row {}, cell {}: header cell (TH) or data cell (TD)", ri + 1, ci + 1)).changed() {
+                                                    ops.push((*c, Some(if is_th { "TH" } else { "TD" }), None));
+                                                }
+                                                if role == "TH" {
+                                                    egui::ComboBox::from_id_salt(("scope", ri, ci)).selected_text(if scope.is_empty() { "no scope" } else { scope.as_str() }).width(70.0).show_ui(ui, |ui| {
+                                                        for v in ["Column", "Row", "Both"] {
+                                                            if ui.selectable_label(scope == v, v).clicked() {
+                                                                ops.push((*c, None, Some(v)));
+                                                            }
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                        });
+                                    });
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    if !ops.is_empty() {
+                        if let Some(d) = self.doc.as_mut() {
+                            let n = ops.len();
+                            for (c, role, scope) in ops {
+                                if let Some(r) = role {
+                                    d.set_type(c, r);
+                                }
+                                if let Some(sc) = scope {
+                                    d.set_attr(c, "Table", "Scope", Some(name_obj(sc)));
+                                }
+                            }
+                            self.changed(format!("{n} table cells changed."));
+                            self.run_checks();
+                        }
+                    }
+                    ui.add_space(6.0);
+                    if ui.button("Close").clicked() {
+                        keep = false;
+                    }
+                }
+                Dialog::InsertSpaces { opt } => {
+                    ui.label("Add a space character between pieces of tagged text that are separated only by a gap or a line break, so screen readers and copying see separate words.");
+                    egui::Grid::new("spaceopts").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                        let rows: [(&str, &mut f64, f64, &str); 4] = [
+                            ("Missing space width (% of height)", &mut opt.missing_width, 100.0, "The width of a space for fonts that have none"),
+                            ("Acceptable base line displacement (% of height)", &mut opt.baseline, 100.0, "Text further above or below than this is on a new line: a space is added"),
+                            ("Max. truncation of space (% of space width)", &mut opt.truncation, 100.0, "A gap narrower than a space still counts when it is at least this wide"),
+                            ("Max. extent of space (% of space width)", &mut opt.extent, 1000.0, "A gap wider than a space counts up to a space plus this much"),
+                        ];
+                        for (label, v, max, tip) in rows {
+                            let l = ui.label(label).on_hover_text(tip);
+                            ui.add(egui::DragValue::new(v).range(0.0..=max).speed(1.0).suffix("%")).labelled_by(l.id).on_hover_text(tip);
+                            ui.end_row();
+                        }
+                    });
+                    ui.checkbox(&mut opt.force_font, "Force use of built-in space font").on_hover_text("Write every space with TagCraft's own invisible space font instead of the text's font");
+                    ui.label(RichText::new("Untagged text and artifacts are left as they are.").small());
+                    if ok_cancel(ui, &mut keep) {
+                        if let Some(d) = self.doc.as_mut() {
+                            let msg = crate::spaces::insert_spaces(d, *opt);
+                            self.changed(msg);
+                        }
+                    }
+                }
+                Dialog::Ocr { scope, lang, mode, langs, tess, get, redo } => {
+                    ui.label("Read the text in pictures (scanned pages, text drawn as an image) with TagCraft's built-in OCR engine, so screen readers and searching can use it.");
+                    match tess {
+                        Err(e) => {
+                            ui.label(RichText::new(e.as_str()).color(FAIL));
+                            ui.add_space(6.0);
+                            if ui.button("Close").clicked() {
+                                keep = false;
+                            }
+                        }
+                        Ok(v) => {
+                            ui.label(RichText::new(format!("Using {v}.")).small());
+                            section(ui, "Read");
+                            let nsel = self.selected.len();
+                            ui.add_enabled_ui(nsel > 0, |ui| {
+                                ui.radio_value(scope, 0, format!("The selected tags ({nsel}): the area their content covers"));
+                            });
+                            ui.radio_value(scope, 1, format!("The pictures on this page (page {})", self.page + 1));
+                            ui.radio_value(scope, 2, "The pictures on all pages");
+                            ui.checkbox(redo, "Read again: also pictures that already have a text layer (often a scanner's own OCR); that old text becomes an artifact")
+                                .on_hover_text("For scans whose hidden text is missing, wrong or untagged");
+                            section(ui, "Language");
+                            if langs.is_empty() {
+                                ui.label("No OCR language is installed yet: download one below.");
+                            } else {
+                                let shown = format!("{} ({lang})", crate::ocr::language_name(lang));
+                                let r = egui::ComboBox::from_id_salt("ocrlang").selected_text(shown).width(240.0).show_ui(ui, |ui| {
+                                    for (c, _) in langs.iter() {
+                                        ui.selectable_value(lang, c.clone(), format!("{} ({c})", crate::ocr::language_name(c)));
+                                    }
+                                });
+                                r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "OCR language"));
+                                if !langs.iter().any(|(c, _)| c == lang) {
+                                    ui.label(RichText::new(format!("{} isn't installed: download it below or choose another.", crate::ocr::language_name(lang))).color(WARN));
+                                }
+                            }
+                            let missing: Vec<(&str, &str)> = crate::ocr::LANGUAGES.iter().filter(|l| !langs.iter().any(|(c, _)| c == l.0)).map(|l| (l.0, l.1)).collect();
+                            if !missing.is_empty() {
+                                if !missing.iter().any(|l| l.0 == get.as_str()) {
+                                    *get = missing[0].0.to_string();
+                                }
+                                ui.horizontal(|ui| {
+                                    let r = egui::ComboBox::from_id_salt("ocrget").selected_text(crate::ocr::language_name(get)).width(180.0).show_ui(ui, |ui| {
+                                        for (c, n) in &missing {
+                                            ui.selectable_value(get, c.to_string(), *n);
+                                        }
+                                    });
+                                    r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Language to download"));
+                                    let busy = self.ocr_dl.is_some();
+                                    if ui.add_enabled(!busy, egui::Button::new("Download")).on_hover_text("Get this language from Tesseract's official collection").clicked() {
+                                        let code = get.clone();
+                                        let (tx, rx) = std::sync::mpsc::channel();
+                                        let c2 = code.clone();
+                                        std::thread::spawn(move || {
+                                            let _ = tx.send(crate::ocr::download(&c2));
+                                        });
+                                        self.ocr_dl = Some((code, rx));
+                                    }
+                                });
+                                if let Some((c, _)) = &self.ocr_dl {
+                                    ui.label(format!("Downloading {}…", crate::ocr::language_name(c)));
+                                }
+                                ui.label(RichText::new(format!("Downloads come from Tesseract's official \"tessdata_fast\" collection on GitHub and are kept in {}.", crate::ocr::user_dir().display())).small());
+                            }
+                            section(ui, "Result");
+                            ui.radio_value(mode, crate::ocr::Mode::TextTags, "Tag the text: invisible text over the picture, one P tag per paragraph; the picture becomes an artifact");
+                            ui.radio_value(mode, crate::ocr::Mode::AltText, "Use the text as the alternative text of the picture's Figure tag");
+                            ui.label(RichText::new("OCR makes mistakes: read the result in Preview. Undo takes it back.").small());
+                            ui.add_space(6.0);
+                            let dir = langs.iter().find(|(c, _)| c == lang).map(|x| x.1.clone());
+                            ui.horizontal(|ui| {
+                                if ui.add_enabled(dir.is_some() && self.ocr_job.is_none(), egui::Button::new("OK")).clicked() {
+                                    keep = false;
+                                    if let Some(dir) = dir.clone() {
+                                        self.start_ocr(*scope, lang.clone(), *mode, dir, *redo);
+                                    }
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    keep = false;
+                                }
+                            });
+                        }
+                    }
+                }
+                Dialog::LinkToc { rows, heads } => {
+                    ui.label("Each ticked entry gets a link to the heading chosen for it. Entries were matched to headings by their text.");
+                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        egui::Grid::new("toc").num_columns(3).striped(true).spacing([10.0, 6.0]).show(ui, |ui| {
+                            ui.label(RichText::new("Link").strong());
+                            ui.label(RichText::new("Table of contents entry").strong());
+                            ui.label(RichText::new("Goes to heading").strong());
+                            ui.end_row();
+                            for (i, (_, text, target, linked, on)) in rows.iter_mut().enumerate() {
+                                ui.add_enabled(!*linked && target.is_some(), egui::Checkbox::without_text(on)).on_hover_text(if *linked { "Already has a link" } else { "Link this entry" });
+                                ui.label(if *linked { format!("{} (already linked)", short(text, 50)) } else { short(text, 50) });
+                                let cur = target.and_then(|t| heads.iter().find(|h| h.0 == t)).map(|h| short(&h.1, 45)).unwrap_or_else(|| "(choose a heading)".into());
+                                egui::ComboBox::from_id_salt(("tochead", i)).selected_text(cur).width(260.0).show_ui(ui, |ui| {
+                                    for h in heads.iter() {
+                                        if ui.selectable_label(*target == Some(h.0), short(&h.1, 60)).clicked() {
+                                            *target = Some(h.0);
+                                            if !*linked {
+                                                *on = true;
+                                            }
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    if ok_cancel(ui, &mut keep) {
+                        let pairs: Vec<(ObjectId, ObjectId)> = rows.iter().filter(|r| r.4 && !r.3).filter_map(|r| r.2.map(|h| (r.0, h))).collect();
+                        if let Some(d) = self.doc.as_mut() {
+                            let msg = if pairs.is_empty() { "No entries were chosen.".to_string() } else { crate::extra::link_toc(d, &pairs) };
+                            self.changed(msg);
+                            self.run_checks();
+                        }
+                    }
+                }
+                Dialog::Unicode { fonts, sel, edits, only_unmapped } => {
+                    ui.horizontal(|ui| {
+                        let l = ui.label("Font:");
+                        let names: Vec<String> = fonts.iter().map(|f| format!("{} ({} codes, {} without Unicode)", f.name, f.codes.len(), f.unmapped())).collect();
+                        let before = *sel;
+                        egui::ComboBox::from_id_salt("ufont").selected_text(names.get(*sel).cloned().unwrap_or_default()).width(420.0).show_ui(ui, |ui| {
+                            for (i, n) in names.iter().enumerate() {
+                                ui.selectable_value(sel, i, n);
+                            }
+                        }).response.labelled_by(l.id);
+                        if *sel != before {
+                            *edits = BTreeMap::new();
+                        }
+                    });
+                    ui.checkbox(only_unmapped, "Show only codes without a Unicode mapping");
+                    ui.label(RichText::new("Type the text each code should be read as (for example a letter, or \"fi\" for a ligature). Empty fields stay as they are.").small());
+                    if let Some(f) = fonts.get(*sel) {
+                        egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                            egui::Grid::new("ucodes").num_columns(4).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
+                                for h in ["Code", "Now reads as", "New text", "Used in"] {
+                                    ui.label(RichText::new(h).strong());
+                                }
+                                ui.end_row();
+                                for (code, cur, used) in &f.codes {
+                                    let missing = cur.as_deref().map(|t| t.is_empty() || t.contains('\u{FFFD}')).unwrap_or(true);
+                                    if *only_unmapped && !missing {
+                                        continue;
+                                    }
+                                    ui.label(RichText::new(if f.two_byte { format!("{code:04X}") } else { format!("{code:02X}") }).monospace());
+                                    match cur {
+                                        Some(t) if !missing => ui.label(format!("{t:?}")),
+                                        _ => ui.label(RichText::new("no mapping").color(FAIL)),
+                                    };
+                                    let e = edits.entry(*code).or_default();
+                                    ui.add(egui::TextEdit::singleline(e).desired_width(80.0)).on_hover_text(format!("New text for code {code:X}"));
+                                    ui.label(RichText::new(short(used, 50)).small());
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                    }
+                    if ok_cancel(ui, &mut keep) {
+                        let changes: Vec<(u32, String)> = edits.iter().filter(|(_, t)| !t.is_empty()).map(|(c, t)| (*c, t.clone())).collect();
+                        if let (Some(f), Some(d)) = (fonts.get(*sel), self.doc.as_mut()) {
+                            let msg = if changes.is_empty() { "No codes were changed.".to_string() } else { crate::extra::set_unicode(d, f.id, &changes) };
+                            self.changed(msg);
+                            self.run_checks();
+                        }
+                    }
+                }
+                Dialog::Bookmarks { levels } => {
+                    ui.label("Create bookmarks from the headings of these levels:");
+                    egui::Grid::new("bm").num_columns(6).show(ui, |ui| {
+                        for (i, l) in levels.iter_mut().enumerate() {
+                            ui.checkbox(&mut l.on, format!("H{}", i + 1));
+                            ui.checkbox(&mut l.bold, "Bold");
+                            ui.checkbox(&mut l.italic, "Italic");
+                            ui.label("Color:");
+                            ui.color_edit_button_rgb(&mut l.color);
+                            ui.checkbox(&mut l.open, "Open");
+                            ui.end_row();
+                        }
+                    });
+                    ui.label(RichText::new("Existing bookmarks are replaced. Unnumbered H headings count as level 1.").small());
+                    if ok_cancel(ui, &mut keep) {
+                        if let Some(d) = self.doc.as_mut() {
+                            let msg = tools::create_bookmarks(d, levels);
+                            self.changed(msg);
+                        }
+                    }
+                }
+                Dialog::Destinations { kinds } => {
+                    ui.label("Create named destinations for:");
+                    egui::Grid::new("dk").num_columns(2).show(ui, |ui| {
+                        ui.checkbox(&mut kinds.headings, "Headings");
+                        ui.checkbox(&mut kinds.captions, "Captions");
+                        ui.end_row();
+                        ui.checkbox(&mut kinds.links, "Links");
+                        ui.checkbox(&mut kinds.lists, "Lists");
+                        ui.end_row();
+                        ui.checkbox(&mut kinds.notes, "Notes");
+                        ui.checkbox(&mut kinds.pages, "Pages");
+                        ui.end_row();
+                        ui.checkbox(&mut kinds.references, "References");
+                        ui.checkbox(&mut kinds.tables, "Tables");
+                        ui.end_row();
+                    });
+                    if ok_cancel(ui, &mut keep) {
+                        if let Some(d) = self.doc.as_mut() {
+                            let msg = tools::create_destinations(d, *kinds);
+                            self.right = RightTab::Destinations;
+                            self.changed(msg);
+                        }
+                    }
+                }
+                Dialog::Confirm { text, action, .. } => {
+                    ui.label(text.as_str());
+                    ui.horizontal(|ui| {
+                        if ui.button("Yes").clicked() {
+                            keep = false;
+                            let a = *action;
+                            if let Some(d) = self.doc.as_mut() {
+                                match a {
+                                    ConfirmAction::RemoveStructure => {
+                                        let m = tools::remove_logical_structure(d);
+                                        self.changed(m);
+                                    }
+                                    ConfirmAction::TagText => {
+                                        let m = d.one_step(crate::autotag::tag_text);
+                                        self.changed(m);
+                                    }
+                                    ConfirmAction::DeleteLinks => {
+                                        let m = tools::delete_unreferenced_link_annots(d);
+                                        self.changed(m);
+                                    }
+                                    ConfirmAction::DeleteWithContent(id) => {
+                                        d.delete(id, false);
+                                        self.changed("Tag and its content deleted from the structure.");
+                                    }
+                                }
+                            }
+                        }
+                        if ui.button("No").clicked() {
+                            keep = false;
+                        }
+                    });
+                }
+                Dialog::NotSaved { then } => {
+                    ui.label("Do you want to save changes you made to this document before closing?");
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() {
+                            keep = false;
+                            let t = then.clone();
+                            if self.save(false) {
+                                self.do_after(t);
+                            }
+                        }
+                        if ui.button("Don't Save").clicked() {
+                            keep = false;
+                            if let Some(d) = self.doc.as_mut() {
+                                d.dirty = false;
+                            }
+                            let t = then.clone();
+                            self.do_after(t);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            keep = false;
+                        }
+                    });
+                }
+                Dialog::Message { text, .. } => {
+                    ui.label(text.as_str());
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() {
+                            keep = false;
+                        }
+                        if ui.button("Copy").clicked() {
+                            ui.ctx().copy_text(text.clone());
+                        }
+                    });
+                }
+                Dialog::TagRegion { page, rect, s, artifact, place } => {
+                    let sel = self.selected.last().copied();
+                    let sel_name = sel.and_then(|i| self.doc.as_ref().and_then(|d| d.tree.nodes.get(&i)).map(|n| n.s.clone()));
+                    ui.label("Tag the content inside the box you drew.");
+                    ui.radio_value(artifact, false, "Tag it as a structure element");
+                    ui.radio_value(artifact, true, "Mark it as an artifact (decoration, headers, footers)");
+                    if !*artifact {
+                        type_picker(ui, s, self.doc.as_ref());
+                        ui.label("Put the new tag:");
+                        ui.add_enabled_ui(sel.is_some(), |ui| {
+                            ui.radio_value(place, Place::InsideSelected, format!("inside the selected tag{}", sel_name.as_ref().map(|n| format!(" ({n})")).unwrap_or_default()));
+                            ui.radio_value(place, Place::AfterSelected, "after the selected tag");
+                        });
+                        ui.radio_value(place, Place::EndOfDocument, "at the end of the document");
+                        ui.label(RichText::new("Content that is already tagged moves into the new tag.").small());
+                    }
+                    if ok_cancel(ui, &mut keep) {
+                        let (target, pos) = match (*place, sel) {
+                            (Place::InsideSelected, Some(t)) => (Some(t), InsertPos::Inside),
+                            (Place::AfterSelected, Some(t)) => (Some(t), InsertPos::After),
+                            _ => (None, InsertPos::Inside),
+                        };
+                        let (pg, r, st, art) = (*page, *rect, s.clone(), *artifact);
+                        if let Some(d) = self.doc.as_mut() {
+                            match d.tag_region(pg, r, &st, art, target, pos) {
+                                Ok((id, n)) => {
+                                    if let Some(id) = id {
+                                        self.selected = vec![id];
+                                        if let Some(t) = target {
+                                            self.expanded.insert(t);
+                                        }
+                                        self.scroll_tree_to = Some(id);
+                                    }
+                                    self.changed(if art { format!("{n} content objects marked as artifacts.") } else { format!("{n} content objects tagged as {st}.") });
+                                }
+                                Err(e) => next = Some(Dialog::Message { title: "Tag Selection".into(), text: e }),
+                            }
+                        }
+                    }
+                }
+                Dialog::About => {
+                    ui.label(RichText::new("TagCraft").strong().size(18.0));
+                    ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                    ui.label("A Linux PDF accessibility editor: tag tree editing, PDF/UA and WCAG checks, and structure repair tools.");
+                    ui.label("No license or sign-in is needed.");
+                    if ui.button("Close").clicked() {
+                        keep = false;
+                    }
+                }
+            }
+        });
+        if keep {
+            if self.dialog.is_none() {
+                self.dialog = Some(dlg);
+            }
+        } else if let Some(n) = next.take() {
+            self.dialog = Some(n);
+        }
+    }
+
+    fn screenshot_tick(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.screenshot.clone() else { return };
+        self.frames += 1;
+        ctx.request_repaint();
+        let wanted: u32 = std::env::var("TAGCRAFT_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+        if self.frames >= wanted && !self.shot_requested {
+            self.shot_requested = true;
+            ctx.request_screenshot(move |img| {
+                let [w, h] = img.size;
+                let mut buf = Vec::with_capacity(w * h * 4);
+                for p in &img.pixels {
+                    buf.extend_from_slice(&p.to_srgba_unmultiplied());
+                }
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let ok = image::save_buffer(&path, &buf, w as u32, h as u32, image::ColorType::Rgba8).is_ok();
+                std::process::exit(if ok { 0 } else { 1 });
+            });
+        }
+        if self.frames > wanted + 600 {
+            std::process::exit(2);
+        }
+    }
+}
+
+enum TreeAction {
+    Toggle(ObjectId),
+    Select(ObjectId),
+    ToggleSelect(ObjectId),
+    Move(ObjectId, ObjectId, InsertPos),
+    Delete(ObjectId, bool),
+    Dialog(Dialog),
+    ExpandAll(ObjectId),
+    Collapse(ObjectId),
+    /// open or close a "Marked Content" row
+    ToggleMarked(ObjectId, usize),
+}
+
+enum SettingOp {
+    Title(String),
+    Lang(String),
+    Pref(&'static str, bool),
+    Catalog(&'static str, Option<Object>),
+    PageMode(String, bool),
+    FullScreen(bool),
+    Defaults,
+}
+
+struct PageGeom {
+    crop: [f64; 4],
+    rot: i32,
+}
+
+impl PageGeom {
+    fn dims(&self) -> (f64, f64) {
+        (self.crop[2] - self.crop[0], self.crop[3] - self.crop[1])
+    }
+    fn to_screen(&self, rect: Rect, x: f64, y: f64) -> Pos2 {
+        let (w, h) = self.dims();
+        let (u, v) = (x - self.crop[0], self.crop[3] - y);
+        let (rx, ry, rw, rh) = match self.rot {
+            90 => (h - v, u, h, w),
+            180 => (w - u, h - v, w, h),
+            270 => (v, w - u, h, w),
+            _ => (u, v, w, h),
+        };
+        Pos2::new(rect.min.x + (rx / rw) as f32 * rect.width(), rect.min.y + (ry / rh) as f32 * rect.height())
+    }
+    fn to_pdf(&self, rect: Rect, p: Pos2) -> (f64, f64) {
+        let (w, h) = self.dims();
+        let (rw, rh) = if self.rot == 90 || self.rot == 270 { (h, w) } else { (w, h) };
+        let rx = ((p.x - rect.min.x) / rect.width()) as f64 * rw;
+        let ry = ((p.y - rect.min.y) / rect.height()) as f64 * rh;
+        let (u, v) = match self.rot {
+            90 => (ry, h - rx),
+            180 => (w - rx, h - ry),
+            270 => (w - ry, rx),
+            _ => (rx, ry),
+        };
+        (u + self.crop[0], self.crop[3] - v)
+    }
+    fn rect(&self, rect: Rect, b: [f64; 4]) -> Rect {
+        Rect::from_two_pos(self.to_screen(rect, b[0], b[1]), self.to_screen(rect, b[2], b[3]))
+    }
+}
+
+/// The icon for a tag type (TagCraft's own pairing of Phosphor symbols).
+fn tag_glyph(role: &str) -> &'static str {
+    use crate::icons as ic;
+    match role {
+        "Document" => ic::DOC,
+        "Part" | "Art" | "Sect" | "Div" | "BlockQuote" | "NonStruct" | "Private" | "Index" => ic::FOLDER,
+        "H1" => ic::H1,
+        "H2" => ic::H2,
+        "H3" => ic::H3,
+        "H4" => ic::H4,
+        "H5" => ic::H5,
+        "H6" => ic::H6,
+        "H" => ic::HEADING,
+        "P" => ic::PARAGRAPH,
+        "Figure" | "Formula" => ic::IMAGE,
+        "L" => ic::LIST_BULLETS,
+        "LI" => ic::LIST_DASHES,
+        "Lbl" => ic::HASH,
+        "LBody" => ic::INDENT,
+        "Table" => ic::TABLE,
+        "TR" | "THead" | "TBody" | "TFoot" => ic::ROWS,
+        "TH" | "TD" => ic::CELL,
+        "Link" | "Reference" => ic::LINK,
+        "Annot" | "Note" => ic::NOTE,
+        "TOC" | "TOCI" => ic::LIST_NUMBERS,
+        "Caption" | "Form" => ic::TEXTBOX,
+        "Quote" => ic::QUOTES,
+        "Code" => ic::CODE,
+        "Span" => ic::TEXT_T,
+        _ => ic::TAG,
+    }
+}
+
+#[allow(deprecated)]
+fn tree_row_id(id: ObjectId) -> egui::Id {
+    egui::Id::new(("treerow", id.0, id.1))
+}
+
+#[allow(deprecated)]
+fn row_id(r: &Row) -> egui::Id {
+    match r {
+        Row::Elem(id, _) => tree_row_id(*id),
+        Row::Content(p, i, _) => egui::Id::new(("treecontent", p.0, p.1, *i)),
+        Row::Marked(p, i, _) => egui::Id::new(("treemarked", p.0, p.1, *i)),
+        Row::Item(p, i, j, _) => egui::Id::new(("treeitem", p.0, p.1, *i, *j)),
+    }
+}
+
+fn drop_pos(rect: Rect, y: f32) -> InsertPos {
+    let t = (y - rect.min.y) / rect.height();
+    if t < 0.25 {
+        InsertPos::Before
+    } else if t > 0.75 {
+        InsertPos::After
+    } else {
+        InsertPos::Inside
+    }
+}
+
+pub(crate) fn step_zoom(cur: f32, dir: i32) -> f32 {
+    if dir > 0 {
+        ZOOM_STEPS.iter().copied().find(|z| *z > cur + 0.5).unwrap_or(*ZOOM_STEPS.last().unwrap())
+    } else {
+        ZOOM_STEPS.iter().rev().copied().find(|z| *z < cur - 0.5).unwrap_or(ZOOM_STEPS[0])
+    }
+}
+
+fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    // as the original's ribbon groups: the commands, the group's name centred under them, and a
+    // thin divider before the next group
+    ui.vertical(|ui| {
+        let row = ui.horizontal(|ui| add(ui)).response;
+        ui.allocate_ui_with_layout(Vec2::new(row.rect.width(), 16.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+            ui.label(RichText::new(title).size(11.0).color(Color32::from_gray(95)));
+        });
+    });
+    ui.add_space(4.0);
+    ui.add(egui::Separator::default().vertical().spacing(4.0));
+    ui.add_space(4.0);
+}
+
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(title).strong().color(ACCENT));
+    ui.separator();
+}
+
+fn ok_cancel(ui: &mut egui::Ui, keep: &mut bool) -> bool {
+    let mut ok = false;
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui.button("OK").clicked() {
+            ok = true;
+            *keep = false;
+        }
+        if ui.button("Cancel").clicked() {
+            *keep = false;
+        }
+    });
+    ok
+}
+
+fn type_picker(ui: &mut egui::Ui, s: &mut String, d: Option<&PdfDoc>) {
+    ui.horizontal(|ui| {
+        ui.label("Structure type");
+        egui::ComboBox::from_id_salt("typepick").selected_text(s.as_str()).width(150.0).show_ui(ui, |ui| {
+            for t in STANDARD_TYPES {
+                ui.selectable_value(s, t.to_string(), *t);
+            }
+            if let Some(d) = d {
+                for (a, _) in &d.tree.role_map {
+                    ui.selectable_value(s, a.clone(), a.as_str());
+                }
+            }
+        });
+        ui.add(egui::TextEdit::singleline(s).desired_width(90.0));
+    });
+}
+
+fn summary_color(s: Summary) -> (Color32, &'static str) {
+    match s {
+        Summary::Passed => (PASS, "✔"),
+        Summary::Warnings => (WARN, "⚠"),
+        _ => (FAIL, "✖"),
+    }
+}
+
+pub fn type_color(role: &str) -> Color32 {
+    match role {
+        "H" | "H1" | "H2" | "H3" | "H4" | "H5" | "H6" => Color32::from_rgb(0x6a, 0x3d, 0x9a),
+        "P" | "Span" | "Quote" | "BlockQuote" | "Code" => Color32::from_rgb(0x2f, 0x5d, 0x8a),
+        "L" | "LI" | "Lbl" | "LBody" => Color32::from_rgb(0x2e, 0x7d, 0x32),
+        "Table" | "TR" | "TH" | "TD" | "THead" | "TBody" | "TFoot" => Color32::from_rgb(0xc5, 0x62, 0x00),
+        "Figure" | "Formula" | "Caption" => Color32::from_rgb(0xad, 0x14, 0x57),
+        "Link" | "Annot" | "Reference" | "Note" | "Form" => Color32::from_rgb(0x00, 0x79, 0x7a),
+        "Document" | "Part" | "Art" | "Sect" | "Div" | "NonStruct" | "Private" => Color32::from_rgb(0x55, 0x5f, 0x6b),
+        "TOC" | "TOCI" | "Index" | "BibEntry" => Color32::from_rgb(0x4e, 0x6e, 0x1e),
+        _ => Color32::from_rgb(0x8d, 0x6e, 0x63),
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.screenshot_tick(&ctx);
+        // dropped files
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        if let Some(p) = dropped.into_iter().next() {
+            self.guarded(After::OpenPath(p));
+        }
+        // closing with unsaved changes
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            if self.doc.as_ref().map(|d| d.dirty).unwrap_or(false) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.dialog = Some(Dialog::NotSaved { then: After::Quit });
+            }
+        }
+        if self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        let title = match &self.doc {
+            Some(d) => format!("{}{} – TagCraft", d.title_for_window(), if d.dirty { " *" } else { "" }),
+            None => "TagCraft".into(),
+        };
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+        self.shortcuts(&ctx);
+        self.header(ui);
+        self.ribbon(ui);
+        self.status_bar(ui);
+        self.bottom_panel(ui);
+        self.right_tabs(ui);
+        self.tree_panel(ui);
+        self.right_panel(ui);
+        self.page_view(ui);
+        self.ocr_poll(&ctx);
+        self.dialogs(&ctx);
+        self.manual.ui(&ctx);
+        let _ = Arc::new(());
+    }
+}

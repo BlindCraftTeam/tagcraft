@@ -1,0 +1,366 @@
+{
+  "measured_by": "tagcraft 0.1.0 --measure-mechanics",
+  "results": [
+    {
+      "estimated": false,
+      "group": "wcag contrast",
+      "how": "12 pt grey text on white at contrast 4.4:1 and 4.6:1",
+      "measured": "4.4: reported, 4.6: not reported",
+      "name": "contrast ratio normal text",
+      "result": "matches",
+      "sheet_value": 4.5
+    },
+    {
+      "estimated": false,
+      "group": "wcag contrast",
+      "how": "20 pt text at 2.9:1 and 3.1:1",
+      "measured": "2.9: reported, 3.1: not reported",
+      "name": "contrast ratio large text",
+      "result": "matches",
+      "sheet_value": 3.0
+    },
+    {
+      "estimated": false,
+      "group": "wcag contrast",
+      "how": "regular text at 3.2:1, 17 pt and 18 pt",
+      "measured": "17 pt: reported, 18 pt: not reported",
+      "name": "large text size",
+      "result": "matches",
+      "sheet_value": 18
+    },
+    {
+      "estimated": false,
+      "group": "wcag contrast",
+      "how": "bold text at 3.2:1, 13 pt and 14 pt",
+      "measured": "13 pt: reported, 14 pt: not reported",
+      "name": "large text size bold",
+      "result": "matches",
+      "sheet_value": 14
+    },
+    {
+      "group": "wcag contrast",
+      "name": "contrast sample coverage minimum",
+      "result": "not measured",
+      "sheet_value": 0.45,
+      "why": "an internal step of the contrast check; covered by the four contrast measurements above, not measurable on its own"
+    },
+    {
+      "group": "wcag contrast",
+      "name": "contrast sample grid",
+      "result": "not measured",
+      "sheet_value": "3x3 at centre +/- quarter size, weights 1-2-1/2-3-2/1-2-1",
+      "why": "an internal step of the contrast check; covered by the four contrast measurements above, not measurable on its own"
+    },
+    {
+      "group": "wcag contrast",
+      "name": "contrast page bitmap resolution",
+      "result": "not measured",
+      "sheet_value": 1,
+      "why": "an internal step of the contrast check; covered by the four contrast measurements above, not measurable on its own"
+    },
+    {
+      "estimated": false,
+      "group": "quality checks",
+      "how": "artifact text at 42 pt (5 %), 242 pt (29 %) from the top and 30 pt from the bottom of an 842 pt page",
+      "measured": "5 % from top: not reported, 29 %: reported, bottom 4 %: not reported",
+      "name": "artifacted body margin",
+      "result": "matches",
+      "sheet_value": 0.15
+    },
+    {
+      "estimated": false,
+      "group": "quality checks",
+      "how": "alternative text 'C:\\My Pictures\\garden view', 'file:/home/me/garden view', 'Garden view in spring'",
+      "measured": "reported, reported, not reported",
+      "name": "generated text pattern 1",
+      "result": "matches",
+      "sheet_value": "drive letter, file:/ or computer-name\\\\ prefix"
+    },
+    {
+      "estimated": false,
+      "group": "quality checks",
+      "how": "alternative text 'image001.png' and 'Garden view.png' (has a space)",
+      "measured": "reported, not reported",
+      "name": "generated text pattern 2",
+      "result": "matches",
+      "sheet_value": "^[^\\s]*\\.[a-zA-Z0-9]{3,4}$"
+    },
+    {
+      "estimated": false,
+      "group": "quality checks",
+      "how": "a document with lowercase text and no headings; looked for a 'ratio' finding",
+      "measured": "absent",
+      "name": "tagged to artifacted ratio check",
+      "result": "matches",
+      "sheet_value": false
+    },
+    {
+      "estimated": false,
+      "group": "quality checks",
+      "how": "a document with lowercase text and no headings; looked for a 'lowercase' finding",
+      "measured": "absent",
+      "name": "lowercase start check",
+      "result": "matches",
+      "sheet_value": false
+    },
+    {
+      "estimated": false,
+      "group": "pdf/ua checks",
+      "how": "document language 'en-US', 'en_US', and a 9-character subtag",
+      "measured": "not reported, reported, reported",
+      "name": "language syntax",
+      "result": "matches",
+      "sheet_value": "^[a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*$"
+    },
+    {
+      "estimated": false,
+      "group": "pdf/ua checks",
+      "how": "languages de (639-1), haw (639-2), yue (639-3) and xq (in none)",
+      "measured": "not reported, not reported, not reported, reported",
+      "name": "language primary subtag lists",
+      "result": "matches",
+      "sheet_value": "ISO 639-1 (183), 639-2 (482), 639-3 (7920)"
+    },
+    {
+      "estimated": false,
+      "group": "structure rules",
+      "how": "a P tag directly inside a Table, and inside a Div",
+      "measured": "in Table: reported, in Div: not reported",
+      "name": "invalid parent set",
+      "result": "matches",
+      "sheet_value": "TOC, Table, TR, THead, TBody, TFoot, L, Ruby, Warichu"
+    },
+    {
+      "estimated": false,
+      "group": "structure rules",
+      "how": "a P tag inside an H1",
+      "measured": "Possibly inappropriate use of a \"P\" structure element; Possibly inappropriate use of a \"P\" structure element",
+      "name": "inappropriate parent set",
+      "result": "matches",
+      "sheet_value": "H, H1-H6, P"
+    },
+    {
+      "estimated": false,
+      "group": "structure rules",
+      "how": "a P tag inside a Span, without and with Placement Block",
+      "measured": "without: reported, with Block: reported",
+      "name": "inline parent set",
+      "result": "matches",
+      "sheet_value": "Span, Quote, Note, Reference, BibEntry, Code, Link, Annot, Ruby, Warichu, RB, RT, RP, WT, WP"
+    },
+    {
+      "estimated": false,
+      "group": "structure rules",
+      "how": "a Document tag inside a Sect",
+      "measured": "warning",
+      "name": "document not root severity",
+      "result": "matches",
+      "sheet_value": "warning"
+    },
+    {
+      "estimated": false,
+      "group": "structure rules",
+      "how": "H1 followed by H2, H3 and H1",
+      "measured": "H2: not reported, H3: reported, H1: not reported",
+      "name": "heading skip rule",
+      "result": "matches",
+      "sheet_value": "level <= previous or previous + 1"
+    },
+    {
+      "estimated": false,
+      "group": "wcag checks",
+      "how": "a document with lowercase text and no headings; looked for a 'Bookmarks' finding",
+      "measured": "absent",
+      "name": "bookmarks without headings reported",
+      "result": "matches",
+      "sheet_value": false
+    },
+    {
+      "estimated": false,
+      "group": "viewer",
+      "how": "pressed Zoom In from the smallest step until it stopped",
+      "measured": "10,25,50,75,100,125,150,200,400,500 %",
+      "name": "zoom steps",
+      "result": "matches",
+      "sheet_value": "10,25,50,75,100,125,150,200,400,500 %, Fit Page, Fit Page Width"
+    },
+    {
+      "estimated": false,
+      "group": "viewer",
+      "how": "read the page scale at 100 % zoom",
+      "measured": "1.0000",
+      "name": "pixels per point at 100 %",
+      "result": "matches",
+      "sheet_value": 1.0
+    },
+    {
+      "estimated": false,
+      "group": "tools",
+      "how": "a box over the centre of the word, a box over its left edge only, a box beside it",
+      "measured": "centre: 1 object tagged, edge: 1, beside: 0",
+      "name": "tag selection rule",
+      "result": "matches",
+      "sheet_value": "any overlap: every object whose bounds touch the box"
+    },
+    {
+      "estimated": false,
+      "group": "editing",
+      "how": "made 40 changes, then pressed Undo until it stopped",
+      "measured": "30 undos",
+      "name": "undo depth",
+      "result": "matches",
+      "sheet_value": 30
+    },
+    {
+      "estimated": false,
+      "group": "structure rules",
+      "how": "Fix Placement on a Figure in a Sect; read the Placement it wrote",
+      "measured": "/Block (the original's enum value 1 is Block)",
+      "name": "placement enum Block",
+      "result": "matches",
+      "sheet_value": 1
+    },
+    {
+      "estimated": false,
+      "group": "structure rules",
+      "how": "a P tag inside a Span, without and with Placement Block",
+      "measured": "without: reported, with Block: reported",
+      "name": "block element in inline parent allowed when",
+      "result": "matches",
+      "sheet_value": "never: reported even with Placement = Block (run against the original in Wine)"
+    },
+    {
+      "estimated": false,
+      "group": "structure rules",
+      "how": "a Span tag directly inside a Sect, without and with Placement Block",
+      "measured": "without: reported, with Block: not reported",
+      "name": "inline element in grouping parent allowed when",
+      "result": "matches",
+      "sheet_value": "Placement = Block"
+    },
+    {
+      "estimated": false,
+      "group": "tools",
+      "how": "Remove All Containers on a page with one tagged and one artifact container",
+      "measured": "containers left: 0, tags before/after: 2/2, text kept: [\"Text\"]",
+      "name": "remove all containers scope",
+      "result": "matches",
+      "sheet_value": "marked-content containers on every page; structure tree untouched"
+    },
+    {
+      "estimated": false,
+      "group": "tools",
+      "how": "Remove Artifacts on an artifact text",
+      "measured": "text kept, artifact: false",
+      "name": "remove artifacts keeps content",
+      "result": "matches",
+      "sheet_value": true
+    },
+    {
+      "estimated": false,
+      "group": "tools",
+      "how": "two untagged texts, a tagged one, then one more untagged",
+      "measured": "2 Artifact containers",
+      "name": "artifact non-tagged grouping",
+      "result": "matches",
+      "sheet_value": "one Artifact container per run of untagged objects"
+    },
+    {
+      "estimated": false,
+      "group": "tools",
+      "how": "Fix Placement with a Figure in a Sect (grouping) and one in a P (not grouping)",
+      "measured": "Placement set to Block on 1 elements. In Sect: Block, in P: none",
+      "name": "fix placement targets",
+      "result": "matches",
+      "sheet_value": "Figure, Formula, Form, Note in a grouping parent without Placement -> Block"
+    },
+    {
+      "estimated": false,
+      "group": "font tools",
+      "how": "tagged text: a gap after 'well-' (hyphen), after 'good', and a line break after 'known'",
+      "measured": "2 spaces inserted on 1 pages. Strings: [\"well-\", \"known \", \"good \", \"day\"]",
+      "name": "insert spaces word-break characters",
+      "result": "matches",
+      "sheet_value": "U+0020 U+00A0 U+1680 U+2000-U+200B U+202F U+3000 U+00AD U+002D"
+    },
+    {
+      "estimated": false,
+      "group": "font tools",
+      "how": "read the limits of the four Insert Spaces options",
+      "measured": "0-100, 0-100, 0-100, 0-1000",
+      "name": "insert spaces option range",
+      "result": "matches",
+      "sheet_value": "missing width 0-100, base line 0-100, truncation 0-100, extent 0-1000"
+    },
+    {
+      "estimated": false,
+      "group": "font tools",
+      "how": "defaults 25/50/70/500 %, built-in font off; gaps of 0.5, 0.8, 1.5, 5 and 7 spaces",
+      "measured": "space added: [false, true, true, true, false]",
+      "name": "insert spaces defaults",
+      "result": "matches",
+      "sheet_value": "missing space width 25 % of height, base line displacement 50 % of height, truncation 70 % of space width, extent 500 % of space width, built-in font off"
+    },
+    {
+      "estimated": false,
+      "group": "font tools",
+      "how": "tagged text in a font whose width table has no space, 1.5 of its missing-space widths apart",
+      "measured": "1 spaces inserted on 1 pages. Strings: [\"Good \", \"Morning\"]",
+      "name": "insert spaces without a font space",
+      "result": "matches",
+      "sheet_value": "the space character is added anyway, its width counted as the missing space width (original: byte 32 appended, seen under Wine, file 057)"
+    },
+    {
+      "estimated": false,
+      "group": "font tools",
+      "how": "Fix CID to GID Mapping on a page using an embedded CIDFontType2 without CIDToGIDMap",
+      "measured": "before: none, after: Identity",
+      "name": "fix cid to gid target",
+      "result": "matches",
+      "sheet_value": "embedded CIDFontType2 without a valid CIDToGIDMap -> /Identity"
+    },
+    {
+      "estimated": false,
+      "group": "tools",
+      "how": "a TOCI inside a TOC inside a TOC, and a TOCI in a Div",
+      "measured": "found: [\"Intro 2\"]",
+      "name": "toc links source elements",
+      "result": "matches",
+      "sheet_value": "every TOCI inside TOC (nested TOCs followed)"
+    },
+    {
+      "estimated": false,
+      "group": "font tools",
+      "how": "two pieces 1.5 spaces apart: tagged, untagged, artifact",
+      "measured": "tagged: space, untagged: none, artifact: none",
+      "name": "insert spaces scope",
+      "result": "matches",
+      "sheet_value": "tagged text only (marked content with an MCID, not artifacts), every string of Tj/TJ in content order, across tags and lines"
+    },
+    {
+      "estimated": false,
+      "group": "font tools",
+      "how": "second piece without a gap, 7 pt and 5 pt below the first (12 pt text)",
+      "measured": "7 pt: space, 5 pt: none",
+      "name": "insert spaces decision",
+      "result": "matches",
+      "sheet_value": "space when the base line moves more than the displacement limit, or the gap is over truncation % of a space and under a space plus extent %"
+    },
+    {
+      "estimated": false,
+      "group": "wcag contrast",
+      "how": "12 pt grey text at 2:1 drawn filled (Tr 0), invisible (Tr 3), outlined grey over a black fill (Tr 1) and as a clip (Tr 7)",
+      "measured": "reported: [true, false, true, false]",
+      "name": "contrast text rendering modes",
+      "result": "matches",
+      "sheet_value": "Tr 0: fill colour; Tr 1 and 2: stroke colour; Tr 3 (invisible) and 4-7 (clipping): not checked"
+    }
+  ],
+  "summary": {
+    "differs": 0,
+    "matches": 37,
+    "not_measured": 3
+  },
+  "version": 1,
+  "what": "This build's behaviour measured against each value in mechanics.json, on small PDFs made for each value. It measures TagCraft only: the original Windows program was not run."
+}
