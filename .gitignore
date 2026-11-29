@@ -9,3 +9,9 @@
 
 # Development screenshots
 /shots/
+
+# Packaging output (Flatpak build tree, release files)
+/build-flatpak/
+/build-windows/
+/.flatpak-builder/
+/dist/

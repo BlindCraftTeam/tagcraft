@@ -6,7 +6,7 @@ description = "PDF accessibility editor for Linux: tag tree, properties, checker
 license = "Apache-2.0"
 
 [dependencies]
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "links", "default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "links", "default_fonts", "wgpu", "wayland", "x11"] }
 egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 lopdf = "0.47"
 hayro = "0.9"
@@ -15,6 +15,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 serde_json = "1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [build-dependencies]
 cmake = "0.1"

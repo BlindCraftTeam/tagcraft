@@ -1,0 +1,64 @@
+# TagCraft as a Flatpak, built locally:
+#   sh packaging/flatpak/build.sh
+# which runs flatpak-builder (org.flatpak.Builder from Flathub) on this file and makes
+# TagCraft.flatpak, a single file users install with: flatpak install --user TagCraft.flatpak
+app-id: io.github.BlindCraftTeam.TagCraft
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: tagcraft
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  # screen readers (Orca): AccessKit asks org.a11y.Bus whether accessibility is on; without
+  # this the app is invisible to Orca and nothing reports an error
+  - --talk-name=org.a11y.Bus
+  # PDFs anywhere in the home folder, also by path (command line, --mcp mode)
+  - --filesystem=home
+  # downloading more OCR languages
+  - --share=network
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+modules:
+  - name: tagcraft
+    buildsystem: simple
+    build-options:
+      env:
+        CARGO_HOME: /run/build/tagcraft/cargo
+      # A local build fetches the Rust crates while building (not allowed on Flathub's
+      # builders, which would need a generated cargo-sources.json instead)
+      build-args:
+        - --share=network
+    build-commands:
+      - cargo build --release --locked
+      - install -Dm755 target/release/tagcraft /app/bin/tagcraft
+      # menu entry, icons and AppStream data, named after the app id
+      - install -Dm644 packaging/flatpak/io.github.BlindCraftTeam.TagCraft.desktop /app/share/applications/io.github.BlindCraftTeam.TagCraft.desktop
+      - install -Dm644 packaging/flatpak/io.github.BlindCraftTeam.TagCraft.metainfo.xml /app/share/metainfo/io.github.BlindCraftTeam.TagCraft.metainfo.xml
+      - install -Dm644 packaging/tagcraft.svg /app/share/icons/hicolor/scalable/apps/io.github.BlindCraftTeam.TagCraft.svg
+      - for n in 16 24 32 64 128 256 512; do install -Dm644 packaging/icons/tagcraft-$n.png /app/share/icons/hicolor/${n}x${n}/apps/io.github.BlindCraftTeam.TagCraft.png; done
+      # the manual (? > User Manual), feature list and MCP guide
+      - install -Dm644 -t /app/share/doc/tagcraft docs/MANUAL.md docs/MANUAL.html docs/FEATURES.md docs/MCP.md
+      - install -Dm644 -t /app/share/doc/tagcraft/images docs/images/*.png
+      # TagCraft's licence and the licences of the parts built into it
+      - install -Dm644 LICENSE /app/share/licenses/io.github.BlindCraftTeam.TagCraft/LICENSE
+      - install -Dm644 third_party/tesseract-5.5.4/LICENSE /app/share/licenses/io.github.BlindCraftTeam.TagCraft/tesseract-LICENSE
+      - install -Dm644 third_party/leptonica-1.87.0/leptonica-license.txt /app/share/licenses/io.github.BlindCraftTeam.TagCraft/leptonica-LICENSE
+      - install -Dm644 assets/icons/LICENSE.txt /app/share/licenses/io.github.BlindCraftTeam.TagCraft/phosphor-LICENSE
+      - install -Dm644 assets/fonts/LICENSE.txt /app/share/licenses/io.github.BlindCraftTeam.TagCraft/glyphless-font-LICENSE
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - .toolchain
+          - .original-run
+          - shots
+          - .git
+          - build-flatpak
+          - dist
+          - .flatpak-builder

@@ -14,8 +14,9 @@ runs on your computer; it reads and writes only the files the assistant names.
 
 ## Connect it
 
-TagCraft must be installed first (`sh packaging/install.sh`), which puts the program at
-`~/.local/bin/tagcraft`. The server is started with `tagcraft --mcp`.
+TagCraft must be installed first. Installed from the source code (`sh packaging/install.sh`), the
+program is at `~/.local/bin/tagcraft`; the Flatpak and Windows versions are below. The server is
+started with `tagcraft --mcp`.
 
 **Claude Code** – in a terminal:
 
@@ -37,6 +38,22 @@ Config), with your own home folder in the path, then restart Claude Desktop:
 
 **Other MCP clients** – a local (stdio) server with the command `~/.local/bin/tagcraft` and the
 argument `--mcp`.
+
+**TagCraft as a Flatpak** – the command is `flatpak` with the arguments
+`run io.github.BlindCraftTeam.TagCraft --mcp`, for example:
+
+    claude mcp add tagcraft -- flatpak run io.github.BlindCraftTeam.TagCraft --mcp
+
+The Flatpak can reach PDFs in your home folder.
+
+**Windows** – the command is the installed `TagCraft.exe` with the argument `--mcp`, for example
+`C:\Users\YOUR-NAME\AppData\Local\Programs\TagCraft\TagCraft.exe` (or wherever you unzipped the
+portable version):
+
+    claude mcp add tagcraft -- "%LOCALAPPDATA%\Programs\TagCraft\TagCraft.exe" --mcp
+
+In `claude_desktop_config.json`, write the path with double backslashes
+(`"C:\\Users\\YOUR-NAME\\AppData\\Local\\Programs\\TagCraft\\TagCraft.exe"`).
 
 ## What the assistant can do
 

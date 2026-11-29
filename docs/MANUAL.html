@@ -67,7 +67,27 @@ newsletter with typical mistakes left in on purpose. You can open it yourself fr
 <hr />
 <h2 id="1-install-and-start">1. Install and start</h2>
 <p>TagCraft installs for your own user account only. It needs no administrator password and
-puts nothing outside your home folder.</p>
+puts nothing outside your home folder. There are three ways to get it; each release on
+<a href="https://github.com/BlindCraftTeam/tagcraft/releases">https://github.com/BlindCraftTeam/tagcraft/releases</a> has the Flatpak and Windows files.</p>
+<h3 id="linux-flatpak">Linux: Flatpak</h3>
+<p>Download <code>TagCraft-&lt;version&gt;.flatpak</code> and run, in a terminal:</p>
+<pre><code>flatpak install --user TagCraft-&lt;version&gt;.flatpak
+</code></pre>
+<p>Flatpak downloads the freedesktop runtime from Flathub the first time. TagCraft then appears in
+your application menu and under <strong>Open With</strong> for PDF files; in a terminal it starts with
+<code>flatpak run io.github.BlindCraftTeam.TagCraft file.pdf</code>. The Flatpak can read and write PDFs in
+your home folder and download OCR languages; it keeps its own files in
+<code>~/.var/app/io.github.BlindCraftTeam.TagCraft/</code>. Remove it with
+<code>flatpak uninstall --user io.github.BlindCraftTeam.TagCraft</code>.</p>
+<h3 id="windows">Windows</h3>
+<p>Download <code>TagCraft-&lt;version&gt;-windows-x64-setup.exe</code> and run it. It installs for your user only
+(no administrator rights) into <code>%LOCALAPPDATA%\Programs\TagCraft</code>, adds TagCraft to the Start
+menu and to <strong>Open with</strong> for PDF files, and can be removed in <strong>Settings › Apps</strong>. Windows may
+show "Windows protected your PC" because the installer isn't signed; choose <strong>More info</strong> and
+then <strong>Run anyway</strong>.</p>
+<p>Without installing: unzip <code>TagCraft-&lt;version&gt;-windows-x64.zip</code> anywhere and start
+<code>TagCraft.exe</code>. Downloaded OCR languages are kept in <code>%LOCALAPPDATA%\TagCraft\tessdata</code>.</p>
+<h3 id="linux-from-the-source-code">Linux: from the source code</h3>
 <p><strong>Install</strong> – open a terminal in the TagCraft folder and run:</p>
 <pre><code>sh packaging/install.sh
 </code></pre>

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=TagCraft
+GenericName=PDF Accessibility Editor
+Comment=Check and repair the accessibility of PDF documents (tags, PDF/UA, WCAG)
+Exec=tagcraft %f
+Icon=io.github.BlindCraftTeam.TagCraft
+Terminal=false
+MimeType=application/pdf;
+Categories=Office;Viewer;Accessibility;
+Keywords=PDF;accessibility;PDF/UA;WCAG;tags;screen reader;
+StartupWMClass=io.github.BlindCraftTeam.TagCraft
