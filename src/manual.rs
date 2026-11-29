@@ -39,7 +39,10 @@ pub fn markdown_path() -> Option<PathBuf> {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            // Windows install and portable zip: docs\ beside TagCraft.exe
             c.push(dir.join("docs/MANUAL.md"));
+            // Flatpak (/app/bin → /app/share/doc/tagcraft) and system installs (/usr/bin)
+            c.push(dir.join("../share/doc/tagcraft/MANUAL.md"));
         }
     }
     c.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/MANUAL.md"));
@@ -123,11 +126,7 @@ pub fn html_path() -> Result<PathBuf, String> {
             return Ok(beside);
         }
     }
-    let cache = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir)
-        .join("tagcraft/MANUAL.html");
+    let cache = crate::platform::cache_home().join(crate::platform::DIR_NAME).join("MANUAL.html");
     write_html(&md, &cache)?;
     Ok(cache)
 }
@@ -146,22 +145,10 @@ pub fn open_external() -> (String, std::sync::mpsc::Receiver<String>) {
     };
     let shown = p.display().to_string();
     std::thread::spawn(move || {
-        let mut last = String::new();
-        for opener in ["xdg-open", "kde-open", "gio"] {
-            let mut cmd = std::process::Command::new(opener);
-            if opener == "gio" {
-                cmd.arg("open");
-            }
-            match cmd.arg(&p).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).output() {
-                Ok(o) if o.status.success() => {
-                    let _ = tx.send(format!("The manual was handed to your program for web pages: {}", p.display()));
-                    return;
-                }
-                Ok(o) => last = format!("{opener} failed: {}", String::from_utf8_lossy(&o.stderr).trim()),
-                Err(e) => last = format!("{opener}: {e}"),
-            }
-        }
-        let _ = tx.send(format!("Couldn't open it in another program ({last}). The file is here: {}", p.display()));
+        let _ = tx.send(match crate::platform::open_with_desktop(&p) {
+            Ok(()) => format!("The manual was handed to your program for web pages: {}", p.display()),
+            Err(last) => format!("Couldn't open it in another program ({last}). The file is here: {}", p.display()),
+        });
     });
     (format!("Opening {shown} …"), rx)
 }

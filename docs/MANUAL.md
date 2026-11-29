@@ -47,7 +47,34 @@ newsletter with typical mistakes left in on purpose. You can open it yourself fr
 ## 1. Install and start
 
 TagCraft installs for your own user account only. It needs no administrator password and
-puts nothing outside your home folder.
+puts nothing outside your home folder. There are three ways to get it; each release on
+<https://github.com/BlindCraftTeam/tagcraft/releases> has the Flatpak and Windows files.
+
+### Linux: Flatpak
+
+Download `TagCraft-<version>.flatpak` and run, in a terminal:
+
+    flatpak install --user TagCraft-<version>.flatpak
+
+Flatpak downloads the freedesktop runtime from Flathub the first time. TagCraft then appears in
+your application menu and under **Open With** for PDF files; in a terminal it starts with
+`flatpak run io.github.BlindCraftTeam.TagCraft file.pdf`. The Flatpak can read and write PDFs in
+your home folder and download OCR languages; it keeps its own files in
+`~/.var/app/io.github.BlindCraftTeam.TagCraft/`. Remove it with
+`flatpak uninstall --user io.github.BlindCraftTeam.TagCraft`.
+
+### Windows
+
+Download `TagCraft-<version>-windows-x64-setup.exe` and run it. It installs for your user only
+(no administrator rights) into `%LOCALAPPDATA%\Programs\TagCraft`, adds TagCraft to the Start
+menu and to **Open with** for PDF files, and can be removed in **Settings › Apps**. Windows may
+show "Windows protected your PC" because the installer isn't signed; choose **More info** and
+then **Run anyway**.
+
+Without installing: unzip `TagCraft-<version>-windows-x64.zip` anywhere and start
+`TagCraft.exe`. Downloaded OCR languages are kept in `%LOCALAPPDATA%\TagCraft\tessdata`.
+
+### Linux: from the source code
 
 **Install** – open a terminal in the TagCraft folder and run:
 

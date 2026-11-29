@@ -1,6 +1,9 @@
 //! TagCraft: a Linux PDF accessibility editor (tag tree, properties, PDF/UA + WCAG checker,
 //! structure repair tools). Usage: tagcraft [file.pdf] [--screenshot out.png]
 
+// Windows: a windowed program, so no console window opens beside it
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod autotag;
 mod check_captions;
@@ -19,6 +22,7 @@ mod manual;
 mod mcp;
 mod ocr;
 mod measure;
+mod platform;
 mod model;
 mod render;
 mod sample;
@@ -30,6 +34,9 @@ mod tests;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {
+    if std::env::args().len() > 1 {
+        platform::attach_parent_console();
+    }
     let mut args = std::env::args().skip(1);
     let mut open: Option<PathBuf> = None;
     let mut screenshot: Option<PathBuf> = None;
@@ -152,7 +159,7 @@ fn main() -> eframe::Result {
         .with_title("TagCraft")
         .with_inner_size([1360.0, 880.0])
         .with_min_inner_size([900.0, 600.0])
-        .with_app_id("tagcraft")
+        .with_app_id(platform::app_id())
         .with_drag_and_drop(true)
         .with_icon(egui::IconData { rgba: icon::rgba(256), width: 256, height: 256 });
     if screenshot.is_some() {

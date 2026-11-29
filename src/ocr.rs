@@ -86,8 +86,7 @@ pub fn language_for(doc_lang: Option<&str>) -> &'static str {
 
 /// Where TagCraft keeps the language files it downloads.
 pub fn user_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))).unwrap_or_else(|| PathBuf::from("."));
-    base.join("tagcraft/tessdata")
+    crate::platform::data_home().join(crate::platform::DIR_NAME).join("tessdata")
 }
 
 /// Folders more Tesseract language files are looked for in, the user's own first.

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.BlindCraftTeam.TagCraft</id>
+  <name>TagCraft</name>
+  <summary>Check and repair the accessibility of PDF documents</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <developer id="io.github.BlindCraftTeam">
+    <name>BlindCraftTeam</name>
+  </developer>
+  <description>
+    <p>
+      TagCraft is a PDF accessibility editor. Open a PDF, see and edit its tag tree, fix
+      properties such as alternative text, language and title, run PDF/UA, WCAG and quality
+      checks, use the repair tools, and save.
+    </p>
+    <ul>
+      <li>Edit the logical structure tree: insert, delete, move, indent and enclose tags</li>
+      <li>PDF/UA, WCAG and quality checker with explanations</li>
+      <li>Repair tools for roles, parent keys, broken marked content and empty tags</li>
+      <li>OCR text in scanned pages and pictures, with Tesseract built in</li>
+      <li>Works with the Orca screen reader and fully from the keyboard</li>
+      <li>An MCP server mode for AI assistants</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.BlindCraftTeam.TagCraft.desktop</launchable>
+  <url type="homepage">https://github.com/BlindCraftTeam/tagcraft</url>
+  <url type="bugtracker">https://github.com/BlindCraftTeam/tagcraft/issues</url>
+  <url type="vcs-browser">https://github.com/BlindCraftTeam/tagcraft</url>
+  <provides>
+    <binary>tagcraft</binary>
+    <mediatype>application/pdf</mediatype>
+  </provides>
+  <categories>
+    <category>Office</category>
+    <category>Accessibility</category>
+  </categories>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-11-28">
+      <description>
+        <p>First release: tag tree editing, PDF/UA and WCAG checks, repair tools and OCR.</p>
+      </description>
+    </release>
+  </releases>
+</component>

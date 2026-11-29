@@ -1,0 +1,5 @@
+# Windows: link the C runtime into TagCraft.exe, so it runs without the Visual C++
+# Redistributable installed. build.rs builds Tesseract and Leptonica to match.
+[target.x86_64-pc-windows-msvc]
+# /IGNORE:4099: Microsoft's runtime libraries reference debug files (.pdb) that aren't shipped
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/IGNORE:4099"]

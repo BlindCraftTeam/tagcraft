@@ -16,6 +16,18 @@ picture inside; in the app: ? → User Manual). Its editable source is
 [docs/MANUAL.md](docs/MANUAL.md); after changing it, run
 `./target/release/tagcraft --write-manual docs/MANUAL.html docs/MANUAL.md`.
 
+## Download
+
+Each [release](https://github.com/BlindCraftTeam/tagcraft/releases) has:
+
+- `TagCraft-<version>.flatpak` for Linux: `flatpak install --user TagCraft-<version>.flatpak`
+- `TagCraft-<version>-windows-x64-setup.exe`, a Windows installer (no administrator rights needed)
+- `TagCraft-<version>-windows-x64.zip`, Windows without installing: unzip and run `TagCraft.exe`
+
+The release files are built locally: `sh packaging/flatpak/build.sh` and
+`sh packaging/windows/build.sh` (the Windows build cross-compiles on Linux with cargo-xwin and
+makes the installer with NSIS; see the comments at the top of each script).
+
 ## Run
 
     ./target/release/tagcraft [file.pdf]

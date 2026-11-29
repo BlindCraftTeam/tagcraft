@@ -226,7 +226,7 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         ctx.set_visuals(egui::Visuals::light());
         // symbol fallback: a common system font, when present
-        for path in ["/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/run/host/fonts/dejavu/DejaVuSans.ttf"] {
+        for path in crate::platform::fallback_fonts() {
             if let Ok(bytes) = std::fs::read(path) {
                 ctx.add_font(egui::epaint::text::FontInsert {
                     name: "dejavu".into(),
