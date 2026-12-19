@@ -41,5 +41,8 @@ iconutil -c icns -o "$res/AppIcon.icns" "$set_dir"
 ln -s /Applications build-mac/dmg/Applications
 out="dist/tagcraft-${ver}-macos-universal.dmg"
 rm -f "$out"
-hdiutil create -volname "TagCraft" -srcfolder build-mac/dmg -format UDZO -ov "$out"
+# hdiutil sometimes sizes the image too small from the folder alone ("No space left on device"):
+# the folder's size plus a quarter and 20 MB
+mb=$(( $(du -sm build-mac/dmg | cut -f1) * 5 / 4 + 20 ))
+hdiutil create -volname "TagCraft" -srcfolder build-mac/dmg -size "${mb}m" -format UDZO -ov "$out"
 echo "Made $out"
