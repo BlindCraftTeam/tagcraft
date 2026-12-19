@@ -41,6 +41,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0" date="2026-12-19">
+      <description>
+        <p>Accessibility: TagCraft works with Orca and NVDA and the keyboard throughout, follows the system's high contrast, dark mode, text size and font, and announces every result. New packages for Debian, Ubuntu, Fedora, openSUSE, Arch and macOS.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-11-28">
       <description>
         <p>First release: tag tree editing, PDF/UA and WCAG checks, repair tools and OCR.</p>
