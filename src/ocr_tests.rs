@@ -70,6 +70,26 @@ fn languages_follow_the_document_language() {
 }
 
 #[test]
+fn scanned_pages_are_named() {
+    // pictures and no text: needs OCR
+    assert_eq!(scan_hints(&scanned()), ScanHints { pictures_only: vec![0], hidden_layer: vec![] });
+    // a scanner's hidden, untagged text over the picture
+    let layer = page_with_picture("q 420 0 0 77.6 60 600 cm /Im0 Do Q BT 3 Tr /F1 20 Tf 70 640 Td (Spnng gardcn ncws) Tj ET", None, vec![], |_, _, _| {});
+    assert_eq!(scan_hints(&layer), ScanHints { pictures_only: vec![], hidden_layer: vec![0] });
+    // a picture beside visible text, and a page of text alone: nothing to say
+    let mixed = page_with_picture("q 420 0 0 77.6 60 600 cm /Im0 Do Q BT /F1 12 Tf 60 500 Td (A caption) Tj ET", None, vec![], |_, _, _| {});
+    assert_eq!(scan_hints(&mixed), ScanHints::default());
+    let text = crate::measure::build(&["BT /F1 12 Tf 60 500 Td (Just text) Tj ET"], None, Some("en-US"));
+    assert_eq!(scan_hints(&text), ScanHints::default());
+    // after OCR the page has tagged text and is no longer named
+    let mut d = scanned();
+    d.one_step(|d| run(d, &Target::Page(0), "eng", Mode::TextTags, false).unwrap());
+    let d = PdfDoc::load(d.to_bytes().unwrap(), None).unwrap();
+    assert_eq!(scan_hints(&d), ScanHints::default());
+    assert_eq!(page_list(&[0, 1, 2, 4, 6, 7]), "1-3, 5, 7-8");
+}
+
+#[test]
 fn tsv_becomes_paragraphs_in_points() {
     let tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t1\t1\t0\t0\t300\t100\t96\tHello\n5\t1\t1\t1\t1\t2\t400\t0\t300\t100\t95\tthere\n5\t1\t2\t1\t1\t1\t0\t200\t300\t100\t-1\t\n5\t1\t2\t1\t1\t2\t0\t200\t300\t100\t90\tNext\n";
     let s = 72.0 / 300.0;

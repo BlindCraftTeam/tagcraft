@@ -60,8 +60,8 @@ In `claude_desktop_config.json`, write the path with double backslashes
 | Tool | What it does |
 |---|---|
 | `open_pdf` | Open a PDF (one at a time). |
-| `document_info` | Pages, title, language, PDF/UA identifier, tagged flag, number of tags, unsaved changes. |
-| `check` | Run the PDF/UA, WCAG and Quality checks; every problem with the tag it points at. |
+| `document_info` | Pages, title, language, PDF/UA identifier, tagged flag, number of tags, unsaved changes, and the pages that look scanned. |
+| `check` | Run the PDF/UA, WCAG and Quality checks; every problem with the tag it points at. It starts by naming pages that look scanned, so the assistant knows to run `ocr`. |
 | `list_tags`, `get_tag` | The tag tree in reading order; one tag with all its properties. |
 | `reading_order` | The document the way a screen reader reads it. |
 | `set_tag_property` | Alternative text, actual text, expansion, language, title or ID of a tag. |
@@ -80,6 +80,10 @@ time, so your original stays untouched.
 ## Good to know
 
 - The MCP server has no window; the TagCraft window and the server don't share an open document.
+- A page looks scanned when it shows pictures and no text at all: it needs `ocr`. A page whose
+  only text is hidden, untagged text over pictures usually carries a scanner's own OCR, which
+  can have mistakes: `tag_text_automatically` tags it as it is, `ocr` with `read_again` reads
+  the page again.
 - A tag's id looks like `12 0`; the assistant gets them from `list_tags` and `check`.
 - Answers to the assistant contain your document's text. If your assistant runs online (as
   Claude does), that text is sent to it, like anything else you show it.

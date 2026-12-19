@@ -51,8 +51,8 @@ fn tool_list() -> Value {
     let id_prop = json!({"type": "string", "description": "A tag's id as list_tags shows it, e.g. \"12 0\""});
     let mut list = vec![
         json!({"name": "open_pdf", "description": "Open a PDF file (absolute path). Only one document is open at a time; opening another replaces it, unsaved changes are lost.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}),
-        json!({"name": "document_info", "description": "Pages, title, language, PDF/UA identifier, tagged flag, number of tags, unsaved changes.", "inputSchema": {"type": "object", "properties": {}}}),
-        json!({"name": "check", "description": "Run the accessibility checker (PDF/UA, WCAG, Quality) and list the problems with the tag id each one points at.", "inputSchema": {"type": "object", "properties": {"sets": {"type": "array", "items": {"type": "string", "enum": ["pdfua", "wcag", "quality"]}, "description": "Which rule sets (default all)"}, "limit": {"type": "integer", "description": "Most problems listed (default 200)"}}}}),
+        json!({"name": "document_info", "description": "Pages, title, language, PDF/UA identifier, tagged flag, number of tags, unsaved changes, and the pages that look scanned: scanned_pages (pictures, no text: run ocr) and hidden_text_layer_pages (only a scanner's untagged hidden text).", "inputSchema": {"type": "object", "properties": {}}}),
+        json!({"name": "check", "description": "Run the accessibility checker (PDF/UA, WCAG, Quality) and list the problems with the tag id each one points at. Starts by naming pages that look scanned and need ocr.", "inputSchema": {"type": "object", "properties": {"sets": {"type": "array", "items": {"type": "string", "enum": ["pdfua", "wcag", "quality"]}, "description": "Which rule sets (default all)"}, "limit": {"type": "integer", "description": "Most problems listed (default 200)"}}}}),
         json!({"name": "list_tags", "description": "The tag tree in reading order: id, type (and the standard role it maps to), text, alternative text.", "inputSchema": {"type": "object", "properties": {"offset": {"type": "integer"}, "limit": {"type": "integer", "description": "Default 300"}}}}),
         json!({"name": "get_tag", "description": "One tag: type, role, parent, children, page, full text and all its properties.", "inputSchema": {"type": "object", "properties": {"id": id_prop}, "required": ["id"]}}),
         json!({"name": "set_tag_property", "description": "Set or clear (empty value) a tag's Alt (alternative text), ActualText, E (expansion), Lang, T (title) or ID.", "inputSchema": {"type": "object", "properties": {"id": id_prop, "key": {"type": "string", "enum": ["Alt", "ActualText", "E", "Lang", "T", "ID"]}, "value": {"type": "string"}}, "required": ["id", "key", "value"]}}),
@@ -83,6 +83,20 @@ fn parse_id(v: &Value) -> Result<ObjectId, String> {
     let n: u32 = it.next().and_then(|x| x.parse().ok()).ok_or(format!("not a tag id: {s}"))?;
     let g: u16 = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
     Ok((n, g))
+}
+
+/// The lines `check` starts with when pages look scanned (empty when none do).
+fn scan_note(d: &PdfDoc) -> String {
+    let h = crate::ocr::scan_hints(d);
+    let mut out = String::new();
+    let pages = |p: &[usize]| format!("page{} {}", if p.len() > 1 { "s" } else { "" }, crate::ocr::page_list(p));
+    if !h.pictures_only.is_empty() {
+        out.push_str(&format!("Pictures but no text on {} (scanned, or text drawn as a picture): a screen reader finds nothing to read there. Run ocr to read them.\n", pages(&h.pictures_only)));
+    }
+    if !h.hidden_layer.is_empty() {
+        out.push_str(&format!("Hidden untagged text over pictures on {} (usually a scanner's own OCR, which can have mistakes): run_tool tag_text_automatically tags it as it is, or ocr with read_again reads the pages again.\n", pages(&h.hidden_layer)));
+    }
+    out
 }
 
 fn show_id(id: ObjectId) -> String {
@@ -121,6 +135,7 @@ impl Server {
                 let d = self.doc()?;
                 let marked = get_dict(&d.doc, &d.catalog(), b"MarkInfo").and_then(|m| get_bool(&d.doc, m, b"Marked")).unwrap_or(false);
                 let display = d.viewer_pref(b"DisplayDocTitle").map(|o| matches!(o, Object::Boolean(true))).unwrap_or(false);
+                let scan = crate::ocr::scan_hints(d);
                 Ok(json!({
                     "file": d.path.as_ref().map(|p| p.display().to_string()),
                     "pages": d.pages.len(),
@@ -132,6 +147,8 @@ impl Server {
                     "tags": d.tree.nodes.len(),
                     "role_map": d.tree.role_map,
                     "unsaved_changes": d.dirty,
+                    "scanned_pages": scan.pictures_only.iter().map(|p| p + 1).collect::<Vec<_>>(),
+                    "hidden_text_layer_pages": scan.hidden_layer.iter().map(|p| p + 1).collect::<Vec<_>>(),
                 })
                 .to_string())
             }
@@ -144,6 +161,7 @@ impl Server {
                 let limit = args["limit"].as_u64().unwrap_or(200) as usize;
                 let count = |s: CheckSet, v: Sev| r.issues.iter().filter(|i| i.set == s && i.sev == v).count();
                 let mut out = format!("{}\nPDF/UA: {} errors, {} warnings. WCAG: {} errors, {} warnings. Quality: {} errors, {} warnings.\n", r.summary.text(), count(CheckSet::PdfUa, Sev::Fail), count(CheckSet::PdfUa, Sev::Warn), count(CheckSet::Wcag, Sev::Fail), count(CheckSet::Wcag, Sev::Warn), count(CheckSet::Quality, Sev::Fail), count(CheckSet::Quality, Sev::Warn));
+                out.push_str(&scan_note(d));
                 for i in r.issues.iter().take(limit) {
                     out.push_str(&format!(
                         "[{}] {} {} / {}: {}{}{}\n",
@@ -388,7 +406,7 @@ impl Server {
                     "protocolVersion": v,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "tagcraft", "title": "TagCraft PDF accessibility editor", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "Open a PDF with open_pdf, look at check and list_tags, fix it with the other tools, then save_pdf. Tag ids look like \"12 0\". Changes stay in memory until save_pdf."
+                    "instructions": "Open a PDF with open_pdf, look at check and list_tags, fix it with the other tools, then save_pdf. Scanned pages (check and document_info name them) have no text until ocr reads them. Tag ids look like \"12 0\". Changes stay in memory until save_pdf."
                 }))
             }
             "ping" => Ok(json!({})),

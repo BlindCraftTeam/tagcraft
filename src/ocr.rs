@@ -465,6 +465,47 @@ pub fn plan(d: &PdfDoc, target: &Target, redo: bool) -> (Vec<Region>, Vec<String
     (regions, notes)
 }
 
+/// Pages that look scanned, for an assistant to know where OCR is needed (0-based):
+/// `pictures_only` shows pictures but no text at all; `hidden_layer` shows pictures with
+/// only untagged invisible text over them (usually a scanner's own OCR, which may be wrong).
+#[derive(Debug, Default, PartialEq)]
+pub struct ScanHints {
+    pub pictures_only: Vec<usize>,
+    pub hidden_layer: Vec<usize>,
+}
+
+pub fn scan_hints(d: &PdfDoc) -> ScanHints {
+    let mut h = ScanHints::default();
+    for (page, pc) in d.content.iter().enumerate() {
+        let pictures = pc.items.iter().any(|it| it.kind == Kind::Image && it.bbox[2] - it.bbox[0] >= MIN_SIDE && it.bbox[3] - it.bbox[1] >= MIN_SIDE);
+        if !pictures {
+            continue;
+        }
+        let text: Vec<_> = pc.items.iter().filter(|it| it.kind == Kind::Text && !it.text.trim().is_empty() && !it.in_artifact).collect();
+        if text.is_empty() {
+            h.pictures_only.push(page);
+        } else if text.iter().all(|it| it.render_mode == 3 && it.mcid.is_none()) {
+            h.hidden_layer.push(page);
+        }
+    }
+    h
+}
+
+/// Sorted 0-based pages as people count them, runs as ranges: "1-3, 5".
+pub fn page_list(pages: &[usize]) -> String {
+    let mut out: Vec<String> = vec![];
+    let mut i = 0;
+    while i < pages.len() {
+        let mut j = i;
+        while j + 1 < pages.len() && pages[j + 1] == pages[j] + 1 {
+            j += 1;
+        }
+        out.push(if j > i { format!("{}-{}", pages[i] + 1, pages[j] + 1) } else { (pages[i] + 1).to_string() });
+        i = j + 1;
+    }
+    out.join(", ")
+}
+
 /// Draws a page area (page coordinates) at `DPI`, upright as the page is shown, and returns it
 /// as an RGB picture with the visual point at its top-left corner.
 fn render_area(pdf: &hayro::hayro_syntax::Pdf, page: usize, g: PageGeom, rect: [f64; 4]) -> Result<(image::RgbImage, f64, f64), String> {
