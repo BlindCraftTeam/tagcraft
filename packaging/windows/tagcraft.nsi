@@ -1,12 +1,17 @@
-; TagCraft installer for Windows (NSIS 3, 64-bit). Built by packaging/windows/build.sh:
+; TagCraft installer for Windows (NSIS 3; installs the 64-bit TagCraft). Built by packaging/windows/package.sh:
 ;   makensis -DVERSION=<version> -DSTAGE=<folder with TagCraft.exe, docs, licenses> -DOUTFILE=<installer.exe> tagcraft.nsi
 ; Installs for the current user (no administrator rights needed) into
 ; %LOCALAPPDATA%\Programs\TagCraft, with a Start menu entry, an "Open with" entry for PDF files
 ; and an uninstaller in Settings > Apps.
 
 Unicode true
-Target amd64-unicode
 SetCompressor /SOLID lzma
+; The installer itself is 64-bit where this NSIS has the 64-bit stubs (Linux packages of NSIS
+; do), else 32-bit (NSIS's own Windows release has only those). Either installs the same
+; 64-bit TagCraft.exe into the same folder.
+!if /FileExists "${NSISDIR}\Stubs\lzma_solid-amd64-unicode"
+  Target amd64-unicode
+!endif
 RequestExecutionLevel user
 ManifestDPIAware true
 

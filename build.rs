@@ -82,10 +82,11 @@ fn main() {
         .define("INSTALL_CONFIGS", "OFF")
         .define("CMAKE_DISABLE_FIND_PACKAGE_PkgConfig", "ON")
         .define("CMAKE_DISABLE_FIND_PACKAGE_OpenMP", "ON");
+    // Tesseract runs a test program to ask whether Leptonica reads TIFF; a cross-build (Windows
+    // from Linux, Intel macOS on Apple silicon) can't run it. Leptonica is built without TIFF
+    // above, so the answer is "no" (non-zero).
+    tess.define("LEPT_TIFF_RESULT", "1");
     if msvc {
-        // Tesseract runs a test program to ask whether Leptonica reads TIFF; a cross-build
-        // can't run it. Leptonica is built without TIFF above, so the answer is "no" (non-zero).
-        tess.define("LEPT_TIFF_RESULT", "1");
         // Build only the library TagCraft links. Tesseract's own tesseract.exe asks for
         // "Ws2_32.lib", which the case-sensitive Linux copy of the Windows SDK names ws2_32.lib.
         tess.build_target("libtesseract");
