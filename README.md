@@ -7,6 +7,9 @@ use the repair tools, and save.
 **Compared with the original:** see [docs/FEATURES.md](docs/FEATURES.md) – every command of
 the original and where it is in TagCraft.
 
+**Accessibility:** how TagCraft works with screen readers and the keyboard, what is still
+missing, and how to tell us about problems: [ACCESSIBILITY.md](ACCESSIBILITY.md).
+
 **AI assistants:** `tagcraft --mcp` is an MCP server for Claude Code, Claude Desktop and other
 MCP clients; see [docs/MCP.md](docs/MCP.md).
 
