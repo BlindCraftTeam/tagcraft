@@ -36,11 +36,20 @@ Fixed in the order of section 4 and checked with Orca 51.2 (its speech, in a clo
 
 Seen: light, dark, High Contrast Black and White and 150% text on Linux (KDE settings given by a stand-in portal and settings file, so the desktop wasn't changed); dark mode and Segoe UI on Windows.
 
+### Found with real key presses (2026-12-19), and fixed
+
+Checked afterwards with real key presses in a closed-off session (KWin's remote desktop input), with Orca listening:
+
+- **The Tab order didn't follow the screen:** after the ribbon came the status bar at the bottom, then Preview, the tabs on the right edge, the tag tree, Properties and the page. Now: the ribbon, the tag tree (its toolbar, the tree, then Search Tag at the bottom), the tabs on the right edge and their panel, the page, Preview and the status bar.
+- **Ctrl+Space didn't add a tag to the selection:** Space also counts as a click on the row, and a click with Ctrl held toggles too, so the tag went in and out again. Selecting a tag with Enter, or adding or taking one out with Ctrl+Space, is now announced ("P tag added to the selection: 2 tags selected.").
+- **The tree's toolbar buttons left the Tab order** while they couldn't be used (before a tag is selected). They stay now, read as unavailable, as the ribbon's do.
+- **Opening Preview with Enter lost focus;** it stays on the Preview button now.
+- **The panel dividers** were all "Resize panel" and did nothing from the keyboard. They are "Tag tree width", "Panel width" and "Preview height", and the arrow keys move them.
+
 ### Still open
 
 - Rolemap and Destinations as real tables, and the checker's "Issue" and "Count" as column headers (502.3.3).
 - The OCR dialog's radio groups are grouped but each choice is its own Tab stop.
-- The two panel dividers are both named "Resize panel".
 - The size chosen with Ctrl and plus isn't kept for next time.
 - At large text in a small window, the tabs on the right edge scroll instead of all showing.
 - Not yet checked: Windows' contrast themes and "Make text bigger" in the VM (they change its settings), 200% and 300% text, macOS and VoiceOver.

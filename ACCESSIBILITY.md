@@ -9,8 +9,9 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 ## How TagCraft is accessible
 
 **Keyboard**
-- Tab and Shift+Tab move between the controls: the File menu, the ribbon tabs and their buttons, the tag tree, the tabs on the right edge and their fields, and the Preview. The ribbon tabs, the tabs on the right edge, the tag tree and the checker's results are one Tab stop each; the arrow keys, Home and End move inside them.
-- Buttons that can't be used yet (with no document open) stay in the Tab order and are read as unavailable, so you can find out what they are.
+- Tab and Shift+Tab move between the controls in the order they are on the screen: the File menu, the ribbon tabs and their buttons, the tag tree, the tabs on the right edge and their panel, the page, the Preview and the status bar. The ribbon tabs, the tabs on the right edge, the tag tree and the checker's results are one Tab stop each; the arrow keys, Home and End move inside them.
+- Buttons that can't be used yet (with no document open, or no tag selected) stay in the Tab order and are read as unavailable, so you can find out what they are.
+- The dividers between the panels ("Tag tree width", "Panel width", "Preview height") are Tab stops; the arrow keys make the panel beside them larger or smaller.
 - Shortcuts: Ctrl+O opens a PDF, Ctrl+S saves, Ctrl+Z undoes, F5 runs the checks again, and Page Up and Page Down change the page.
 - In the tag tree, Up and Down move between tags, Right and Left open and close a tag, Home and End go to the first and last, and Enter or Space selects it, so Properties shows it. Ctrl+Space adds a tag to the selection or takes it out, for Enclose.
 - Tags can be moved without dragging: the Up, Down, Indent and Outdent buttons above the tree move the selected tag.
@@ -28,7 +29,7 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 - Every field and drop-down is named, and a drop-down says its choice ("Structure Type, combo box, Figure"). File and Help say they open a menu.
 - Panel titles are headings (level 2) and the sections inside them level 3, so a screen reader's heading keys move between them.
 - Dialogs are read as dialogs with their name ("Rename Tags dialog").
-- The result of every action ("Saved report.pdf", "12 tags enclosed") is announced, with the checks' verdict, and "(again)" when the same message comes twice.
+- The result of every action ("Saved report.pdf", "12 tags enclosed", "P tag added to the selection: 2 tags selected") is announced, with the checks' verdict, and "(again)" when the same message comes twice.
 - While a screen reader is running, every piece of text in the window is a Tab stop, since a desktop program has no browse mode: "Role: Figure", "PDF/UA: identifier missing", warnings and the explanations in dialogs are all read with Tab.
 - Preview (at the bottom) shows the document's text in the order a screen reader reads it, with the tag type of each piece ("H1: Spring at the Garden"), so you can hear the reading order without opening the PDF in another program.
 - Problems with a tag are written in words in Properties ("This element needs alternative text"), never shown by color alone.
@@ -66,7 +67,7 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 
 ## How we check it
 
-- TagCraft's window is used with Orca on Linux and NVDA on Windows, and what they say is checked against what each control should say. Controls TagCraft draws itself (the ribbon buttons, menu items, tabs, the tag tree and the checker's results) are given their spoken name, role and state in the code.
+- TagCraft's window is used with Orca on Linux and NVDA on Windows, and what they say is checked against what each control should say, also with real key presses. Controls TagCraft draws itself (the ribbon buttons, menu items, tabs, the tag tree and the checker's results) are given their spoken name, role and state in the code.
 - An audit against Section 508 and WCAG 2.2 AA, and what has been fixed since, is in [docs/accessibility-audit-2026-12-18.md](docs/accessibility-audit-2026-12-18.md).
 - TagCraft's tests check the contrast of every colour in light, dark and high contrast.
 - TagCraft's checker gives the same results as the original program on all 65 test PDFs, and its repair tools give the same results on all 16 tool tests (see [MECHANICS.md](MECHANICS.md)), so its findings can be trusted.

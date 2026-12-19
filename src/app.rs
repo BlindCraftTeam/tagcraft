@@ -232,6 +232,99 @@ pub struct App {
     look_at: std::time::Instant,
     /// The size chosen with Ctrl and plus or minus, on top of the system's text size (1 is normal).
     user_zoom: f32,
+    /// Heights of the status bar's, the closed Preview bar's and Search Tag's contents, measured
+    /// when they were last filled (they are shown empty first; see `reserve`).
+    status_h: f32,
+    previewbar_h: f32,
+    /// The open Preview's height, changed with its divider.
+    preview_h: f32,
+    search_h: f32,
+    /// The panel dividers: their ids, and the arrow keys that make their panel larger and smaller.
+    dividers: Vec<(egui::Id, egui::Key, egui::Key)>,
+}
+
+/// A panel shown empty, holding its place on the screen, to be filled later with `fill`: its
+/// controls then come later in the Tab order than the panels drawn in between (egui's Tab order
+/// is the order controls are made in, and panels have to be made from the outside in). Returns
+/// the rect its content goes in.
+fn reserve(ui: &mut egui::Ui, panel: egui::Panel) -> Rect {
+    panel.show(ui, |ui| ui.max_rect()).inner
+}
+
+/// Fills a rect kept by `reserve`; returns the content's height.
+fn fill(ui: &mut egui::Ui, rect: Rect, salt: &str, add: impl FnOnce(&mut egui::Ui)) -> f32 {
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(salt).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    add(&mut child);
+    child.min_rect().height()
+}
+
+/// Keeps a measured height, asking for one more frame when it changed.
+fn keep_height(ctx: &egui::Context, h: &mut f32, measured: f32) {
+    let measured = measured.ceil().max(12.0);
+    if (*h - measured).abs() > 0.5 {
+        *h = measured;
+        ctx.request_repaint();
+    }
+}
+
+fn preview_divider_id() -> egui::Id {
+    egui::Id::new("tagcraft-preview-divider")
+}
+
+/// The open Preview's divider, along the top edge of `rect` (the Preview's content): dragged, or
+/// with the Up and Down arrows when it has focus (turned into increase and decrease, as a screen
+/// reader sends them, in `raw_input_hook`). Returns the Preview's new height.
+fn preview_divider(ui: &mut egui::Ui, rect: Rect, height: f32) -> f32 {
+    let id = preview_divider_id();
+    let top = rect.top() + 2.0;
+    let strip = Rect::from_x_y_ranges(rect.x_range(), rect.top()..=(rect.top() + 6.0));
+    let r = ui.interact(strip, id, Sense::click_and_drag());
+    let available = ui.ctx().content_rect().height();
+    let step = ui.spacing().interact_size.y;
+    let mut h = height;
+    if r.dragged() {
+        h -= r.drag_delta().y;
+    }
+    let (up, down) = ui.input(|i| (i.num_accesskit_action_requests(id, egui::accesskit::Action::Increment), i.num_accesskit_action_requests(id, egui::accesskit::Action::Decrement)));
+    h += (up as f32 - down as f32) * step;
+    let h = h.clamp(100.0, (available * 0.7).max(100.0));
+    if r.hovered() || r.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    let p = pal();
+    if r.has_focus() {
+        ui.painter().line_segment([Pos2::new(rect.left(), top), Pos2::new(rect.right(), top)], Stroke::new(3.0, p.focus));
+    } else if r.hovered() || r.dragged() {
+        ui.painter().line_segment([Pos2::new(rect.left(), top), Pos2::new(rect.right(), top)], Stroke::new(2.0, p.line));
+    }
+    r.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Splitter, true, "Preview height");
+        info.value = Some(f64::from(h / available.max(1.0)));
+        info
+    });
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_description("Up and Down arrows make the Preview taller or shorter");
+        node.set_orientation(egui::accesskit::Orientation::Horizontal);
+        node.add_action(egui::accesskit::Action::Increment);
+        node.add_action(egui::accesskit::Action::Decrement);
+    });
+    if (h - height).abs() > 0.1 {
+        ui.ctx().request_repaint();
+    }
+    h
+}
+
+/// A small button that stays in the Tab order when it can't be used, read as unavailable (as
+/// the ribbon's do), so a keyboard or screen reader user can find out what it is.
+fn small_tool(ui: &mut egui::Ui, label: &str, enabled: bool, tip: &str) -> egui::Response {
+    let text = if enabled { RichText::new(label) } else { RichText::new(label).color(pal().disabled) };
+    let button = egui::Button::new(text).small();
+    let r = if enabled { ui.add(button) } else { ui.add(button.sense(Sense::focusable_noninteractive())) };
+    let r = r.on_hover_text(tip);
+    let name = label.to_string();
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
+    r
 }
 
 /// How often the system's appearance settings are read again.
@@ -311,6 +404,11 @@ impl App {
             look_rx: None,
             look_at: std::time::Instant::now(),
             user_zoom: 1.0,
+            status_h: 16.0,
+            previewbar_h: 22.0,
+            preview_h: 220.0,
+            search_h: 44.0,
+            dividers: vec![],
         };
         match open {
             Some(p) => app.open_path(p),
@@ -626,6 +724,25 @@ impl App {
     }
 
     // ---------- frame ----------
+
+    /// Names the panel dividers after what they resize (egui calls them all "Resize panel") and
+    /// notes the arrow keys that move them.
+    fn name_dividers(&mut self, ui: &egui::Ui) {
+        use egui::Key;
+        let divider = |salt: &str| ui.scope_id().with_salt(egui::IdSalt::new(salt)).with("__resize");
+        let mut list = vec![(divider("tree"), Key::ArrowRight, Key::ArrowLeft, "Tag tree width", "Left and Right arrows make the tag tree narrower or wider")];
+        list.push((divider("right"), Key::ArrowLeft, Key::ArrowRight, "Panel width", "Left and Right arrows make the panel on the right wider or narrower"));
+        for (id, _, _, name, how) in &list {
+            ui.ctx().accesskit_node_builder(*id, |node| {
+                node.set_label(*name);
+                node.set_description(*how);
+            });
+        }
+        self.dividers = list.into_iter().map(|(id, grow, shrink, _, _)| (id, grow, shrink)).collect();
+        if self.preview_open {
+            self.dividers.push((preview_divider_id(), Key::ArrowUp, Key::ArrowDown));
+        }
+    }
 
     /// Follows new system appearance settings (read on a thread every few seconds): colours,
     /// cursor, font and text size, saying when high contrast or the text size changed.
@@ -1273,8 +1390,8 @@ impl App {
         }
     }
 
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("status").frame(egui::Frame::NONE.fill(pal().ribbon).inner_margin(egui::Margin::symmetric(8, 3))).show(ui, |ui| {
+    fn status_bar(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let h = fill(ui, rect, "status-fill", |ui| {
             // the verdict on the right first, then the message in the room that is left (cut
             // off with "…", the whole of it on hover and for screen readers)
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1298,6 +1415,7 @@ impl App {
                 });
             });
         });
+        keep_height(ui.ctx(), &mut self.status_h, h);
     }
 
     // ---------- tree ----------
@@ -1311,11 +1429,9 @@ impl App {
                 ui.label("No document open.");
                 return;
             };
-            // Search Tag at the bottom of the panel, as in the original
-            egui::Panel::bottom("treesearch").frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4))).show(ui, |ui| {
-                let l = caption(ui, "Search Tag");
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("tag type or text").desired_width(f32::INFINITY)).labelled_by(l.id);
-            });
+            // Search Tag at the bottom of the panel, as in the original; placed now, filled after
+            // the tree, so Tab reaches it after the tree
+            let search_rect = reserve(ui, egui::Panel::bottom("treesearch").exact_size(self.search_h + 12.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4))));
             let sel = self.primary();
             ui.horizontal_wrapped(|ui| {
                 let ins = ui.small_button("+ Insert").on_hover_text("Insert new tag after the selection");
@@ -1323,37 +1439,37 @@ impl App {
                 if ins.clicked() {
                     self.dialog = Some(Dialog::Insert { target: sel, pos: if sel.is_some() { InsertPos::After } else { InsertPos::Inside }, s: "P".into() });
                 }
-                if ui.add_enabled(sel.is_some(), egui::Button::new("Delete").small()).on_hover_text("Delete tag (keep its content)").clicked() {
+                if small_tool(ui, "Delete", sel.is_some(), "Delete tag (keep its content)").clicked() {
                     if let (Some(id), Some(d)) = (sel, self.doc.as_mut()) {
                         d.delete(id, true);
                         self.changed("Tag deleted; its content moved up.");
                     }
                 }
-                if ui.add_enabled(sel.is_some(), egui::Button::new("Up").small()).on_hover_text("Move up").clicked() {
+                if small_tool(ui, "Up", sel.is_some(), "Move up").clicked() {
                     if let (Some(id), Some(d)) = (sel, self.doc.as_mut()) {
                         d.move_sibling(id, -1);
                         self.changed("Moved up.");
                     }
                 }
-                if ui.add_enabled(sel.is_some(), egui::Button::new("Down").small()).on_hover_text("Move down").clicked() {
+                if small_tool(ui, "Down", sel.is_some(), "Move down").clicked() {
                     if let (Some(id), Some(d)) = (sel, self.doc.as_mut()) {
                         d.move_sibling(id, 1);
                         self.changed("Moved down.");
                     }
                 }
-                if ui.add_enabled(sel.is_some(), egui::Button::new("Indent").small()).on_hover_text("Move into the previous tag").clicked() {
+                if small_tool(ui, "Indent", sel.is_some(), "Move into the previous tag").clicked() {
                     if let (Some(id), Some(d)) = (sel, self.doc.as_mut()) {
                         d.indent(id);
                         self.changed("Moved into the previous tag.");
                     }
                 }
-                if ui.add_enabled(sel.is_some(), egui::Button::new("Outdent").small()).on_hover_text("Move out of the parent tag").clicked() {
+                if small_tool(ui, "Outdent", sel.is_some(), "Move out of the parent tag").clicked() {
                     if let (Some(id), Some(d)) = (sel, self.doc.as_mut()) {
                         d.outdent(id);
                         self.changed("Moved out of the parent tag.");
                     }
                 }
-                if ui.add_enabled(!self.selected.is_empty(), egui::Button::new("Enclose").small()).on_hover_text("Put the selected tags inside a new tag").clicked() {
+                if small_tool(ui, "Enclose", !self.selected.is_empty(), "Put the selected tags inside a new tag").clicked() {
                     self.dialog = Some(Dialog::Enclose { s: "Sect".into(), selection_order: false });
                 }
             });
@@ -1420,6 +1536,13 @@ impl App {
             for a in actions {
                 self.apply_tree_action(a);
             }
+            let mut search = std::mem::take(&mut self.search);
+            let h = fill(ui, search_rect, "treesearch-fill", |ui| {
+                let l = caption(ui, "Search Tag");
+                ui.add(egui::TextEdit::singleline(&mut search).hint_text("tag type or text").desired_width(f32::INFINITY)).labelled_by(l.id);
+            });
+            self.search = search;
+            keep_height(ui.ctx(), &mut self.search_h, h);
         });
     }
 
@@ -1627,7 +1750,9 @@ impl App {
                         }
                     }
                 }
-                if resp.clicked() {
+                // Enter and Space also count as a click on the focused row: handled above, so
+                // not twice (Ctrl+Space would add the tag and take it out again)
+                if resp.clicked() && !(key_select || key_add) {
                     if let Some(p) = resp.interact_pointer_pos() {
                         if tri.contains(p) && has_kids {
                             actions.push(TreeAction::Toggle(*id));
@@ -1779,7 +1904,7 @@ impl App {
                     Some(false) => self.focus_row = Some(tree_row_id(*parent)),
                     _ => {}
                 }
-                if resp.clicked() {
+                if resp.clicked() && !(key_select || key_add) {
                     let on_tri = resp.interact_pointer_pos().map(|p| tri.contains(p)).unwrap_or(false);
                     if on_tri && can_open {
                         actions.push(TreeAction::ToggleMarked(*parent, *idx));
@@ -1802,6 +1927,8 @@ impl App {
                 }
             }
             TreeAction::Select(id) => {
+                let name = self.doc.as_ref().and_then(|d| d.tree.nodes.get(&id)).map(|n| n.s.clone()).unwrap_or_default();
+                self.set_status(format!("{name} tag selected."));
                 self.selected = vec![id];
                 if let Some(pg) = self.doc.as_ref().and_then(|d| d.first_page_of(id)) {
                     self.set_page(pg);
@@ -1809,11 +1936,17 @@ impl App {
                 self.right = RightTab::Properties;
             }
             TreeAction::ToggleSelect(id) => {
-                if let Some(i) = self.selected.iter().position(|x| *x == id) {
+                let name = self.doc.as_ref().and_then(|d| d.tree.nodes.get(&id)).map(|n| n.s.clone()).unwrap_or_default();
+                let added = if let Some(i) = self.selected.iter().position(|x| *x == id) {
                     self.selected.remove(i);
+                    false
                 } else {
                     self.selected.push(id);
-                }
+                    true
+                };
+                let n = self.selected.len();
+                let count = if n == 1 { "1 tag selected".to_string() } else { format!("{n} tags selected") };
+                self.set_status(format!("{name} tag {}: {count}.", if added { "added to the selection" } else { "taken out of the selection" }));
             }
             TreeAction::Move(src, dst, pos) => {
                 if let Some(d) = self.doc.as_mut() {
@@ -2460,20 +2593,24 @@ impl App {
 
     // ---------- bottom: the Preview strip ----------
 
-    fn bottom_panel(&mut self, ui: &mut egui::Ui) {
+    fn bottom_panel(&mut self, ui: &mut egui::Ui, rect: Rect) {
         if !self.preview_open {
-            egui::Panel::bottom("previewbar").resizable(false).show(ui, |ui| {
-                if ui.selectable_label(false, "Preview").on_hover_text("Show how assistive technology reads the document").clicked() {
-                    self.preview_open = true;
-                }
+            let mut open = false;
+            let h = fill(ui, rect, "preview-fill", |ui| {
+                open = ui.selectable_label(false, "Preview").on_hover_text("Show how assistive technology reads the document").clicked();
             });
+            keep_height(ui.ctx(), &mut self.previewbar_h, h);
+            self.preview_open |= open;
             return;
         }
-        egui::Panel::bottom("bottom").resizable(true).default_size(220.0).min_size(100.0).show(ui, |ui| {
-            ui.add_space(2.0);
+        let mut height = self.preview_h;
+        fill(ui, rect, "preview-fill", |ui| {
+            // room for the divider along the top
+            ui.add_space(7.0);
             if ui.selectable_label(true, "Preview").on_hover_text("Hide the preview").clicked() {
                 self.preview_open = false;
             }
+            height = preview_divider(ui, rect, height);
             ui.separator();
             if self.doc.is_none() {
                 ui.label("No document open.");
@@ -2481,6 +2618,7 @@ impl App {
             }
             self.preview(ui);
         });
+        self.preview_h = height;
     }
 
     // ---------- the checker, laid out like the original's ----------
@@ -3996,6 +4134,18 @@ pub fn type_color(role: &str) -> Color32 {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // a focused panel divider: the arrow keys make its panel larger or smaller (as a screen
+        // reader's increase and decrease do)
+        if let Some(&(id, grow, shrink)) = ctx.memory(|m| m.focused()).and_then(|f| self.dividers.iter().find(|d| d.0 == f)) {
+            for e in raw_input.events.iter_mut() {
+                if let egui::Event::Key { key, pressed: true, modifiers, .. } = e {
+                    if modifiers.is_none() && (*key == grow || *key == shrink) {
+                        let action = if *key == grow { egui::accesskit::Action::Increment } else { egui::accesskit::Action::Decrement };
+                        *e = egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest { action, target_tree: egui::accesskit::TreeId::ROOT, target_node: id.accesskit_id(), data: None });
+                    }
+                }
+            }
+        }
         crate::keys::filter_input(ctx, raw_input);
     }
 
@@ -4050,14 +4200,25 @@ impl eframe::App for App {
         self.follow_look(&ctx);
         self.zoom_keys(&ctx);
         self.shortcuts(&ctx);
+        // The Tab order follows the screen: the ribbon, the tag tree, the tabs on the right edge
+        // and their panel, the page, then the Preview and the status bar. The status bar and the
+        // Preview are placed first (panels go from the outside in) and filled last.
         self.header(ui);
         self.ribbon(ui);
-        self.status_bar(ui);
-        self.bottom_panel(ui);
-        self.right_tabs(ui);
+        let status_rect = reserve(ui, egui::Panel::bottom("status").exact_size(self.status_h + 6.0).frame(egui::Frame::NONE.fill(pal().ribbon).inner_margin(egui::Margin::symmetric(8, 3))));
+        let bottom_rect = if self.preview_open {
+            // its divider is drawn with its content (egui's own would come first in the Tab order)
+            reserve(ui, egui::Panel::bottom("bottom").resizable(false).exact_size(self.preview_h))
+        } else {
+            reserve(ui, egui::Panel::bottom("previewbar").resizable(false).exact_size(self.previewbar_h + 4.0).frame(egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 2))))
+        };
         self.tree_panel(ui);
+        self.right_tabs(ui);
         self.right_panel(ui);
         self.page_view(ui);
+        self.bottom_panel(ui, bottom_rect);
+        self.status_bar(ui, status_rect);
+        self.name_dividers(ui);
         self.ocr_poll(&ctx);
         self.dialogs(&ctx);
         self.manual.ui(&ctx);

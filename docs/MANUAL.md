@@ -639,11 +639,14 @@ the tree have spoken names, for example *"H1 tag: Spring at the Garden, collapse
 | In the checker: **Enter** on a problem | Select the tag it is about |
 | **Enter** in a text field | Apply the value |
 | **Escape** | Close a menu or a dialog |
+| On a panel divider: **arrow keys** | Make the panel beside it larger / smaller |
 | **Ctrl and plus / minus** | Make the whole window larger / smaller |
 | **Ctrl+0** | Back to the system's text size |
 
-The ribbon tabs, the tabs on the right edge, the tag tree and the checker's results are one
-Tab stop each: Tab moves on to the next part of the window, and the arrow keys move inside.
+Tab follows the window from top left to bottom right: the ribbon, the tag tree, the tabs on
+the right edge and their panel, the page, the Preview and the status bar. The ribbon tabs,
+the tabs on the right edge, the tag tree and the checker's results are one Tab stop each:
+Tab moves on to the next part of the window, and the arrow keys move inside.
 
 While a screen reader is running, every piece of text in the window can be reached with
 Tab, since a desktop program has no browse mode: for example *"Role: Figure"*, the warning
