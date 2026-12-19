@@ -618,9 +618,9 @@ tree ([Workflow D](#6-workflow-d--edit-the-tag-tree)).
 
 ## 13. Using TagCraft with Orca and the keyboard
 
-TagCraft works with the **Orca** screen reader. Buttons, check boxes, text fields, the
-checker results, the page view and every tag in the tree have spoken names, for example
-*"H1 tag, level 2, collapsed: Spring at the Garden"*.
+TagCraft works with the **Orca** screen reader on Linux and **NVDA** on Windows. Buttons,
+check boxes, drop-downs, text fields, the checker results, the page view and every tag in
+the tree have spoken names, for example *"H1 tag: Spring at the Garden, collapsed, level 2"*.
 
 | Keys | Action |
 |---|---|
@@ -630,17 +630,38 @@ checker results, the page view and every tag in the tree have spoken names, for 
 | **Ctrl+Z** | Undo |
 | **F5** | Run the checks again |
 | **Page Up / Page Down** | Previous / next page |
-| In the tag tree: **Up / Down** | Move to the previous / next row |
-| In the tag tree: **Right / Left** | Open / close a tag |
+| On the ribbon tabs and the tabs on the right edge: **Left / Right** or **Up / Down** | Choose another tab |
+| In the tag tree and the checker: **Up / Down** | Move to the previous / next row |
+| In the tag tree and the checker: **Home / End** | Go to the first / last row |
+| In the tag tree and the checker: **Right / Left** | Open / close a row |
 | In the tag tree: **Enter** or **Space** | Select the tag (Properties then shows it) |
+| In the tag tree: **Ctrl+Space** | Add the tag to the selection, or take it out (for Enclose) |
+| In the checker: **Enter** on a problem | Select the tag it is about |
 | **Enter** in a text field | Apply the value |
-| **Escape** | Close a menu |
+| **Escape** | Close a menu or a dialog |
+| **Ctrl and plus / minus** | Make the whole window larger / smaller |
+| **Ctrl+0** | Back to the system's text size |
+
+The ribbon tabs, the tabs on the right edge, the tag tree and the checker's results are one
+Tab stop each: Tab moves on to the next part of the window, and the arrow keys move inside.
+
+While a screen reader is running, every piece of text in the window can be reached with
+Tab, since a desktop program has no browse mode: for example *"Role: Figure"*, the warning
+*"This element needs alternative text."* and the explanations in dialogs.
+
+The result of every action (*"Saved report.pdf"*, *"12 tags enclosed"*) is announced, with
+the checks' verdict. When a dialog opens, focus moves into it; when it closes, focus goes
+back to the control that opened it.
 
 The ribbon buttons, the File and Help menus and the tabs on the right edge are read by
-their names (for example *"Rename Tags, button"*, *"Checker, tab, selected"*).
+their names (for example *"Rename Tags, button"*, *"Checker, tab, selected"*). Panel titles
+are headings, so a screen reader's heading keys move between them.
 
-If Orca says nothing in TagCraft, make sure Orca is running, then close and start
-TagCraft again.
+TagCraft follows your system's high contrast, dark mode, text size and interface font, and
+changes with them while it runs.
+
+If your screen reader says nothing in TagCraft, make sure it is running, then close and
+start TagCraft again.
 
 ---
 

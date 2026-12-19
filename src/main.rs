@@ -17,6 +17,8 @@ mod spaces;
 mod std14;
 mod icon;
 mod icons;
+mod keys;
+mod look;
 mod langcodes;
 mod manual;
 mod mcp;
@@ -155,6 +157,8 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    // the system's appearance settings, read once here and followed from then on
+    let look = look::read();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("TagCraft")
         .with_inner_size([1360.0, 880.0])
@@ -170,5 +174,5 @@ fn main() -> eframe::Result {
         }
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("TagCraft", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open, screenshot)))))
+    eframe::run_native("TagCraft", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open, screenshot, look)))))
 }

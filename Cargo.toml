@@ -17,7 +17,7 @@ serde_json = "1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry"] }
 
 [build-dependencies]
 cmake = "0.1"
@@ -27,3 +27,9 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# AccessKit with heading levels and tables passed on to screen readers (see vendor/README.md).
+[patch.crates-io]
+accesskit_atspi_common = { path = "vendor/accesskit_atspi_common" }
+accesskit_unix = { path = "vendor/accesskit_unix" }
+accesskit_windows = { path = "vendor/accesskit_windows" }

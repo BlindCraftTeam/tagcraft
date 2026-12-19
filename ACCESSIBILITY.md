@@ -9,22 +9,28 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 ## How TagCraft is accessible
 
 **Keyboard**
-- Tab and Shift+Tab move between the controls: the File menu, the ribbon tabs and their buttons, the tag tree, the tabs on the right edge and their fields, and the Preview.
+- Tab and Shift+Tab move between the controls: the File menu, the ribbon tabs and their buttons, the tag tree, the tabs on the right edge and their fields, and the Preview. The ribbon tabs, the tabs on the right edge, the tag tree and the checker's results are one Tab stop each; the arrow keys, Home and End move inside them.
+- Buttons that can't be used yet (with no document open) stay in the Tab order and are read as unavailable, so you can find out what they are.
 - Shortcuts: Ctrl+O opens a PDF, Ctrl+S saves, Ctrl+Z undoes, F5 runs the checks again, and Page Up and Page Down change the page.
-- In the tag tree, Up and Down move between tags, Right and Left open and close a tag, and Enter or Space selects it, so Properties shows it.
+- In the tag tree, Up and Down move between tags, Right and Left open and close a tag, Home and End go to the first and last, and Enter or Space selects it, so Properties shows it. Ctrl+Space adds a tag to the selection or takes it out, for Enclose.
 - Tags can be moved without dragging: the Up, Down, Indent and Outdent buttons above the tree move the selected tag.
 - In the checker's results, Enter or Space opens or closes a group of problems, and Enter on a problem selects the tag it points at.
-- In a text field, Enter applies the value. Escape closes a menu.
-- Ctrl and plus or minus make the whole window larger or smaller; Ctrl+0 goes back to normal size.
+- In a text field, Enter applies the value. Escape closes a menu or a dialog.
+- A dialog takes focus when it opens, keeps it until it closes, and gives it back to the control that opened it.
+- Ctrl and plus or minus make the whole window larger or smaller; Ctrl+0 goes back to the system's text size.
 
 **Screen readers**
 - TagCraft reports its window to the screen reader through the operating system's accessibility interface (AT-SPI on Linux, UI Automation on Windows, NSAccessibility on macOS).
 - Every ribbon button and menu item is read by its name ("Rename Tags, button"); the picture on a button is not read.
 - The ribbon tabs and the tabs on the right edge are real tabs that say which one is selected ("Checker, tab, selected").
-- Every tag in the tree is read with its type, level, whether it is open, and its text ("H1 tag, level 2, collapsed: Spring at the Garden").
-- The checker's results are a tree too: each group is read with its number of errors or warnings and whether it is open, and each problem by its message.
-- The page number field is named "Page number"; the Help button is named "Help".
-- Preview (at the bottom) shows the document's text in the order a screen reader reads it, with the tag type of each piece, so you can hear the reading order without opening the PDF in another program.
+- The tag tree is a tree: every tag is read with its type, its text, whether it is open and its level ("H1 tag: Spring at the Garden, collapsed, level 2").
+- The checker's results are a tree too: each group is read with its number of errors or warnings, whether it is open and its level ("PDF/UA: 38 errors, expanded, level 1"), and each problem by its message.
+- Every field and drop-down is named, and a drop-down says its choice ("Structure Type, combo box, Figure"). File and Help say they open a menu.
+- Panel titles are headings (level 2) and the sections inside them level 3, so a screen reader's heading keys move between them.
+- Dialogs are read as dialogs with their name ("Rename Tags dialog").
+- The result of every action ("Saved report.pdf", "12 tags enclosed") is announced, with the checks' verdict, and "(again)" when the same message comes twice.
+- While a screen reader is running, every piece of text in the window is a Tab stop, since a desktop program has no browse mode: "Role: Figure", "PDF/UA: identifier missing", warnings and the explanations in dialogs are all read with Tab.
+- Preview (at the bottom) shows the document's text in the order a screen reader reads it, with the tag type of each piece ("H1: Spring at the Garden"), so you can hear the reading order without opening the PDF in another program.
 - Problems with a tag are written in words in Properties ("This element needs alternative text"), never shown by color alone.
 
 **Other ways to work, without the window**
@@ -33,9 +39,16 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 - Untagged text can be tagged in one step (Tag Text Automatically), and scanned pages read with OCR, so drawing boxes on the page with the mouse is not needed for those.
 
 **Seeing the screen**
-- The page view zooms from 10 % to 500 %, with Fit Page and Page Width.
-- The whole window, text and controls together, can be made larger with Ctrl and plus.
-- The focused control is highlighted.
+- TagCraft follows the system's settings, and a change to them shows within a few seconds:
+  - **High contrast:** Windows' contrast themes, with their own colours; high contrast on GNOME and KDE. TagCraft says "High contrast is on."
+  - **Dark mode** on Windows, GNOME and KDE.
+  - **Text size:** Windows' "Make text bigger", GNOME's text scaling and KDE's font size.
+  - **Font:** the system's interface font.
+  - **Text cursor:** as thick as Windows sets it.
+- TagCraft's text reads at 4.5:1 or more against its background (7:1 in high contrast; buttons that can't be used yet are paler), and icons, control edges and the focus ring at 3:1; TagCraft's tests check every colour.
+- The page view zooms from 10 % to 500 %, with Fit Page and Page Width. The page itself stays white, as it prints.
+- The whole window, text and controls together, can be made larger with Ctrl and plus, on top of the system's text size.
+- The focused control has a ring round it.
 
 **Nothing timed**
 - Nothing you need to do has a time limit. OCR's progress is written as a number ("3 of 12 pictures done").
@@ -45,16 +58,17 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 
 ## Known limitations
 
-- **Dialogs:** when a dialog opens (Insert new tag, Rename Tags, OCR Text in Images and the others), focus stays where it was; press Tab to reach the dialog. Escape doesn't close a dialog; use its Cancel or OK button.
-- **Messages:** the result of an action ("Saved report.pdf", "12 tags enclosed") is written in the status bar at the bottom of the window, but it isn't announced; your screen reader has to read the status bar to hear it.
-- **Colors and text size:** TagCraft has one light color scheme. It doesn't follow the system's dark mode, high contrast setting or text size.
+- **Tables:** Rolemap and Destinations are read as rows of separate text, not as tables with column headers.
+- **Choices in the OCR dialog** (Read and Result) are each their own Tab stop instead of one group moved through with the arrow keys.
 - **Tag Selection** (drawing a box on the page to tag what it touches) needs a mouse. Tag Text Automatically, OCR and the MCP server are keyboard alternatives for most documents.
-- **Selecting several tags** at once (for Enclose) needs Ctrl and a mouse click.
-- **Screen readers tested:** TagCraft has been used with Orca on Linux. It hasn't yet been tested with NVDA, Narrator or VoiceOver.
+- **Window size:** the size chosen with Ctrl and plus isn't kept for next time.
+- **Screen readers tested:** TagCraft has been used with Orca on Linux and NVDA on Windows. It hasn't yet been tested with Narrator or VoiceOver.
 
 ## How we check it
 
-- TagCraft's window is used with Orca on Linux. Controls TagCraft draws itself (the ribbon buttons, menu items, tabs, the tag tree and the checker's results) are given their spoken name, role and state in the code.
+- TagCraft's window is used with Orca on Linux and NVDA on Windows, and what they say is checked against what each control should say. Controls TagCraft draws itself (the ribbon buttons, menu items, tabs, the tag tree and the checker's results) are given their spoken name, role and state in the code.
+- An audit against Section 508 and WCAG 2.2 AA, and what has been fixed since, is in [docs/accessibility-audit-2026-12-18.md](docs/accessibility-audit-2026-12-18.md).
+- TagCraft's tests check the contrast of every colour in light, dark and high contrast.
 - TagCraft's checker gives the same results as the original program on all 65 test PDFs, and its repair tools give the same results on all 16 tool tests (see [MECHANICS.md](MECHANICS.md)), so its findings can be trusted.
 - The manual's automated tests check that every link in its table of contents leads to a heading and that every screenshot it names exists.
 - Every installer of TagCraft (Flatpak, `.deb`, `.rpm`, Arch package, Windows setup and zip, and macOS disk image) is installed, started and removed on GitHub's test machines, and each installed copy has to read a scanned page with OCR.
@@ -65,4 +79,4 @@ We want to hear from you about TagCraft's accessibility: anything that is hard t
 
 Please open an issue at https://github.com/BlindCraftTeam/tagcraft/issues. If you use a screen reader, please tell us which one, its version, and your operating system.
 
-This statement was written on December 18, 2026, for TagCraft version 0.1.0.
+This statement was written on December 18, 2026, and updated on December 19, 2026, for TagCraft version 0.1.0.

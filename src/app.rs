@@ -5,6 +5,7 @@ use crate::model::{InsertPos, Kid, PdfDoc, STANDARD_TYPES};
 use crate::render::{Job, Renderer};
 use crate::tools::{self, BookmarkLevel, DestKinds, RemoveIn};
 use crate::util::*;
+use crate::look::pal;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use lopdf::{Object, ObjectId};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -18,8 +19,6 @@ pub const ZOOM_STEPS: &[f32] = &[10.0, 25.0, 50.0, 75.0, 100.0, 125.0, 150.0, 20
 /// page is 595 px wide at 100 %, before the display's own scaling).
 pub(crate) const PX_PER_PT: f32 = 1.0;
 
-const ACCENT: Color32 = Color32::from_rgb(0x1f, 0x5f, 0xa8);
-const RIBBON_BG: Color32 = Color32::from_rgb(0xf3, 0xf5, 0xf8);
 
 /// What Tag Text Automatically does, asked before it runs.
 const TAG_TEXT_ASK: &str = "Tag Text Automatically gives every untagged text a tag: neighbouring lines become one paragraph (P) and clearly larger text a heading (H1, H2, H3); blank filler becomes an artifact. Pictures, tables and lists aren't recognised: check the result in Preview. Undo takes it back.\n\nTag the text now?";
@@ -41,9 +40,6 @@ It is built with these open-source parts, each under its own licence:\n\
 - pulldown-cmark (User Manual): MIT\n\
 - serde_json, image, rfd and their dependencies: MIT or Apache-2.0\n\n\
 The full licence texts come with each part's source code.";
-const FAIL: Color32 = Color32::from_rgb(0xc6, 0x28, 0x28);
-const WARN: Color32 = Color32::from_rgb(0xd9, 0x8a, 0x00);
-const PASS: Color32 = Color32::from_rgb(0x2e, 0x7d, 0x32);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Zoom {
@@ -212,7 +208,37 @@ pub struct App {
     drag_from: Option<Pos2>,
     last_title: String,
     focus_row: Option<egui::Id>,
+    /// A dialog is showing (so the next one that appears is new), and the control that had focus
+    /// when it opened, to give focus back to when it closes.
+    dialog_open: bool,
+    /// Frames the open dialog has been shown (focus is moved into it in its first two: egui
+    /// measures a new dialog in its first frame, when its controls can't take focus yet).
+    dialog_frames: u8,
+    dialog_back: Option<egui::Id>,
+    /// The control that last had focus outside a dialog (a click or a screen reader's action can
+    /// clear focus before the dialog it opens appears).
+    last_focus: Option<egui::Id>,
+    /// Focus to give back after a dialog closed, and for how many more frames to ask.
+    focus_back: Option<(egui::Id, u8)>,
+    /// The tag tree's one Tab stop: the row that last had focus.
+    tree_stop: Option<egui::Id>,
+    /// The checker's one Tab stop, and the row an arrow key moved to (focused next frame).
+    check_stop: Option<egui::Id>,
+    check_focus: Option<egui::Id>,
+    /// The system's appearance settings as last read, the next reading on its way, and when the
+    /// last one was asked for.
+    look: crate::look::SystemLook,
+    look_rx: Option<std::sync::mpsc::Receiver<crate::look::SystemLook>>,
+    look_at: std::time::Instant,
+    /// The size chosen with Ctrl and plus or minus, on top of the system's text size (1 is normal).
+    user_zoom: f32,
 }
+
+/// How often the system's appearance settings are read again.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+/// Ctrl and minus or plus go from half to three times the system's text size (my choice).
+const MIN_ZOOM: f32 = 0.5;
+const MAX_ZOOM: f32 = 3.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Place {
@@ -222,30 +248,13 @@ enum Place {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>, screenshot: Option<PathBuf>) -> App {
+    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>, screenshot: Option<PathBuf>, look: crate::look::SystemLook) -> App {
         let ctx = cc.egui_ctx.clone();
-        ctx.set_visuals(egui::Visuals::light());
-        // symbol fallback: a common system font, when present
-        for path in crate::platform::fallback_fonts() {
-            if let Ok(bytes) = std::fs::read(path) {
-                ctx.add_font(egui::epaint::text::FontInsert {
-                    name: "dejavu".into(),
-                    data: egui::FontData::from_owned(bytes),
-                    families: vec![
-                        egui::epaint::text::InsertFontFamily { family: egui::FontFamily::Proportional, priority: egui::epaint::text::FontPriority::Lowest },
-                        egui::epaint::text::InsertFontFamily { family: egui::FontFamily::Monospace, priority: egui::epaint::text::FontPriority::Lowest },
-                    ],
-                });
-                break;
-            }
-        }
-        crate::icons::install(&ctx);
-        ctx.global_style_mut(|s| {
-            s.visuals.selection.bg_fill = ACCENT;
-            s.visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-            s.visuals.hyperlink_color = ACCENT;
-            s.spacing.item_spacing = Vec2::new(6.0, 4.0);
-        });
+        // the system's colours, dark mode, high contrast, font and text size
+        crate::look::install(&ctx, &look);
+        crate::look::install_fonts(&ctx, look.font.as_deref());
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        ctx.set_zoom_factor(look.text_scale);
         let mut app = App {
             doc: None,
             doc_gen: 0,
@@ -289,7 +298,19 @@ impl App {
             drag_from: None,
             last_title: String::new(),
             focus_row: None,
+            dialog_open: false,
+            dialog_frames: 0,
+            dialog_back: None,
+            last_focus: None,
+            focus_back: None,
+            tree_stop: None,
+            check_stop: None,
+            check_focus: None,
             manual: Default::default(),
+            look,
+            look_rx: None,
+            look_at: std::time::Instant::now(),
+            user_zoom: 1.0,
         };
         match open {
             Some(p) => app.open_path(p),
@@ -432,7 +453,7 @@ impl App {
                 self.page_box = "1".into();
                 self.selected.clear();
                 self.expanded = d.tree.roots.iter().copied().collect();
-                self.status = format!("Opened {} ({} pages, {} tags).", d.title_for_window(), d.pages.len(), d.tree.nodes.len());
+                self.set_status(format!("Opened {} ({} pages, {} tags).", d.title_for_window(), d.pages.len(), d.tree.nodes.len()));
                 self.doc = Some(d);
                 self.settings.loaded = false;
                 self.rolemap_rows = None;
@@ -473,7 +494,7 @@ impl App {
                 self.report = None;
                 self.textures.clear();
                 self.selected.clear();
-                self.status = "Document closed.".into();
+                self.set_status("Document closed.");
             }
             After::Quit => {
                 self.allow_close = true;
@@ -504,7 +525,7 @@ impl App {
         };
         match d.save(path.clone()) {
             Ok(()) => {
-                self.status = format!("Saved {}.", path.display());
+                self.set_status(format!("Saved {}.", path.display()));
                 self.doc_gen += 1;
                 self.textures.clear();
                 self.requested = None;
@@ -517,9 +538,17 @@ impl App {
         }
     }
 
+    /// Sets the status line, which screen readers announce (a live region). The same message
+    /// again gets "(again)", so it is announced again.
+    fn set_status(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        // a third time is plain again, so the text always changes
+        self.status = if text == self.status { format!("{text} (again)") } else { text };
+    }
+
     fn changed(&mut self, msg: impl Into<String>) {
         self.rev += 1;
-        self.status = msg.into();
+        self.set_status(msg);
         if let Some(d) = &self.doc {
             self.selected.retain(|s| d.tree.nodes.contains_key(s));
         }
@@ -538,12 +567,35 @@ impl App {
         }
     }
 
+    /// Runs the checks and adds their verdict to the status line, so it is announced with the
+    /// message before it ("Alternative text set. This PDF contains errors: …").
     fn run_checks(&mut self) {
+        let base = self.status_without_verdict();
+        self.run_checks_saying(&base);
+    }
+
+    /// Runs the checks; the status line becomes `base` followed by the verdict.
+    fn run_checks_saying(&mut self, base: &str) {
         if let Some(d) = &self.doc {
-            self.report = Some(checks::run(d, self.check_opts));
+            let r = checks::run(d, self.check_opts);
+            let verdict = r.summary.text();
+            self.report = Some(r);
             self.report_rev = self.rev;
             self.cycle.clear();
+            let msg = if base.is_empty() { verdict.to_string() } else { format!("{base} {verdict}") };
+            self.set_status(msg);
         }
+    }
+
+    /// The status message without "(again)" or a verdict at its end.
+    fn status_without_verdict(&self) -> String {
+        let mut s = self.status.trim_end_matches(" (again)").to_string();
+        for v in [checks::Summary::Passed, checks::Summary::Warnings, checks::Summary::Errors, checks::Summary::NoTags, checks::Summary::ParseErrors] {
+            if let Some(rest) = s.strip_suffix(v.text()) {
+                s = rest.trim_end().to_string();
+            }
+        }
+        s
     }
 
     fn select(&mut self, id: ObjectId) {
@@ -575,6 +627,75 @@ impl App {
 
     // ---------- frame ----------
 
+    /// Follows new system appearance settings (read on a thread every few seconds): colours,
+    /// cursor, font and text size, saying when high contrast or the text size changed.
+    fn follow_look(&mut self, ctx: &egui::Context) {
+        crate::look::sync(ctx, &self.look);
+        if let Some(rx) = &self.look_rx {
+            match rx.try_recv() {
+                Ok(look) => {
+                    self.look_rx = None;
+                    if look != self.look {
+                        self.apply_look(ctx, look);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.look_rx = None,
+            }
+        } else if self.look_at.elapsed() >= LOOK_EVERY && self.screenshot.is_none() {
+            self.look_at = std::time::Instant::now();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let wake = ctx.clone();
+            let spawned = std::thread::Builder::new().name("system-look".into()).spawn(move || {
+                let _ = tx.send(crate::look::read());
+                wake.request_repaint();
+            });
+            if spawned.is_ok() {
+                self.look_rx = Some(rx);
+            }
+        }
+        ctx.request_repaint_after(LOOK_EVERY);
+    }
+
+    fn apply_look(&mut self, ctx: &egui::Context, look: crate::look::SystemLook) {
+        let old = std::mem::replace(&mut self.look, look);
+        if old.high_contrast != self.look.high_contrast || old.caret_width != self.look.caret_width || old.dark != self.look.dark {
+            crate::look::install(ctx, &self.look);
+            if old.high_contrast.is_some() != self.look.high_contrast.is_some() {
+                self.set_status(if self.look.high_contrast.is_some() { "High contrast is on." } else { "High contrast is off." });
+            }
+        }
+        if old.font != self.look.font {
+            crate::look::install_fonts(ctx, self.look.font.as_deref());
+        }
+        if (old.text_scale - self.look.text_scale).abs() > 0.001 {
+            ctx.set_zoom_factor(self.user_zoom * self.look.text_scale);
+            self.set_status(format!("Following the system's text size: {:.0} percent.", self.look.text_scale * 100.0));
+        }
+    }
+
+    /// Ctrl and plus or minus make the whole window larger or smaller, and Ctrl+0 goes back to
+    /// the system's text size, in every part of the window and in dialogs.
+    fn zoom_keys(&mut self, ctx: &egui::Context) {
+        use egui::gui_zoom::kb_shortcuts as k;
+        let (reset, bigger, smaller) = ctx.input_mut(|i| {
+            (i.consume_shortcut(&k::ZOOM_RESET), i.consume_shortcut(&k::ZOOM_IN) || i.consume_shortcut(&k::ZOOM_IN_SECONDARY), i.consume_shortcut(&k::ZOOM_OUT))
+        });
+        let zoom = if reset {
+            1.0
+        } else if bigger {
+            self.user_zoom + 0.1
+        } else if smaller {
+            self.user_zoom - 0.1
+        } else {
+            return;
+        };
+        let zoom = ((zoom * 10.0).round() / 10.0).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.user_zoom = zoom;
+        ctx.set_zoom_factor(zoom * self.look.text_scale);
+        self.set_status(format!("Size {:.0} percent.", zoom * 100.0));
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
         let (open, save, undo, check, pgup, pgdn) = ctx.input_mut(|i| {
@@ -600,7 +721,7 @@ impl App {
             self.undo();
         }
         if check {
-            self.run_checks();
+            self.run_checks_saying("Checked again.");
         }
         if pgup && self.page > 0 {
             self.set_page(self.page - 1);
@@ -615,20 +736,20 @@ impl App {
             if d.undo() {
                 self.changed("Last change undone.");
             } else {
-                self.status = "Nothing to undo.".into();
+                self.set_status("Nothing to undo.");
             }
         }
     }
 
     fn header(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("header").frame(egui::Frame::NONE.fill(ACCENT).inner_margin(egui::Margin::symmetric(10, 6))).show(ui, |ui| {
+        egui::Panel::top("header").frame(egui::Frame::NONE.fill(pal().accent).inner_margin(egui::Margin::symmetric(10, 6))).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("TagCraft").color(Color32::WHITE).strong().size(16.0));
-                ui.label(RichText::new("PDF accessibility editor").color(Color32::from_rgb(0xd6, 0xe4, 0xf5)));
+                caption(ui, RichText::new("TagCraft").color(pal().on_accent).strong().size(16.0));
+                caption(ui, RichText::new("PDF accessibility editor").color(pal().on_accent_soft));
                 if let Some(d) = &self.doc {
                     ui.separator();
                     let t = format!("{}{}", d.title_for_window(), if d.dirty { " •" } else { "" });
-                    ui.label(RichText::new(t).color(Color32::WHITE));
+                    caption(ui, RichText::new(t).color(pal().on_accent));
                 }
             });
         });
@@ -636,10 +757,11 @@ impl App {
 
     fn ribbon(&mut self, ui: &mut egui::Ui) {
         use crate::icons::{self as ic, icon, with, Badge};
-        egui::Panel::top("ribbon").frame(egui::Frame::NONE.fill(RIBBON_BG).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 2 })).show(ui, |ui| {
+        egui::Panel::top("ribbon").frame(egui::Frame::NONE.fill(pal().ribbon).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 2 })).show(ui, |ui| {
             ui.horizontal(|ui| {
                 // File opens a menu, as in the original; the other tabs switch the ribbon
-                let file = ui.add(egui::Button::new(RichText::new("File").color(Color32::WHITE)).fill(ACCENT).min_size(Vec2::new(54.0, 22.0)));
+                let file = ui.add(egui::Button::new(RichText::new("File").color(pal().on_accent)).fill(pal().accent).min_size(Vec2::new(54.0, 22.0)));
+                menu_button_info(ui, &file, self.file_menu);
                 if file.clicked() {
                     self.file_menu = !self.file_menu;
                 }
@@ -693,18 +815,30 @@ impl App {
                     Some("Quit") => self.guarded(After::Quit),
                     _ => {}
                 }
-                for (t, label) in [(RibbonTab::Structure, "Logical Structure"), (RibbonTab::Content, "Content"), (RibbonTab::Font, "Font"), (RibbonTab::Extras, "Extras"), (RibbonTab::Viewer, "Viewer")] {
-                    let sel = self.ribbon == t;
-                    let txt = if sel { RichText::new(label).strong().color(Color32::WHITE) } else { RichText::new(label) };
-                    let r = ui.selectable_label(sel, txt);
-                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, sel, label));
-                    if r.clicked() {
-                        self.ribbon = t;
-                    }
-                }
+                // one Tab stop, on the selected tab; the arrow keys, Home and End choose another
+                let tabs = [(RibbonTab::Structure, "Logical Structure"), (RibbonTab::Content, "Content"), (RibbonTab::Font, "Font"), (RibbonTab::Extras, "Extras"), (RibbonTab::Viewer, "Viewer")];
+                let current = tabs.iter().position(|(t, _)| *t == self.ribbon).unwrap_or(0);
+                let group = crate::keys::Roving::new(egui::Id::unique("ribbon-tabs"), tabs.len(), current);
+                ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::TabList).accessibility_label("Ribbon"), |ui| {
+                    ui.horizontal(|ui| {
+                        for (i, (t, label)) in tabs.iter().enumerate() {
+                            let sel = self.ribbon == *t;
+                            let txt = if sel { RichText::new(*label).strong().color(pal().on_accent) } else { RichText::new(*label) };
+                            let r = ui.add(egui::Button::selectable(sel, txt).sense(group.sense(ui, i)));
+                            tab_info(ui, &r, label, sel);
+                            if let Some(to) = group.item(ui, i, &r) {
+                                self.ribbon = tabs[to].0;
+                            }
+                            if r.clicked() {
+                                self.ribbon = *t;
+                            }
+                        }
+                    });
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let help = ui.add(egui::Button::new(RichText::new(ic::QUESTION).family(egui::FontFamily::Name("tc-icons".into())).size(18.0)).frame(false)).on_hover_text("Help: User Manual, Product Information, sample document");
                     help.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Help"));
+                    menu_button_info(ui, &help, self.help_menu);
                     if help.clicked() {
                         self.help_menu = !self.help_menu;
                     }
@@ -732,7 +866,7 @@ impl App {
                     match hpick {
                         Some("User Manual") => {
                             self.manual.show_window();
-                            self.status = "User Manual opened.".into();
+                            self.set_status("User Manual opened.");
                         }
                         Some("Product Information") => self.dialog = Some(Dialog::About),
                         Some("Open sample document") => self.guarded(After::Sample),
@@ -748,82 +882,82 @@ impl App {
                     match self.ribbon {
                         RibbonTab::Structure => {
                             group(ui, "Tags & Roles", |ui| {
-                                if ic::big(ui, with(ic::TAG, Badge::Edit), "Rename Tags", has, false).on_hover_text("Give tags new names").clicked() {
+                                if ic::big(ui, with(ic::TAG, Badge::Edit), "Rename Tags", has).on_hover_text("Give tags new names").clicked() {
                                     if let Some(d) = &self.doc {
                                         let mut names: Vec<String> = d.tree.nodes.values().map(|n| n.s.clone()).collect::<BTreeSet<_>>().into_iter().collect();
                                         names.sort();
                                         self.dialog = Some(Dialog::Rename { rows: names.into_iter().map(|n| (n.clone(), n)).collect() });
                                     }
                                 }
-                                if ic::big(ui, with(ic::MASK, Badge::Fix), "Fix Roles", has, false).on_hover_text("Map custom tag names to standard types").clicked() {
+                                if ic::big(ui, with(ic::MASK, Badge::Fix), "Fix Roles", has).on_hover_text("Map custom tag names to standard types").clicked() {
                                     self.open_fix_roles();
                                 }
-                                if ic::big(ui, with(ic::TAG, Badge::Check), "Apply Standard Tags", has, false).on_hover_text("Replace custom tag names by the standard type they are mapped to").clicked() {
+                                if ic::big(ui, with(ic::TAG, Badge::Check), "Apply Standard Tags", has).on_hover_text("Replace custom tag names by the standard type they are mapped to").clicked() {
                                     self.tool(tools::apply_standard_tags);
                                 }
-                                if ic::big(ui, with(ic::TAG, Badge::Remove), "Delete Empty Tags", has, false).on_hover_text("Take out tags that hold no content").clicked() {
+                                if ic::big(ui, with(ic::TAG, Badge::Remove), "Delete Empty Tags", has).on_hover_text("Take out tags that hold no content").clicked() {
                                     self.dialog = Some(Dialog::DeleteEmpty { types: STANDARD_TYPES.iter().filter(|t| !["Figure", "Formula", "Form", "Annot", "Link", "Document"].contains(t)).map(|s| s.to_string()).collect(), non_standard: true, keep_alt: true, keep_actual: true });
                                 }
                             });
                             group(ui, "Properties", |ui| {
-                                if ic::big(ui, with(ic::NOTE, Badge::Add), "Add Note IDs", has, false).on_hover_text("Give every Note tag a unique ID").clicked() {
+                                if ic::big(ui, with(ic::NOTE, Badge::Add), "Add Note IDs", has).on_hover_text("Give every Note tag a unique ID").clicked() {
                                     self.tool(tools::add_note_ids);
                                 }
-                                if ic::big(ui, with(ic::LAYOUT, Badge::Fix), "Fix Placement", has, false).on_hover_text("Set Placement Block on figures, formulas, forms and notes inside grouping tags").clicked() {
+                                if ic::big(ui, with(ic::LAYOUT, Badge::Fix), "Fix Placement", has).on_hover_text("Set Placement Block on figures, formulas, forms and notes inside grouping tags").clicked() {
                                     self.tool(tools::fix_placement);
                                 }
                             });
                             group(ui, "Advanced", |ui| {
-                                if ic::big(ui, icon(ic::LINK_BREAK), "Remove broken MCRs", has, false).on_hover_text("Take out marked-content references that point to nothing").clicked() {
+                                if ic::big(ui, icon(ic::LINK_BREAK), "Remove broken MCRs", has).on_hover_text("Take out marked-content references that point to nothing").clicked() {
                                     self.tool(tools::remove_broken_mcrs);
                                 }
-                                if ic::big(ui, with(ic::KEY, Badge::Fix), "Repair Parent Keys", has, false).on_hover_text("Repair the parent keys of structure elements").clicked() {
+                                if ic::big(ui, with(ic::KEY, Badge::Fix), "Repair Parent Keys", has).on_hover_text("Repair the parent keys of structure elements").clicked() {
                                     self.tool(tools::repair_parent_keys);
                                 }
-                                if ic::big(ui, with(ic::BUG, Badge::Remove), "Remove Corrupt Elements", has, false).on_hover_text("Take out structure elements that are damaged").clicked() {
+                                if ic::big(ui, with(ic::BUG, Badge::Remove), "Remove Corrupt Elements", has).on_hover_text("Take out structure elements that are damaged").clicked() {
                                     self.tool(tools::remove_corrupt_elements);
                                 }
-                                if ic::big(ui, with(ic::TREE, Badge::Refresh), "Rebuild Structural Parent Tree", has, false).on_hover_text("Rebuild the table that links page content to its tags").clicked() {
+                                if ic::big(ui, with(ic::TREE, Badge::Refresh), "Rebuild Structural Parent Tree", has).on_hover_text("Rebuild the table that links page content to its tags").clicked() {
                                     self.tool(tools::rebuild_parent_tree);
                                 }
-                                if ic::big(ui, with(ic::TREE, Badge::Delete), "Remove Logical Structure", has, false).on_hover_text("Take out every tag; the content stays").clicked() {
+                                if ic::big(ui, with(ic::TREE, Badge::Delete), "Remove Logical Structure", has).on_hover_text("Take out every tag; the content stays").clicked() {
                                     self.dialog = Some(Dialog::Confirm { title: "Remove Logical Structure".into(), text: "This process removes all tags from the document; the content stays as it is.\n\nDo you want to continue?".into(), action: ConfirmAction::RemoveStructure });
                                 }
                             });
                         }
                         RibbonTab::Content => {
                             group(ui, "Content", |ui| {
-                                if ic::big(ui, with(ic::EYE_SLASH, Badge::Add), "Artifact non-tagged content", has, false).on_hover_text("Mark all untagged page content as artifacts").clicked() {
+                                if ic::big(ui, with(ic::EYE_SLASH, Badge::Add), "Artifact non-tagged content", has).on_hover_text("Mark all untagged page content as artifacts").clicked() {
                                     self.tool(tools::artifact_untagged_content);
                                 }
-                                if ic::big(ui, with(ic::EYE_SLASH, Badge::Remove), "Remove Artifacts", has, false).on_hover_text("Unmark artifacts so their content can be tagged").clicked() {
+                                if ic::big(ui, with(ic::EYE_SLASH, Badge::Remove), "Remove Artifacts", has).on_hover_text("Unmark artifacts so their content can be tagged").clicked() {
                                     self.tool(tools::remove_artifacts);
                                 }
-                                if ic::big(ui, with(ic::BRACKETS, Badge::Remove), "Remove All Containers", has, false).on_hover_text("Unwrap every marked-content container on the pages, keeping the content").clicked() {
+                                if ic::big(ui, with(ic::BRACKETS, Badge::Remove), "Remove All Containers", has).on_hover_text("Unwrap every marked-content container on the pages, keeping the content").clicked() {
                                     self.tool(tools::remove_all_containers);
                                 }
-                                if ic::big(ui, with(ic::SPACE, Badge::Add), "Insert Spaces", has, false).on_hover_text("Add real space characters where words are separated only by a gap").clicked() {
+                                if ic::big(ui, with(ic::SPACE, Badge::Add), "Insert Spaces", has).on_hover_text("Add real space characters where words are separated only by a gap").clicked() {
                                     self.dialog = Some(Dialog::InsertSpaces { opt: crate::spaces::SpaceOptions::default() });
                                 }
-                                if ic::big(ui, icon(ic::STACK), "Flatten FormXObjects", has, false).on_hover_text("Put the drawing of form XObjects into the page content").clicked() {
+                                if ic::big(ui, icon(ic::STACK), "Flatten FormXObjects", has).on_hover_text("Put the drawing of form XObjects into the page content").clicked() {
                                     self.tool(crate::extra::flatten_forms);
                                 }
                             });
                             group(ui, "Recognition", |ui| {
-                                if ic::big(ui, with(ic::SCAN, Badge::Add), "OCR Text in Images", has && self.ocr_job.is_none(), false).on_hover_text("Read the text in scanned pages and pictures of text, and tag it (TagCraft addition)").clicked() {
+                                if ic::big(ui, with(ic::SCAN, Badge::Add), "OCR Text in Images", has && self.ocr_job.is_none()).on_hover_text("Read the text in scanned pages and pictures of text, and tag it (TagCraft addition)").clicked() {
                                     self.open_ocr();
                                 }
-                                if ic::big(ui, with(ic::TEXT_T, Badge::Add), "Tag Text Automatically", has, false).on_hover_text("Give every untagged text a tag: paragraphs, and headings for larger text (TagCraft addition)").clicked() {
+                                if ic::big(ui, with(ic::TEXT_T, Badge::Add), "Tag Text Automatically", has).on_hover_text("Give every untagged text a tag: paragraphs, and headings for larger text (TagCraft addition)").clicked() {
                                     self.dialog = Some(Dialog::Confirm { title: "Tag Text Automatically".into(), text: TAG_TEXT_ASK.into(), action: ConfirmAction::TagText });
                                 }
                             });
                         }
                         RibbonTab::Font => {
                             group(ui, "Font", |ui| {
-                                if ic::big(ui, with(ic::TEXT_AA, Badge::Fix), "Fix CID to GID Mapping", has, false).on_hover_text("Give embedded Type 2 CID fonts the CIDToGIDMap PDF/UA requires").clicked() {
+                                if ic::big(ui, with(ic::TEXT_AA, Badge::Fix), "Fix CID to GID Mapping", has).on_hover_text("Give embedded Type 2 CID fonts the CIDToGIDMap PDF/UA requires").clicked() {
                                     self.tool(crate::extra::fix_cid_to_gid);
                                 }
-                                if ic::big(ui, with(ic::TRANSLATE, Badge::Edit), "Edit Unicode Mapping", has, false).on_hover_text("See and correct the Unicode text each character code of a font stands for").clicked() {
+                                if ic::big(ui, with(ic::TRANSLATE, Badge::Edit), "Edit Unicode Mapping", has).on_hover_text("See and correct the Unicode text each character code of a font stands for").clicked() {
                                     if let Some(d) = &self.doc {
                                         let fonts = crate::extra::fonts_and_codes(d);
                                         let sel = fonts.iter().position(|f| f.unmapped() > 0).unwrap_or(0);
@@ -838,44 +972,44 @@ impl App {
                         }
                         RibbonTab::Extras => {
                             group(ui, "Metadata", |ui| {
-                                if ic::big(ui, with(ic::FILE_PDF, Badge::Add), "Add PDF/UA identifier", has, false).on_hover_text("Write the PDF/UA identifier into the XMP metadata").clicked() {
+                                if ic::big(ui, with(ic::FILE_PDF, Badge::Add), "Add PDF/UA identifier", has).on_hover_text("Write the PDF/UA identifier into the XMP metadata").clicked() {
                                     if let Some(d) = self.doc.as_mut() {
                                         d.snapshot();
                                         d.add_pdfua_identifier();
                                     }
                                     self.changed("PDF/UA identifier added to the XMP metadata.");
                                 }
-                                if ic::big(ui, with(ic::FLAG, Badge::Remove), "Remove Suspect Flag", has, false).on_hover_text("Clear the flag that says the tags may be wrong").clicked() {
+                                if ic::big(ui, with(ic::FLAG, Badge::Remove), "Remove Suspect Flag", has).on_hover_text("Clear the flag that says the tags may be wrong").clicked() {
                                     self.tool(tools::remove_suspect_flag);
                                 }
-                                if ic::big(ui, with(ic::FLAG, Badge::Check), "Flag as tagged", has, false).on_hover_text("Mark the document as a tagged PDF").clicked() {
+                                if ic::big(ui, with(ic::FLAG, Badge::Check), "Flag as tagged", has).on_hover_text("Mark the document as a tagged PDF").clicked() {
                                     self.tool(tools::flag_as_tagged);
                                 }
                             });
                             group(ui, "Annotations", |ui| {
-                                if ic::big(ui, with(ic::LINK, Badge::Edit), "Set Contents key of Link annotations", has, false).on_hover_text("Give every link annotation a description from its text").clicked() {
+                                if ic::big(ui, with(ic::LINK, Badge::Edit), "Set Contents key of Link annotations", has).on_hover_text("Give every link annotation a description from its text").clicked() {
                                     self.tool(tools::set_link_contents);
                                 }
-                                if ic::big(ui, with(ic::LINK, Badge::Delete), "Delete Non-Referenced Link Annotations", has, false).on_hover_text("Take out link annotations that aren't in the tag tree").clicked() {
+                                if ic::big(ui, with(ic::LINK, Badge::Delete), "Delete Non-Referenced Link Annotations", has).on_hover_text("Take out link annotations that aren't in the tag tree").clicked() {
                                     self.dialog = Some(Dialog::Confirm { title: "Warning".into(), text: "This task removes all link annotations that are not referenced in the logical structure. This can't be undone after saving.\n\nDo you want to continue?".into(), action: ConfirmAction::DeleteLinks });
                                 }
                             });
                             group(ui, "Navigation", |ui| {
-                                if ic::big(ui, with(ic::BOOKMARK, Badge::Add), "Add Bookmarks", has, false).on_hover_text("Make bookmarks from the headings").clicked() {
+                                if ic::big(ui, with(ic::BOOKMARK, Badge::Add), "Add Bookmarks", has).on_hover_text("Make bookmarks from the headings").clicked() {
                                     let mut levels = [BookmarkLevel::default(); 6];
                                     levels[0].bold = true;
                                     self.dialog = Some(Dialog::Bookmarks { levels });
                                 }
-                                if ic::big(ui, with(ic::LIST_NUMBERS, Badge::Fix), "Set Tab Order", has, false).on_hover_text("Set every page's tab order to follow the structure").clicked() {
+                                if ic::big(ui, with(ic::LIST_NUMBERS, Badge::Fix), "Set Tab Order", has).on_hover_text("Set every page's tab order to follow the structure").clicked() {
                                     self.tool(tools::set_tab_order);
                                 }
-                                if ic::big(ui, with(ic::MAP_PIN, Badge::Add), "Create Destinations", has, false).on_hover_text("Make named destinations for headings, tables and more").clicked() {
+                                if ic::big(ui, with(ic::MAP_PIN, Badge::Add), "Create Destinations", has).on_hover_text("Make named destinations for headings, tables and more").clicked() {
                                     self.dialog = Some(Dialog::Destinations { kinds: DestKinds { headings: true, ..Default::default() } });
                                 }
-                                if ic::big(ui, with(ic::MAGNIFIER, Badge::Refresh), "Reset Zooms", has, false).on_hover_text("Make links keep the reader's zoom: set the zoom of every link destination to 0").clicked() {
+                                if ic::big(ui, with(ic::MAGNIFIER, Badge::Refresh), "Reset Zooms", has).on_hover_text("Make links keep the reader's zoom: set the zoom of every link destination to 0").clicked() {
                                     self.tool(tools::reset_zooms);
                                 }
-                                if ic::big(ui, with(ic::LIST_BULLETS, Badge::Link), "Add Links to Table of Content", has, false).on_hover_text("Link each table of contents entry (TOCI) to its heading").clicked() {
+                                if ic::big(ui, with(ic::LIST_BULLETS, Badge::Link), "Add Links to Table of Content", has).on_hover_text("Link each table of contents entry (TOCI) to its heading").clicked() {
                                     if let Some(d) = &self.doc {
                                         let (rows, heads) = crate::extra::toc_rows(d);
                                         self.dialog = Some(if rows.is_empty() {
@@ -888,7 +1022,7 @@ impl App {
                             });
                             group(ui, "Accessibility Support Properties", |ui| {
                                 for (key, title, ico) in [("Lang", "Remove Language Assignments", ic::TRANSLATE), ("Alt", "Remove Alternate Descriptions", ic::IMAGE), ("ActualText", "Remove Replacement Text", ic::TEXT_T), ("E", "Remove Expansion Text", ic::EXPAND)] {
-                                    if ic::big(ui, with(ico, Badge::Remove), title, has, false).clicked() {
+                                    if ic::big(ui, with(ico, Badge::Remove), title, has).clicked() {
                                         self.dialog = Some(Dialog::RemoveProp { key, title, opt: RemoveIn { structure: true, tagged_content: true, untagged_content: true } });
                                     }
                                 }
@@ -897,7 +1031,7 @@ impl App {
                         RibbonTab::Viewer => {
                             let n = self.doc.as_ref().map(|d| d.pages.len()).unwrap_or(0);
                             group(ui, "Navigation", |ui| {
-                                if ic::big(ui, icon(ic::ARROW_LEFT), "Previous", has && self.page > 0, false).clicked() {
+                                if ic::big(ui, icon(ic::ARROW_LEFT), "Previous", has && self.page > 0).clicked() {
                                     self.set_page(self.page - 1);
                                 }
                                 ui.vertical(|ui| {
@@ -915,15 +1049,15 @@ impl App {
                                         ui.label(format!("/ {n}"));
                                     });
                                 });
-                                if ic::big(ui, icon(ic::ARROW_RIGHT), "Next", has && self.page + 1 < n, false).clicked() {
+                                if ic::big(ui, icon(ic::ARROW_RIGHT), "Next", has && self.page + 1 < n).clicked() {
                                     self.set_page(self.page + 1);
                                 }
                             });
                             group(ui, "Zoom", |ui| {
-                                if ic::big(ui, icon(ic::ZOOM_OUT), "Zoom Out", has, false).clicked() {
+                                if ic::big(ui, icon(ic::ZOOM_OUT), "Zoom Out", has).clicked() {
                                     self.zoom = Zoom::Percent(step_zoom(self.current_zoom_percent(), -1));
                                 }
-                                if ic::big(ui, icon(ic::ZOOM_IN), "Zoom In", has, false).clicked() {
+                                if ic::big(ui, icon(ic::ZOOM_IN), "Zoom In", has).clicked() {
                                     self.zoom = Zoom::Percent(step_zoom(self.current_zoom_percent(), 1));
                                 }
                                 let label = match self.zoom {
@@ -931,7 +1065,7 @@ impl App {
                                     Zoom::FitPage => "Zoom: Fit Page".into(),
                                     Zoom::FitWidth => "Zoom: Fit Page Width".into(),
                                 };
-                                let zr = ic::big(ui, icon(ic::MAGNIFIER), "Zoom", has, false).on_hover_text(label);
+                                let zr = ic::big(ui, icon(ic::MAGNIFIER), "Zoom", has).on_hover_text(label);
                                 egui::Popup::menu(&zr).show(|ui| {
                                     for z in ZOOM_STEPS {
                                         if ui.selectable_label(self.zoom == Zoom::Percent(*z), format!("{z:.0}%")).clicked() {
@@ -948,12 +1082,12 @@ impl App {
                                         ui.close();
                                     }
                                 });
-                                if ic::big(ui, icon(ic::PAGE_WIDTH), "Page Width", has, self.zoom == Zoom::FitWidth).clicked() {
+                                if ic::big_toggle(ui, icon(ic::PAGE_WIDTH), "Page Width", has, self.zoom == Zoom::FitWidth).clicked() {
                                     self.zoom = Zoom::FitWidth;
                                 }
                             });
                             group(ui, "Tools", |ui| {
-                                if ic::big(ui, with(ic::SELECTION, Badge::Add), "Tag Selection", has, self.tag_tool).on_hover_text("Draw a box on the page to tag or artifact what it touches").clicked() {
+                                if ic::big_toggle(ui, with(ic::SELECTION, Badge::Add), "Tag Selection", has, self.tag_tool).on_hover_text("Draw a box on the page to tag or artifact what it touches").clicked() {
                                     self.tag_tool = !self.tag_tool;
                                 }
                                 let table = self.doc.as_ref().and_then(|d| {
@@ -967,7 +1101,7 @@ impl App {
                                     }
                                     None
                                 });
-                                if ic::big(ui, with(ic::TABLE, Badge::Edit), "Table", table.is_some(), false).on_hover_text("Edit the header and data cells of the selected table").on_disabled_hover_text("Select a Table tag (or a tag inside one) first").clicked() {
+                                if ic::big(ui, with(ic::TABLE, Badge::Edit), "Table", table.is_some()).on_hover_text("Edit the header and data cells of the selected table").on_disabled_hover_text("Select a Table tag (or a tag inside one) first").clicked() {
                                     if let Some(t) = table {
                                         self.dialog = Some(Dialog::Table { table: t });
                                     }
@@ -1046,7 +1180,7 @@ impl App {
         std::thread::spawn(move || {
             let _ = tx.send(crate::ocr::recognize(bytes, &boxes, &r2, &lang, &dir, &d2, &c2));
         });
-        self.status = format!("Reading text in {} pictures…", regions.len());
+        self.set_status(format!("Reading text in {} pictures…", regions.len()));
         self.ocr_job = Some(OcrJob { total: regions.len(), regions, notes, mode, done, cancel, rx, rev: self.rev });
     }
 
@@ -1060,13 +1194,13 @@ impl App {
                     self.ocr_dl = None;
                     match r {
                         Ok(_) => {
-                            self.status = format!("{name} OCR language downloaded.");
+                            self.set_status(format!("{name} OCR language downloaded."));
                             if let Some(Dialog::Ocr { langs, lang, .. }) = self.dialog.as_mut() {
                                 *langs = crate::ocr::installed();
                                 *lang = code;
                             }
                         }
-                        Err(e) => self.status = e,
+                        Err(e) => self.set_status(e),
                     }
                 }
                 Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
@@ -1096,10 +1230,17 @@ impl App {
             Err(_) => {
                 let (n, total) = (job.done.load(std::sync::atomic::Ordering::Relaxed), job.total);
                 let cancel = job.cancel.clone();
-                egui::Window::new("OCR Text in Images").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+                // a modal dialog while OCR runs, with focus on Cancel
+                let pid = egui::Id::unique("tagcraft-ocr-progress");
+                egui::Modal::new(pid).area(egui::Modal::default_area(pid).accessible_name("Reading text (OCR)")).show(ctx, |ui| {
+                    dialog_heading(ui, "Reading text (OCR)");
                     ui.label(format!("Reading text: {n} of {total} pictures done."));
                     ui.add(egui::ProgressBar::new(n as f32 / total.max(1) as f32).desired_width(260.0));
-                    if ui.button("Cancel").clicked() {
+                    let c = ui.button("Cancel");
+                    if !c.has_focus() {
+                        c.request_focus();
+                    }
+                    if c.clicked() {
                         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                 });
@@ -1133,7 +1274,7 @@ impl App {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("status").frame(egui::Frame::NONE.fill(RIBBON_BG).inner_margin(egui::Margin::symmetric(8, 3))).show(ui, |ui| {
+        egui::Panel::bottom("status").frame(egui::Frame::NONE.fill(pal().ribbon).inner_margin(egui::Margin::symmetric(8, 3))).show(ui, |ui| {
             // the verdict on the right first, then the message in the room that is left (cut
             // off with "…", the whole of it on hover and for screen readers)
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1143,8 +1284,17 @@ impl App {
                     ui.add_space(12.0);
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    // the whole message (wrapped, not cut off), a live region: every new message
+                    // is announced without moving focus
                     let status = self.status.clone();
-                    ui.add(egui::Label::new(RichText::new(&status).small()).truncate()).on_hover_text(&status);
+                    let r = ui.add(egui::Label::new(RichText::new(&status).small()).wrap());
+                    ui.ctx().accesskit_node_builder(r.id, |node| {
+                        node.set_role(egui::accesskit::Role::Status);
+                        node.set_live(egui::accesskit::Live::Polite);
+                        node.clear_value();
+                        node.clear_description();
+                        node.set_label(status.clone());
+                    });
                 });
             });
         });
@@ -1155,19 +1305,22 @@ impl App {
     fn tree_panel(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("tree").resizable(true).default_size(340.0).min_size(220.0).show(ui, |ui| {
             ui.add_space(4.0);
-            ui.label(RichText::new("Logical Structure Tree").strong());
+            let h = ui.label(RichText::new("Logical Structure Tree").strong());
+            heading_info(ui, &h, "Logical Structure Tree", 2);
             let Some(_) = &self.doc else {
                 ui.label("No document open.");
                 return;
             };
             // Search Tag at the bottom of the panel, as in the original
             egui::Panel::bottom("treesearch").frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4))).show(ui, |ui| {
-                let l = ui.label("Search Tag");
+                let l = caption(ui, "Search Tag");
                 ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("tag type or text").desired_width(f32::INFINITY)).labelled_by(l.id);
             });
             let sel = self.primary();
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("+ Insert").on_hover_text("Insert new tag after the selection").clicked() {
+                let ins = ui.small_button("+ Insert").on_hover_text("Insert new tag after the selection");
+                name_widget(ui, &ins, "Insert");
+                if ins.clicked() {
                     self.dialog = Some(Dialog::Insert { target: sel, pos: if sel.is_some() { InsertPos::After } else { InsertPos::Inside }, s: "P".into() });
                 }
                 if ui.add_enabled(sel.is_some(), egui::Button::new("Delete").small()).on_hover_text("Delete tag (keep its content)").clicked() {
@@ -1212,7 +1365,7 @@ impl App {
                     ui.label(RichText::new("This document has text, but no tags yet.").strong());
                     ui.label("Screen readers need tags to follow it. TagCraft can tag all the text for you: paragraphs, and headings for larger text. You can check and change the result afterwards; Undo takes it back.");
                     ui.add_space(4.0);
-                    if ui.add(egui::Button::new(RichText::new("Tag the text automatically").strong().color(Color32::WHITE)).fill(ACCENT).min_size(Vec2::new(0.0, 30.0))).on_hover_text("Content tab → Tag Text Automatically").clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Tag the text automatically").strong().color(pal().on_accent)).fill(pal().accent).min_size(Vec2::new(0.0, 30.0))).on_hover_text("Content tab → Tag Text Automatically").clicked() {
                         if let Some(d) = self.doc.as_mut() {
                             let m = d.one_step(crate::autotag::tag_text);
                             self.changed(m);
@@ -1229,7 +1382,7 @@ impl App {
                     ui.label(RichText::new("This document has no tags and no text yet.").strong());
                     ui.label("Its pages are probably scanned pictures. TagCraft can read the text in them (OCR) and tag it.");
                     ui.add_space(4.0);
-                    if ui.add(egui::Button::new(RichText::new("Read the text (OCR)").strong().color(Color32::WHITE)).fill(ACCENT).min_size(Vec2::new(0.0, 30.0))).on_hover_text("Content tab → OCR Text in Images").clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Read the text (OCR)").strong().color(pal().on_accent)).fill(pal().accent).min_size(Vec2::new(0.0, 30.0))).on_hover_text("Content tab → OCR Text in Images").clicked() {
                         self.ribbon = RibbonTab::Content;
                         self.open_ocr();
                     }
@@ -1250,12 +1403,19 @@ impl App {
             }
             let mut actions: Vec<TreeAction> = vec![];
             let ids: Vec<egui::Id> = rows.iter().map(row_id).collect();
-            sa.show_rows(ui, row_h, rows.len(), |ui, range| {
-                for i in range {
-                    let prev = if i > 0 { Some(ids[i - 1]) } else { None };
-                    let next = ids.get(i + 1).copied();
-                    self.tree_row(ui, &rows[i], row_h, &mut actions, prev, next);
-                }
+            // The tree is one Tab stop: the row that last had focus, else the selected tag, else
+            // the first row in view. The arrow keys, Home and End move inside it.
+            let stop_pref = self.tree_stop.filter(|s| ids.contains(s)).or_else(|| self.selected.first().map(|s| tree_row_id(*s)).filter(|s| ids.contains(s)));
+            let ends = (ids.first().copied(), ids.last().copied());
+            ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::Tree).accessibility_label("Logical Structure Tree"), |ui| {
+                sa.show_rows(ui, row_h, rows.len(), |ui, range| {
+                    let stop = stop_pref.filter(|s| ids[range.clone()].contains(s)).or_else(|| ids.get(range.start).copied());
+                    for i in range {
+                        let prev = if i > 0 { Some(ids[i - 1]) } else { None };
+                        let next = ids.get(i + 1).copied();
+                        self.tree_row(ui, &rows[i], row_h, &mut actions, (prev, next), ends, stop == Some(ids[i]));
+                    }
+                });
             });
             for a in actions {
                 self.apply_tree_action(a);
@@ -1320,23 +1480,31 @@ impl App {
         out
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn tree_row(&mut self, ui: &mut egui::Ui, row: &Row, h: f32, actions: &mut Vec<TreeAction>, prev: Option<egui::Id>, next: Option<egui::Id>) {
+    /// One row of the tag tree. `around` is the rows before and after it, `ends` the first and
+    /// last rows, `stop` whether it is the tree's Tab stop.
+    fn tree_row(&mut self, ui: &mut egui::Ui, row: &Row, h: f32, actions: &mut Vec<TreeAction>, around: (Option<egui::Id>, Option<egui::Id>), ends: (Option<egui::Id>, Option<egui::Id>), stop: bool) {
+        let (prev, next) = around;
         let Some(d) = &self.doc else { return };
         let width = ui.available_width().max(260.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
         let rid = row_id(row);
-        let resp = ui.interact(rect, rid, Sense::click_and_drag());
+        // only the Tab stop (or the row an arrow key just moved to) takes Tab
+        let sense = if stop || self.focus_row == Some(rid) { Sense::click_and_drag() } else { Sense::CLICK | Sense::DRAG };
+        let resp = ui.interact(rect, rid, sense);
         if self.focus_row == Some(rid) {
             resp.request_focus();
             resp.scroll_to_me(None);
             self.focus_row = None;
         }
-        // keyboard: Up/Down move, Right/Left open/close, Enter/Space select
+        // keyboard: Up/Down move, Home/End to the first and last row, Right/Left open/close,
+        // Enter/Space select, Ctrl+Space add to or take out of the selection
         let mut key_select = false;
+        let mut key_add = false;
         let mut key_toggle: Option<bool> = None;
         if resp.has_focus() {
             use egui::Key;
+            self.tree_stop = Some(rid);
+            crate::keys::claim_arrows(ui, rid);
             let (up, down, right, left, enter) = ui.input_mut(|i| (
                 i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
                 i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
@@ -1344,11 +1512,19 @@ impl App {
                 i.consume_key(egui::Modifiers::NONE, Key::ArrowLeft),
                 i.consume_key(egui::Modifiers::NONE, Key::Enter) || i.consume_key(egui::Modifiers::NONE, Key::Space),
             ));
+            let (home, end) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, Key::Home), i.consume_key(egui::Modifiers::NONE, Key::End)));
+            key_add = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Space));
             if up {
                 self.focus_row = prev;
             }
             if down {
                 self.focus_row = next;
+            }
+            if home {
+                self.focus_row = ends.0;
+            }
+            if end {
+                self.focus_row = ends.1;
             }
             if right {
                 key_toggle = Some(true);
@@ -1359,29 +1535,38 @@ impl App {
             key_select = enter;
         }
         let painter = ui.painter_at(rect.expand(1.0));
-        if resp.has_focus() {
-            painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.5, ACCENT), StrokeKind::Inside);
-        }
+        let pal = pal();
+        // the focus ring goes on top of the row's fill (drawn below, so it is never covered)
+        let focus_ring = |painter: &egui::Painter, selected: bool| {
+            if resp.has_focus() {
+                painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.0, if selected { pal.sel_focus } else { pal.focus }), StrokeKind::Inside);
+            }
+        };
         match row {
             Row::Elem(id, depth) => {
                 let Some(n) = d.tree.nodes.get(id) else { return };
                 let selected = self.selected.contains(id);
                 let hovered_page = self.hover_elem == Some(*id);
                 if selected {
-                    painter.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(0xd6, 0xe6, 0xfa));
+                    painter.rect_filled(rect, CornerRadius::same(3), pal.sel_bg);
                 } else if resp.hovered() || hovered_page {
-                    painter.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(0xee, 0xf3, 0xfa));
+                    painter.rect_filled(rect, CornerRadius::same(3), pal.hover_bg);
+                    if pal.high_contrast {
+                        painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, pal.hover_line), StrokeKind::Inside);
+                    }
                 }
+                focus_ring(&painter, selected);
+                let row_ink = |c: Color32| if selected && pal.high_contrast { pal.sel_ink } else { c };
                 let x0 = rect.min.x + 4.0 + *depth as f32 * 16.0;
                 let has_kids = !n.kids.is_empty();
                 let tri = Rect::from_min_size(Pos2::new(x0, rect.min.y), Vec2::new(14.0, h));
                 if has_kids {
                     let open = self.expanded.contains(id);
-                    painter.text(tri.center(), Align2::CENTER_CENTER, if open { "▾" } else { "▸" }, FontId::proportional(13.0), Color32::DARK_GRAY);
+                    painter.text(tri.center(), Align2::CENTER_CENTER, if open { "▾" } else { "▸" }, FontId::proportional(13.0), row_ink(pal.ink));
                 }
                 // a framed icon and the tag type, as the original shows it; the text is in the
                 // tooltip and in what a screen reader says
-                crate::icons::framed(&painter, Pos2::new(x0 + 25.0, rect.center().y), tag_glyph(n.role()), crate::icons::FRAME_TAG);
+                crate::icons::framed(&painter, Pos2::new(x0 + 25.0, rect.center().y), tag_glyph(n.role()), pal.frame_tag);
                 let mut text = n.t.clone().or_else(|| n.alt.clone().map(|a| format!("Alt: {a}"))).unwrap_or_default();
                 if text.is_empty() {
                     text = d.direct_text(n);
@@ -1390,7 +1575,7 @@ impl App {
                     }
                 }
                 let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                painter.text(Pos2::new(x0 + 38.0, rect.center().y), Align2::LEFT_CENTER, &n.s, FontId::proportional(12.5), if n.std.is_none() { FAIL } else { Color32::from_gray(30) });
+                painter.text(Pos2::new(x0 + 38.0, rect.center().y), Align2::LEFT_CENTER, &n.s, FontId::proportional(12.5), row_ink(if n.std.is_none() { pal.fail } else { pal.ink }));
                 let mut tip = n.s.clone();
                 if n.std.as_deref().map(|s| s != n.s).unwrap_or(false) {
                     tip.push_str(&format!(" (role {})", n.role()));
@@ -1402,17 +1587,36 @@ impl App {
                 }
                 let resp = resp.on_hover_text(tip);
                 let open = self.expanded.contains(id);
+                // level and open or closed are states (below), read by the screen reader itself
                 let spoken = format!(
-                    "{} tag{}, level {}{}{}",
+                    "{} tag{}{}",
                     n.s,
-                    if n.std.as_deref().map(|s| s != n.s).unwrap_or(false) { format!(" mapped to {}", n.role()) } else { String::new() },
-                    depth + 1,
-                    if has_kids { if open { ", expanded" } else { ", collapsed" } } else { "" },
-                    if text.trim().is_empty() { String::new() } else { format!(": {}", short(&text, 120)) }
+                    match n.std.as_deref() {
+                        Some(r) if r != n.s => format!(" mapped to {r}"),
+                        Some(_) => String::new(),
+                        None => ", no role".into(),
+                    },
+                    if text.trim().is_empty() { String::new() } else { format!(": {}", short(&text, 300)) }
                 );
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::TreeItem, true, selected, spoken.clone()));
+                let level = *depth; // AccessKit counts levels from 0
+                ui.ctx().accesskit_node_builder(resp.id, |node| {
+                    // selected, not checked (egui's `selected` becomes "toggled"); level and
+                    // open or closed as states; the name says it all, so no description (the
+                    // tooltip would repeat it)
+                    node.clear_description();
+                    node.clear_toggled();
+                    node.set_selected(selected);
+                    node.set_level(level);
+                    if has_kids {
+                        node.set_expanded(open);
+                    }
+                });
                 if key_select {
                     actions.push(TreeAction::Select(*id));
+                }
+                if key_add {
+                    actions.push(TreeAction::ToggleSelect(*id));
                 }
                 if let Some(o) = key_toggle {
                     if has_kids && o != open {
@@ -1448,10 +1652,10 @@ impl App {
                         };
                         match line {
                             Some(y) => {
-                                painter.line_segment([Pos2::new(x0, y), Pos2::new(rect.max.x, y)], Stroke::new(2.0, ACCENT));
+                                painter.line_segment([Pos2::new(x0, y), Pos2::new(rect.max.x, y)], Stroke::new(2.0, pal.focus));
                             }
                             None => {
-                                painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+                                painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.5, pal.focus), StrokeKind::Inside);
                             }
                         }
                     }
@@ -1549,17 +1753,25 @@ impl App {
                     _ => return,
                 };
                 if resp.hovered() {
-                    painter.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(0xf4, 0xf6, 0xf8));
+                    painter.rect_filled(rect, CornerRadius::same(3), pal.hover_bg);
                 }
+                focus_ring(&painter, false);
                 let tri = Rect::from_min_size(Pos2::new(x0, rect.min.y), Vec2::new(14.0, h));
                 if can_open {
-                    painter.text(tri.center(), Align2::CENTER_CENTER, if open { "▾" } else { "▸" }, FontId::proportional(13.0), Color32::DARK_GRAY);
+                    painter.text(tri.center(), Align2::CENTER_CENTER, if open { "▾" } else { "▸" }, FontId::proportional(13.0), pal.ink);
                 }
-                crate::icons::framed(&painter, Pos2::new(x0 + 25.0, rect.center().y), glyph, crate::icons::FRAME_CONTENT);
-                painter.text(Pos2::new(x0 + 38.0, rect.center().y), Align2::LEFT_CENTER, &text, FontId::proportional(12.0), Color32::from_gray(45));
-                let spoken = format!("{text}{}", if can_open { if open { ", expanded" } else { ", collapsed" } } else { "" });
+                crate::icons::framed(&painter, Pos2::new(x0 + 25.0, rect.center().y), glyph, pal.frame_content);
+                painter.text(Pos2::new(x0 + 38.0, rect.center().y), Align2::LEFT_CENTER, &text, FontId::proportional(12.0), pal.ink);
+                let spoken = text.clone();
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, spoken.clone()));
-                if key_select {
+                let level = *depth;
+                ui.ctx().accesskit_node_builder(resp.id, |node| {
+                    node.set_level(level);
+                    if can_open {
+                        node.set_expanded(open);
+                    }
+                });
+                if key_select || key_add {
                     actions.push(TreeAction::Select(*parent));
                 }
                 match key_toggle {
@@ -1651,21 +1863,33 @@ impl App {
     /// The original's tab strip down the right edge of the window: Properties, Settings,
     /// Checker, Rolemap, Destinations, written sideways.
     fn right_tabs(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::right("righttabs").resizable(false).exact_size(28.0).frame(egui::Frame::NONE.fill(RIBBON_BG)).show(ui, |ui| {
+        egui::Panel::right("righttabs").resizable(false).exact_size(28.0).frame(egui::Frame::NONE.fill(pal().ribbon)).show(ui, |ui| {
             ui.add_space(6.0);
-            for (t, l) in [(RightTab::Properties, "Properties"), (RightTab::Settings, "Settings"), (RightTab::Checker, "Checker"), (RightTab::Rolemap, "Rolemap"), (RightTab::Destinations, "Destinations")] {
+            // one Tab stop, on the selected tab; the arrow keys, Home and End choose another
+            let tabs = [(RightTab::Properties, "Properties"), (RightTab::Settings, "Settings"), (RightTab::Checker, "Checker"), (RightTab::Rolemap, "Rolemap"), (RightTab::Destinations, "Destinations")];
+            let current = tabs.iter().position(|(t, _)| *t == self.right).unwrap_or(0);
+            let group = crate::keys::Roving::new(egui::Id::unique("right-tabs"), tabs.len(), current);
+            // scrolls when large text makes the tabs taller than the window (the focused tab is
+            // scrolled into view; the mouse wheel scrolls the rest)
+            egui::ScrollArea::vertical().id_salt("righttabs-scroll").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::TabList).accessibility_label("Panels"), |ui| {
+            for (i, (t, l)) in tabs.into_iter().enumerate() {
                 let sel = self.right == t;
                 let font = egui::FontId::proportional(13.0);
-                let color = if sel { Color32::WHITE } else { ui.visuals().text_color() };
+                let color = if sel { pal().on_accent } else { ui.visuals().text_color() };
                 let galley = ui.painter().layout_no_wrap(l.to_string(), font, color);
                 let size = Vec2::new(24.0, galley.size().x + 16.0);
-                let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-                let resp = resp.on_hover_text(l);
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, sel, l));
-                let fill = if sel { ACCENT } else if resp.hovered() { Color32::from_rgb(0xdd, 0xe6, 0xf3) } else { Color32::TRANSPARENT };
+                let (rect, resp) = ui.allocate_exact_size(size, group.sense(ui, i));
+                tab_info(ui, &resp, l, sel);
+                if let Some(to) = group.item(ui, i, &resp) {
+                    self.right = tabs[to].0;
+                }
+                let fill = if sel { pal().accent } else if resp.hovered() { pal().hover_bg } else { Color32::TRANSPARENT };
                 ui.painter().rect_filled(rect.shrink(1.0), CornerRadius::same(3), fill);
                 if resp.has_focus() {
-                    ui.painter().rect_stroke(rect.shrink(1.0), CornerRadius::same(3), Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+                    // on the selected (filled) tab the ring sits just outside the fill
+                    let (ring, kind) = if sel { (rect.shrink(1.0), StrokeKind::Outside) } else { (rect.shrink(1.0), StrokeKind::Inside) };
+                    ui.painter().rect_stroke(ring, CornerRadius::same(3), Stroke::new(1.5, pal().focus), kind);
                 }
                 // text turned a quarter clockwise, reading top to bottom like the original's tabs
                 let pos = Pos2::new(rect.center().x + galley.size().y / 2.0, rect.min.y + 8.0);
@@ -1675,6 +1899,8 @@ impl App {
                 }
                 ui.add_space(4.0);
             }
+            });
+            });
         });
     }
 
@@ -1688,7 +1914,8 @@ impl App {
                 RightTab::Rolemap => "Rolemap",
                 RightTab::Destinations => "Destinations",
             };
-            ui.label(RichText::new(title).size(15.0).color(ACCENT));
+            let h = ui.label(RichText::new(title).size(15.0).color(pal().title));
+            heading_info(ui, &h, title, 2);
             ui.separator();
             if self.doc.is_none() {
                 ui.label("No document open.");
@@ -1737,9 +1964,9 @@ impl App {
         let mut new_type: Option<String> = None;
         section(ui, "General");
         egui::Grid::new("props").num_columns(2).spacing([8.0, 6.0]).striped(false).show(ui, |ui| {
-            ui.label("Structure Type");
+            caption(ui, "Structure Type");
             let mut s = n.s.clone();
-            egui::ComboBox::from_id_salt("stype").selected_text(&s).width(170.0).show_ui(ui, |ui| {
+            let cb = egui::ComboBox::from_id_salt("stype").selected_text(&s).width(170.0).show_ui(ui, |ui| {
                 for t in STANDARD_TYPES {
                     ui.selectable_value(&mut s, t.to_string(), *t);
                 }
@@ -1747,12 +1974,15 @@ impl App {
                     ui.selectable_value(&mut s, a.clone(), a.as_str());
                 }
             });
+            name_widget(ui, &cb.response, "Structure Type");
             if s != n.s {
                 new_type = Some(s);
             }
             ui.end_row();
-            ui.label("Role");
-            ui.label(RichText::new(n.std.clone().unwrap_or_else(|| "(not mapped to a standard type)".into())).color(if n.std.is_some() { Color32::from_gray(60) } else { FAIL }));
+            caption(ui, "Role");
+            let role_text = n.std.clone().unwrap_or_else(|| "(not mapped to a standard type)".into());
+            let r = caption(ui, RichText::new(&role_text).color(if n.std.is_some() { pal().soft } else { pal().fail }));
+            readable_over(ui, r.rect, "role-pair", format!("Role: {role_text}"));
             ui.end_row();
             for (label, key, buf, multi) in [
                 ("Title", "T", &mut self.props.t, false),
@@ -1762,7 +1992,7 @@ impl App {
                 ("Actual Text", "ActualText", &mut self.props.actual, true),
                 ("Expansion Text", "E", &mut self.props.e, false),
             ] {
-                let l = ui.label(label);
+                let l = caption(ui, label);
                 let te = if multi { egui::TextEdit::multiline(buf).desired_rows(2) } else { egui::TextEdit::singleline(buf) };
                 let r = ui.add(te.desired_width(180.0)).labelled_by(l.id);
                 if r.lost_focus() {
@@ -1782,34 +2012,36 @@ impl App {
         });
         if role == "Figure" || role == "Formula" {
             if self.props.alt.trim().is_empty() {
-                ui.label(RichText::new("⚠ This element needs alternative text.").color(FAIL));
+                ui.label(RichText::new("⚠ This element needs alternative text.").color(pal().fail));
             }
         }
 
         section(ui, "Layout");
         egui::Grid::new("layout").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-            ui.label("Placement");
+            caption(ui, "Placement");
             let cur = d.attr(id, "Layout", b"Placement").and_then(|o| name_of(&o)).unwrap_or_default();
             let mut v = cur.clone();
-            egui::ComboBox::from_id_salt("placement").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
+            let cb = egui::ComboBox::from_id_salt("placement").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
                 ui.selectable_value(&mut v, String::new(), "(none)");
                 for p in ["Block", "Inline", "Before", "Start", "End"] {
                     ui.selectable_value(&mut v, p.to_string(), p);
                 }
             });
+            name_widget(ui, &cb.response, "Placement");
             if v != cur {
                 attr_commit.push(("Layout", "Placement", if v.is_empty() { None } else { Some(name_obj(&v)) }));
             }
             ui.end_row();
-            ui.label("Writing Mode");
+            caption(ui, "Writing Mode");
             let cur = d.attr(id, "Layout", b"WritingMode").and_then(|o| name_of(&o)).unwrap_or_default();
             let mut v = cur.clone();
-            egui::ComboBox::from_id_salt("wmode").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
+            let cb = egui::ComboBox::from_id_salt("wmode").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
                 ui.selectable_value(&mut v, String::new(), "(none)");
                 for p in ["LrTb", "RlTb", "TbRl"] {
                     ui.selectable_value(&mut v, p.to_string(), p);
                 }
             });
+            name_widget(ui, &cb.response, "Writing Mode");
             if v != cur {
                 attr_commit.push(("Layout", "WritingMode", if v.is_empty() { None } else { Some(name_obj(&v)) }));
             }
@@ -1844,15 +2076,16 @@ impl App {
             section(ui, "Table");
             egui::Grid::new("table").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                 if role == "TH" {
-                    ui.label("Scope");
+                    caption(ui, "Scope");
                     let cur = d.attr(id, "Table", b"Scope").and_then(|o| name_of(&o)).unwrap_or_default();
                     let mut v = cur.clone();
-                    egui::ComboBox::from_id_salt("scope").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
+                    let cb = egui::ComboBox::from_id_salt("scope").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
                         ui.selectable_value(&mut v, String::new(), "(none)");
                         for p in ["Row", "Column", "Both"] {
                             ui.selectable_value(&mut v, p.to_string(), p);
                         }
                     });
+                    name_widget(ui, &cb.response, "Scope");
                     if v != cur {
                         attr_commit.push(("Table", "Scope", if v.is_empty() { None } else { Some(name_obj(&v)) }));
                     }
@@ -1869,7 +2102,7 @@ impl App {
                         }
                         ui.end_row();
                     }
-                    let l = ui.label("Headers");
+                    let l = caption(ui, "Headers");
                     let r = ui.add(egui::TextEdit::singleline(&mut self.props.headers).hint_text("IDs of header cells, comma separated").desired_width(180.0)).labelled_by(l.id);
                     if r.lost_focus() {
                         let ids: Vec<Object> = self.props.headers.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).map(text_obj).collect();
@@ -1878,7 +2111,7 @@ impl App {
                     ui.end_row();
                 }
                 if role == "Table" {
-                    let l = ui.label("Summary");
+                    let l = caption(ui, "Summary");
                     let r = ui.add(egui::TextEdit::multiline(&mut self.props.summary).desired_rows(2).desired_width(180.0)).labelled_by(l.id);
                     if r.lost_focus() {
                         attr_commit.push(("Table", "Summary", if self.props.summary.is_empty() { None } else { Some(text_obj(&self.props.summary)) }));
@@ -1892,13 +2125,14 @@ impl App {
             let cur = d.attr(id, "List", b"ListNumbering").and_then(|o| name_of(&o)).unwrap_or_default();
             let mut v = cur.clone();
             ui.horizontal(|ui| {
-                ui.label("Numbering");
-                egui::ComboBox::from_id_salt("numbering").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
+                caption(ui, "Numbering");
+                let cb = egui::ComboBox::from_id_salt("numbering").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
                     ui.selectable_value(&mut v, String::new(), "(none)");
                     for p in ["None", "Disc", "Circle", "Square", "Decimal", "UpperRoman", "LowerRoman", "UpperAlpha", "LowerAlpha"] {
                         ui.selectable_value(&mut v, p.to_string(), p);
                     }
                 });
+                name_widget(ui, &cb.response, "Numbering");
             });
             if v != cur {
                 attr_commit.push(("List", "ListNumbering", if v.is_empty() { None } else { Some(name_obj(&v)) }));
@@ -1910,7 +2144,7 @@ impl App {
         ui.label(format!("Child tags: {}   Content items: {}", n.elem_kids().count(), n.kids.iter().filter(|k| !matches!(k, Kid::Elem(_))).count()));
         let txt = d.full_text(id);
         if !txt.trim().is_empty() {
-            ui.label(RichText::new(short(&txt, 400)).italics().color(Color32::from_gray(80)));
+            ui.label(RichText::new(short(&txt, 400)).italics().color(pal().soft));
         }
 
         // apply edits after reading
@@ -1960,18 +2194,22 @@ impl App {
             ui.label("");
             ui.end_row();
             for (i, (a, b)) in rows.iter_mut().enumerate() {
-                ui.add(egui::TextEdit::singleline(a).desired_width(110.0));
-                egui::ComboBox::from_id_salt(("role", i)).selected_text(b.as_str()).width(110.0).show_ui(ui, |ui| {
+                let r = ui.add(egui::TextEdit::singleline(a).desired_width(110.0));
+                name_widget(ui, &r, "Structure type");
+                let cb = egui::ComboBox::from_id_salt(("role", i)).selected_text(b.as_str()).width(110.0).show_ui(ui, |ui| {
                     for t in STANDARD_TYPES {
                         ui.selectable_value(b, t.to_string(), *t);
                     }
                 });
+                name_widget(ui, &cb.response, format!("Role for {a}"));
                 ui.horizontal(|ui| {
-                    if ui.small_button("✕").clicked() {
+                    let x = ui.small_button("✕").on_hover_text("Remove this mapping");
+                    name_widget(ui, &x, format!("Remove {a}"));
+                    if x.clicked() {
                         remove = Some(i);
                     }
                     if !used.contains(a.as_str()) {
-                        ui.label(RichText::new("unused").small().color(Color32::GRAY));
+                        ui.label(RichText::new("unused").small().color(pal().soft));
                     }
                 });
                 ui.end_row();
@@ -1983,7 +2221,9 @@ impl App {
         let mut apply = false;
         let mut fix = false;
         ui.horizontal(|ui| {
-            if ui.button("+ Add").clicked() {
+            let add = ui.button("+ Add");
+            name_widget(ui, &add, "Add a mapping");
+            if add.clicked() {
                 rows.push(("MyTag".into(), "P".into()));
             }
             if ui.button("Apply").clicked() {
@@ -2015,13 +2255,13 @@ impl App {
         let mut ops: Vec<SettingOp> = vec![];
         section(ui, "Metadata");
         egui::Grid::new("meta").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-            let l = ui.label("Title");
+            let l = caption(ui, "Title");
             let r = ui.add(egui::TextEdit::singleline(&mut self.settings.title).desired_width(190.0)).labelled_by(l.id);
             if r.lost_focus() && Some(self.settings.title.clone()) != d.title() {
                 ops.push(SettingOp::Title(self.settings.title.clone()));
             }
             ui.end_row();
-            let l = ui.label("Document language");
+            let l = caption(ui, "Document language");
             let r = ui.add(egui::TextEdit::singleline(&mut self.settings.lang).hint_text("e.g. en-US").desired_width(190.0)).labelled_by(l.id);
             if r.lost_focus() && Some(self.settings.lang.clone()) != d.lang() {
                 ops.push(SettingOp::Lang(self.settings.lang.clone()));
@@ -2040,29 +2280,35 @@ impl App {
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label("PDF/UA");
-            match d.pdfua_part() {
-                Some(p) => ui.label(format!("identifier present (part {p})")),
-                None => ui.label(RichText::new("identifier missing").color(FAIL)),
+            caption(ui, "PDF/UA");
+            let r = match d.pdfua_part() {
+                Some(p) => caption(ui, format!("identifier present (part {p})")),
+                None => caption(ui, RichText::new("identifier missing").color(pal().fail)),
             };
+            let words = match d.pdfua_part() {
+                Some(p) => format!("PDF/UA: identifier present (part {p})"),
+                None => "PDF/UA: identifier missing".to_string(),
+            };
+            readable_over(ui, r.rect, "pdfua-pair", words);
         });
         if !self.settings.lang.is_empty() && !lang_syntax_ok(&self.settings.lang) {
-            ui.label(RichText::new("This language tag doesn't look valid (expected e.g. en-US).").color(FAIL).small());
+            ui.label(RichText::new("This language tag doesn't look valid (expected e.g. en-US).").color(pal().fail).small());
         }
         section(ui, "User Interface");
         let ddt = d.viewer_pref(b"DisplayDocTitle").map(|o| matches!(o, Object::Boolean(true))).unwrap_or(false);
         egui::Grid::new("ui").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-            ui.label("Display in window title");
+            caption(ui, "Display in window title");
             let mut v = ddt;
-            egui::ComboBox::from_id_salt("ddt").selected_text(if v { "Document title" } else { "File name" }).show_ui(ui, |ui| {
+            let cb = egui::ComboBox::from_id_salt("ddt").selected_text(if v { "Document title" } else { "File name" }).show_ui(ui, |ui| {
                 ui.selectable_value(&mut v, false, "File name");
                 ui.selectable_value(&mut v, true, "Document title");
             });
+            name_widget(ui, &cb.response, "Display in window title");
             if v != ddt {
                 ops.push(SettingOp::Pref("DisplayDocTitle", v));
             }
             ui.end_row();
-            ui.label("Navigation Tab");
+            caption(ui, "Navigation Tab");
             let cur = tools::page_mode(d);
             let mut v = if cur == "FullScreen" { get_name(&d.doc, &d.catalog(), b"NonFullScreenPageMode").unwrap_or_else(|| "UseNone".into()) } else { cur.clone() };
             let before = v.clone();
@@ -2073,23 +2319,25 @@ impl App {
                 "UseAttachments" => "Attachments",
                 _ => "Page only",
             };
-            egui::ComboBox::from_id_salt("pagemode").selected_text(label(&v)).show_ui(ui, |ui| {
+            let cb = egui::ComboBox::from_id_salt("pagemode").selected_text(label(&v)).show_ui(ui, |ui| {
                 for m in ["UseNone", "UseOutlines", "UseThumbs", "UseOC", "UseAttachments"] {
                     ui.selectable_value(&mut v, m.to_string(), label(m));
                 }
             });
+            name_widget(ui, &cb.response, "Navigation Tab");
             if v != before {
                 ops.push(SettingOp::PageMode(v, cur == "FullScreen"));
             }
             ui.end_row();
-            ui.label("Page Layout");
+            caption(ui, "Page Layout");
             let cur = tools::page_layout(d);
             let mut v = cur.clone();
-            egui::ComboBox::from_id_salt("layout").selected_text(&v).show_ui(ui, |ui| {
+            let cb = egui::ComboBox::from_id_salt("layout").selected_text(&v).show_ui(ui, |ui| {
                 for m in ["SinglePage", "OneColumn", "TwoColumnLeft", "TwoColumnRight", "TwoPageLeft", "TwoPageRight"] {
                     ui.selectable_value(&mut v, m.to_string(), m);
                 }
             });
+            name_widget(ui, &cb.response, "Page Layout");
             if v != cur {
                 ops.push(SettingOp::Catalog("PageLayout", Some(name_obj(&v))));
             }
@@ -2259,7 +2507,7 @@ impl App {
             worst[i] = w;
         }
         if self.report_rev != self.rev {
-            ui.label(RichText::new("The document changed: press Refresh to check it again.").small().color(WARN));
+            ui.label(RichText::new("The document changed: press Refresh to check it again.").small().color(pal().warn));
         }
         ui.horizontal(|ui| {
             ui.label(RichText::new("Issue").strong());
@@ -2271,12 +2519,27 @@ impl App {
         let mut jump: Option<(String, Vec<usize>, usize)> = None;
         let mut toggle: Option<String> = None;
         let height = (ui.available_height() - controls_h).max(80.0);
-        egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]).id_salt("checkscroll").show(ui, |ui| {
+        // The rows that are showing, first, so the arrow keys know what is before and after
+        // each one. (row, finding, path key, depth, open)
+        struct Shown {
+            row: usize,
+            finding: Option<usize>,
+            key: String,
+            depth: usize,
+            expandable: bool,
+            open: bool,
+            id: egui::Id,
+            parent: Option<egui::Id>,
+        }
+        let mut shown: Vec<Shown> = vec![];
+        {
             let mut path: Vec<&str> = vec![];
+            let mut group_ids: Vec<egui::Id> = vec![];
             let mut closed_at: Option<usize> = None;
             for (i, row) in rows.iter().enumerate() {
                 path.truncate(row.depth);
                 path.push(&row.caption);
+                group_ids.truncate(row.depth);
                 if let Some(d) = closed_at {
                     if row.depth > d {
                         continue;
@@ -2286,64 +2549,157 @@ impl App {
                 let key = path.join("/");
                 let expandable = !row.leaf || !row.findings.is_empty();
                 let open = expandable && ((row.depth == 0) != self.check_toggled.contains(&key));
-                let (icon, col) = match worst[i] {
-                    2 => ("✖", FAIL),
-                    1 => ("⚠", WARN),
-                    _ => ("✔", PASS),
-                };
-                let h = 22.0;
-                let width = ui.available_width();
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, h), Sense::click());
-                let state = if !expandable { String::new() } else if open { ", expanded".into() } else { ", collapsed".into() };
-                let label = format!("{}: {} {}{state}", row.caption, row.count, match worst[i] { 2 => "errors", 1 => "warnings", _ => "passed" });
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &label));
-                let p = ui.painter_at(rect);
-                if resp.hovered() || resp.has_focus() {
-                    p.rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(0xea, 0xf0, 0xf8));
-                }
-                if resp.has_focus() {
-                    p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.5, ACCENT), StrokeKind::Inside);
-                }
-                let x0 = rect.min.x + 4.0 + row.depth as f32 * 14.0;
-                if expandable {
-                    p.text(Pos2::new(x0 + 5.0, rect.center().y), Align2::CENTER_CENTER, if open { "▾" } else { "▸" }, FontId::proportional(13.0), Color32::DARK_GRAY);
-                }
-                p.text(Pos2::new(x0 + 18.0, rect.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(13.0), col);
-                let txt = if row.depth == 0 { RichText::new(&row.caption).strong() } else { RichText::new(&row.caption) };
-                let galley = egui::WidgetText::from(txt).into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.max.x - x0 - 70.0, egui::TextStyle::Body);
-                p.galley(Pos2::new(x0 + 34.0, rect.center().y - galley.size().y / 2.0), galley, ui.visuals().text_color());
-                p.text(Pos2::new(rect.max.x - 8.0, rect.center().y), Align2::RIGHT_CENTER, row.count.to_string(), FontId::proportional(13.0), ui.visuals().text_color());
-                let enter = resp.has_focus() && ui.input_mut(|inp| inp.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || inp.consume_key(egui::Modifiers::NONE, egui::Key::Space));
-                if (resp.clicked() || enter) && expandable {
-                    toggle = Some(key.clone());
-                }
+                let id = egui::Id::unique(("check-row", &key));
+                shown.push(Shown { row: i, finding: None, key: key.clone(), depth: row.depth, expandable, open, id, parent: group_ids.last().copied() });
+                group_ids.push(id);
                 if !open {
                     if expandable {
                         closed_at = Some(row.depth);
                     }
                     continue;
                 }
-                // a check's findings: click one to show where it is
-                for (n, f) in row.findings.iter().enumerate() {
-                    let iss = &r.issues[f.issue];
-                    let (ic, fc) = if iss.sev == Sev::Fail { ("✖", FAIL) } else { ("⚠", WARN) };
-                    let (frect, fresp) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click());
-                    let fresp = fresp.on_hover_text("Click to show where");
-                    fresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &f.msg));
-                    let fp = ui.painter_at(frect);
-                    if fresp.hovered() || fresp.has_focus() {
-                        fp.rect_filled(frect, CornerRadius::same(2), Color32::from_rgb(0xf4, 0xf6, 0xfa));
+                for n in 0..row.findings.len() {
+                    shown.push(Shown { row: i, finding: Some(n), key: key.clone(), depth: row.depth + 1, expandable: false, open: false, id: egui::Id::unique(("check-finding", &key, n)), parent: Some(id) });
+                }
+            }
+        }
+        // one Tab stop: the row that last had focus, else the first
+        let stop = self.check_stop.filter(|s| shown.iter().any(|r| r.id == *s)).or_else(|| shown.first().map(|r| r.id));
+        let width_of = |ui: &egui::Ui| ui.available_width();
+        ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::Tree).accessibility_label("Checker results"), |ui| {
+        egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]).id_salt("checkscroll").show(ui, |ui| {
+            for (j, sh) in shown.iter().enumerate() {
+                let row = &rows[sh.row];
+                let width = width_of(ui);
+                let h = if sh.finding.is_some() { 20.0 } else { 22.0 };
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
+                let sense = if Some(sh.id) == stop || self.check_focus == Some(sh.id) { Sense::click() } else { Sense::CLICK };
+                let resp = ui.interact(rect, sh.id, sense);
+                if self.check_focus == Some(sh.id) {
+                    resp.request_focus();
+                    resp.scroll_to_me(None);
+                    self.check_focus = None;
+                }
+                // keyboard: Up/Down move, Home/End to the first and last row, Right opens a
+                // group (or goes into an open one), Left closes it (or goes to its group),
+                // Enter or Space opens and closes a group and shows a problem
+                let mut activate = false;
+                if resp.has_focus() {
+                    use egui::Key;
+                    self.check_stop = Some(sh.id);
+                    crate::keys::claim_arrows(ui, sh.id);
+                    let none = egui::Modifiers::NONE;
+                    let (up, down, home, end, right, left, enter) = ui.input_mut(|i| (
+                        i.consume_key(none, Key::ArrowUp),
+                        i.consume_key(none, Key::ArrowDown),
+                        i.consume_key(none, Key::Home),
+                        i.consume_key(none, Key::End),
+                        i.consume_key(none, Key::ArrowRight),
+                        i.consume_key(none, Key::ArrowLeft),
+                        i.consume_key(none, Key::Enter) || i.consume_key(none, Key::Space),
+                    ));
+                    let at = |k: usize| shown.get(k).map(|r| r.id);
+                    if up && j > 0 {
+                        self.check_focus = at(j - 1);
                     }
-                    let fx = x0 + 32.0;
-                    fp.text(Pos2::new(fx, frect.center().y), Align2::LEFT_CENTER, ic, FontId::proportional(12.0), fc);
-                    let g = egui::WidgetText::from(RichText::new(&f.msg).color(fc)).into_galley(ui, Some(egui::TextWrapMode::Truncate), frect.max.x - fx - 20.0, egui::TextStyle::Body);
-                    fp.galley(Pos2::new(fx + 16.0, frect.center().y - g.size().y / 2.0), g, fc);
-                    let enter = fresp.has_focus() && ui.input_mut(|inp| inp.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-                    if fresp.clicked() || enter {
-                        jump = Some((key.clone(), row.findings.iter().map(|x| x.issue).collect(), n));
+                    if down {
+                        self.check_focus = at(j + 1).or(self.check_focus);
+                    }
+                    if home {
+                        self.check_focus = at(0);
+                    }
+                    if end {
+                        self.check_focus = at(shown.len().saturating_sub(1));
+                    }
+                    if right && sh.expandable {
+                        if sh.open {
+                            self.check_focus = at(j + 1);
+                        } else {
+                            toggle = Some(sh.key.clone());
+                        }
+                    }
+                    if left {
+                        if sh.expandable && sh.open {
+                            toggle = Some(sh.key.clone());
+                        } else if let Some(p) = sh.parent {
+                            self.check_focus = Some(p);
+                        }
+                    }
+                    activate = enter;
+                }
+                match sh.finding {
+                    None => {
+                        let (icon, col) = match worst[sh.row] {
+                            2 => ("✖", pal().fail),
+                            1 => ("⚠", pal().warn),
+                            _ => ("✔", pal().pass),
+                        };
+                        let verdict = match (worst[sh.row], row.count) {
+                            (0, _) => "passed".to_string(),
+                            (2, 1) => "1 error".to_string(),
+                            (2, n) => format!("{n} errors"),
+                            (_, 1) => "1 warning".to_string(),
+                            (_, n) => format!("{n} warnings"),
+                        };
+                        let label = format!("{}: {verdict}", row.caption);
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &label));
+                        let (level, expandable, open) = (sh.depth, sh.expandable, sh.open);
+                        ui.ctx().accesskit_node_builder(resp.id, |node| {
+                            node.set_level(level);
+                            if expandable {
+                                node.set_expanded(open);
+                            }
+                        });
+                        let p = ui.painter_at(rect);
+                        if resp.hovered() || resp.has_focus() {
+                            p.rect_filled(rect, CornerRadius::same(2), pal().hover_bg);
+                        }
+                        if resp.has_focus() {
+                            p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(2.0, pal().focus), StrokeKind::Inside);
+                        }
+                        let x0 = rect.min.x + 4.0 + sh.depth as f32 * 14.0;
+                        if sh.expandable {
+                            p.text(Pos2::new(x0 + 5.0, rect.center().y), Align2::CENTER_CENTER, if sh.open { "▾" } else { "▸" }, FontId::proportional(13.0), pal().ink);
+                        }
+                        p.text(Pos2::new(x0 + 18.0, rect.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(13.0), col);
+                        let txt = if sh.depth == 0 { RichText::new(&row.caption).strong() } else { RichText::new(&row.caption) };
+                        let galley = egui::WidgetText::from(txt).into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.max.x - x0 - 70.0, egui::TextStyle::Body);
+                        p.galley(Pos2::new(x0 + 34.0, rect.center().y - galley.size().y / 2.0), galley, ui.visuals().text_color());
+                        p.text(Pos2::new(rect.max.x - 8.0, rect.center().y), Align2::RIGHT_CENTER, row.count.to_string(), FontId::proportional(13.0), ui.visuals().text_color());
+                        if (resp.clicked() || activate) && sh.expandable {
+                            toggle = Some(sh.key.clone());
+                        }
+                    }
+                    Some(n) => {
+                        // a check's findings: click one to show where it is
+                        let f = &row.findings[n];
+                        let iss = &r.issues[f.issue];
+                        let (ic, fc) = if iss.sev == Sev::Fail { ("✖", pal().fail) } else { ("⚠", pal().warn) };
+                        let resp = resp.on_hover_text("Click to show where");
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &f.msg));
+                        let level = sh.depth;
+                        ui.ctx().accesskit_node_builder(resp.id, |node| {
+                            node.set_level(level);
+                            node.set_description("Enter shows where");
+                        });
+                        let fp = ui.painter_at(rect);
+                        if resp.hovered() || resp.has_focus() {
+                            fp.rect_filled(rect, CornerRadius::same(2), pal().hover_bg);
+                        }
+                        if resp.has_focus() {
+                            fp.rect_stroke(rect, CornerRadius::same(2), Stroke::new(2.0, pal().focus), StrokeKind::Inside);
+                        }
+                        let fx = rect.min.x + 4.0 + (sh.depth - 1) as f32 * 14.0 + 32.0;
+                        fp.text(Pos2::new(fx, rect.center().y), Align2::LEFT_CENTER, ic, FontId::proportional(12.0), fc);
+                        let g = egui::WidgetText::from(RichText::new(&f.msg).color(fc)).into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.max.x - fx - 20.0, egui::TextStyle::Body);
+                        fp.galley(Pos2::new(fx + 16.0, rect.center().y - g.size().y / 2.0), g, fc);
+                        if resp.clicked() || activate {
+                            jump = Some((sh.key.clone(), row.findings.iter().map(|x| x.issue).collect(), n));
+                        }
                     }
                 }
             }
+        });
         });
         if let Some(k) = toggle {
             if !self.check_toggled.remove(&k) {
@@ -2360,7 +2716,7 @@ impl App {
             if let Some(p) = issue.page {
                 self.set_page(p);
             }
-            self.status = format!("{} ({} of {})", issue.msg, n + 1, list.len());
+            self.set_status(format!("{} ({} of {})", issue.msg, n + 1, list.len()));
         }
         self.checker_controls(ui);
     }
@@ -2379,16 +2735,17 @@ impl App {
                 ui.checkbox(&mut self.check_opts.wcag, "WCAG");
                 let l = if self.check_opts.contrast { "With Contrast" } else { "Without Contrast" };
                 ui.add_enabled_ui(self.check_opts.wcag, |ui| {
-                    egui::ComboBox::from_id_salt("contrast").selected_text(l).width(120.0).show_ui(ui, |ui| {
+                    let cb = egui::ComboBox::from_id_salt("contrast").selected_text(l).width(120.0).show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.check_opts.contrast, true, "With Contrast");
                         ui.selectable_value(&mut self.check_opts.contrast, false, "Without Contrast");
                     });
+                    name_widget(ui, &cb.response, "Contrast check");
                 });
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let has = self.doc.is_some();
-                if egui::Frame::NONE.stroke(Stroke::new(1.0, Color32::from_gray(200))).corner_radius(CornerRadius::same(3)).show(ui, |ui| crate::icons::big(ui, crate::icons::icon(crate::icons::REFRESH), "Refresh", has, false)).inner.on_hover_text("Run the checks again (F5)").clicked() {
-                    self.run_checks();
+                if egui::Frame::NONE.stroke(Stroke::new(1.0, pal().line)).corner_radius(CornerRadius::same(3)).show(ui, |ui| crate::icons::big(ui, crate::icons::icon(crate::icons::REFRESH), "Refresh", has)).inner.on_hover_text("Run the checks again (F5)").clicked() {
+                    self.run_checks_saying("Checked again.");
                 }
             });
         });
@@ -2430,13 +2787,14 @@ impl App {
                     continue;
                 }
                 let indent = (n.depth as f32 * 8.0).min(120.0);
+                let piece_text = text.clone();
                 let rt = match role {
                     "H1" | "H" => RichText::new(text).size(20.0).strong(),
                     "H2" => RichText::new(text).size(17.0).strong(),
                     "H3" => RichText::new(text).size(15.0).strong(),
                     "H4" | "H5" | "H6" => RichText::new(text).size(14.0).strong(),
-                    "Figure" | "Formula" => RichText::new(text).italics().color(if n.alt.is_some() { Color32::from_gray(70) } else { FAIL }),
-                    "Link" => RichText::new(text).underline().color(ACCENT),
+                    "Figure" | "Formula" => RichText::new(text).italics().color(if n.alt.is_some() { pal().soft } else { pal().fail }),
+                    "Link" => RichText::new(text).underline().color(pal().link),
                     "TH" => RichText::new(format!("▦ {text}")).strong(),
                     "TD" => RichText::new(format!("▦ {text}")),
                     "Lbl" => RichText::new(format!("• {text}")),
@@ -2444,8 +2802,11 @@ impl App {
                 };
                 ui.horizontal(|ui| {
                     ui.add_space(indent);
-                    ui.label(RichText::new(&n.s).monospace().small().color(type_color(role)));
-                    if ui.add(egui::Label::new(rt).wrap().sense(Sense::click())).clicked() {
+                    caption(ui, RichText::new(&n.s).monospace().small().color(pal().type_ink(type_color(role))));
+                    // read with its tag type: "H1: Spring at the Garden"
+                    let piece = ui.add(egui::Label::new(rt).wrap().sense(Sense::CLICK));
+                    readable_over(ui, piece.rect, ("piece", *id), format!("{}: {}", n.s, piece_text));
+                    if piece.clicked() {
                         click = Some(*id);
                     }
                 });
@@ -2474,11 +2835,11 @@ impl App {
     }
 
     fn page_view(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default_margins().frame(egui::Frame::NONE.fill(Color32::from_rgb(0xe4, 0xe7, 0xeb))).show(ui, |ui| {
+        egui::CentralPanel::default_margins().frame(egui::Frame::NONE.fill(pal().canvas)).show(ui, |ui| {
             let Some(d) = &self.doc else {
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() * 0.3);
-                    ui.label(RichText::new("Open a PDF to check and repair its accessibility").size(20.0).color(Color32::from_gray(70)));
+                    ui.label(RichText::new("Open a PDF to check and repair its accessibility").size(20.0).color(pal().soft));
                     ui.add_space(10.0);
                     if ui.button(RichText::new("Open PDF…").size(16.0)).clicked() {
                         self.guarded(After::Open);
@@ -2487,7 +2848,7 @@ impl App {
                         self.guarded(After::Sample);
                     }
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Tip: drop a PDF file onto this window.").small().color(Color32::GRAY));
+                    ui.label(RichText::new("Tip: drop a PDF file onto this window.").small().color(pal().soft));
                 });
                 return;
             };
@@ -2552,8 +2913,8 @@ impl App {
                     if let (Some(a), Some(b)) = (self.drag_from, ui.input(|i| i.pointer.hover_pos())) {
                         if resp.dragged() || resp.drag_stopped() {
                             let r = Rect::from_two_pos(a, b).intersect(rect);
-                            ui.painter().rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(0x1f, 0x5f, 0xa8, 40));
-                            ui.painter().rect_stroke(r, 0.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+                            ui.painter().rect_filled(r, 0.0, crate::look::PAGE_MARK.gamma_multiply(0.16));
+                            ui.painter().rect_stroke(r, 0.0, Stroke::new(1.5, crate::look::PAGE_MARK), StrokeKind::Inside);
                             if resp.drag_stopped() {
                                 let (x0, y0) = geom.to_pdf(rect, r.min);
                                 let (x1, y1) = geom.to_pdf(rect, r.max);
@@ -2571,7 +2932,7 @@ impl App {
                 if let Some((tex, _)) = self.textures.get(&page) {
                     painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 } else {
-                    painter.text(rect.center(), Align2::CENTER_CENTER, self.page_error.clone().unwrap_or_else(|| "Drawing page…".into()), FontId::proportional(14.0), Color32::GRAY);
+                    painter.text(rect.center(), Align2::CENTER_CENTER, self.page_error.clone().unwrap_or_else(|| "Drawing page…".into()), FontId::proportional(14.0), Color32::from_gray(0x6a));
                 }
                 // overlays
                 if self.show_tags {
@@ -2592,15 +2953,15 @@ impl App {
                     if let Some(b) = d.element_boxes(*id).get(&page) {
                         let r = geom.rect(rect, *b).expand(2.0);
                         let primary = i + 1 == self.selected.len();
-                        painter.rect_filled(r, 2.0, ACCENT.gamma_multiply(if primary { 0.18 } else { 0.1 }));
-                        painter.rect_stroke(r, 2.0, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+                        painter.rect_filled(r, 2.0, crate::look::PAGE_MARK.gamma_multiply(if primary { 0.18 } else { 0.1 }));
+                        painter.rect_stroke(r, 2.0, Stroke::new(2.0, crate::look::PAGE_MARK), StrokeKind::Outside);
                     }
                 }
                 if let Some(hv) = self.hover_elem {
                     if !self.selected.contains(&hv) {
                         if let Some(b) = d.element_boxes(hv).get(&page) {
                             let r = geom.rect(rect, *b).expand(1.0);
-                            painter.rect_stroke(r, 2.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.6)), StrokeKind::Outside);
+                            painter.rect_stroke(r, 2.0, Stroke::new(1.0, crate::look::PAGE_MARK.gamma_multiply(0.6)), StrokeKind::Outside);
                         }
                     }
                 }
@@ -2620,7 +2981,7 @@ impl App {
             if let Some((x, y)) = clicked_at {
                 match d.element_at(page, x, y) {
                     Some(e) => self.select(e),
-                    None => self.status = "No tagged content at this spot.".into(),
+                    None => self.set_status("No tagged content at this spot."),
                 }
             }
         });
@@ -2654,7 +3015,37 @@ impl App {
             Dialog::LinkToc { .. } => "Add Links to Table of Content".into(),
             Dialog::Unicode { .. } => "Edit Unicode Mapping".into(),
         };
-        egui::Window::new(title).collapsible(false).resizable(true).anchor(Align2::CENTER_CENTER, Vec2::ZERO).default_width(380.0).show(ctx, |ui| {
+        // A modal dialog (the window behind can't be reached), named by its heading. When it
+        // opens, focus goes to its first control; Escape closes it like Cancel; when it closes,
+        // focus goes back to the control that opened it.
+        let first = !self.dialog_open;
+        if first {
+            self.dialog_open = true;
+            self.dialog_frames = 0;
+            // a dialog that follows another goes back to where the first one came from
+            if self.dialog_back.is_none() {
+                self.dialog_back = ctx.memory(|m| m.focused()).or(self.last_focus);
+            }
+        }
+        if self.dialog_frames < 2 {
+            // into the dialog: with nothing focused, egui gives focus to the first control that
+            // asks for it after this, which is the dialog's first control
+            self.dialog_frames += 1;
+            ctx.request_repaint();
+            ctx.memory_mut(|m| {
+                if let Some(f) = m.focused() {
+                    m.surrender_focus(f);
+                }
+                m.move_focus(egui::FocusDirection::Next);
+            });
+        }
+        let screen = ctx.content_rect();
+        let modal_id = egui::Id::unique("tagcraft-dialog");
+        let modal = egui::Modal::new(modal_id).area(egui::Modal::default_area(modal_id).accessible_name(&title)).show(ctx, |ui| {
+            ui.set_min_width(360.0);
+            ui.set_max_width((screen.width() - 40.0).clamp(360.0, 640.0));
+            dialog_heading(ui, &title);
+            egui::ScrollArea::vertical().max_height((screen.height() - 140.0).max(200.0)).auto_shrink([true, true]).show(ui, |ui| {
             match &mut dlg {
                 Dialog::Insert { target, pos, s } => {
                     ui.label(match pos {
@@ -2742,7 +3133,8 @@ impl App {
                             ui.end_row();
                             for (a, b) in rows.iter_mut() {
                                 ui.label(a.as_str());
-                                ui.add(egui::TextEdit::singleline(b).desired_width(140.0));
+                                let r = ui.add(egui::TextEdit::singleline(b).desired_width(140.0));
+                                name_widget(ui, &r, format!("New name for {a}"));
                                 ui.end_row();
                             }
                         });
@@ -2762,11 +3154,12 @@ impl App {
                         ui.end_row();
                         for (i, (a, b)) in rows.iter_mut().enumerate() {
                             ui.label(a.as_str());
-                            egui::ComboBox::from_id_salt(("fr", i)).selected_text(if b.is_empty() { "(choose)" } else { b.as_str() }).show_ui(ui, |ui| {
+                            let cb = egui::ComboBox::from_id_salt(("fr", i)).selected_text(if b.is_empty() { "(choose)" } else { b.as_str() }).show_ui(ui, |ui| {
                                 for t in STANDARD_TYPES {
                                     ui.selectable_value(b, t.to_string(), *t);
                                 }
                             });
+                            name_widget(ui, &cb.response, format!("Role for {a}"));
                             ui.end_row();
                         }
                     });
@@ -2840,30 +3233,33 @@ impl App {
                         }
                     });
                     if rows.is_empty() {
-                        ui.label(RichText::new("This table has no rows (TR tags) yet.").color(FAIL));
+                        ui.label(RichText::new("This table has no rows (TR tags) yet.").color(pal().fail));
                     }
                     egui::ScrollArea::both().max_height(380.0).show(ui, |ui| {
                         egui::Grid::new("tablegrid").spacing([6.0, 6.0]).show(ui, |ui| {
                             for (ri, r) in rows.iter().enumerate() {
                                 ui.label(RichText::new(format!("Row {}", ri + 1)).small());
                                 for (ci, (c, role, scope, text)) in r.iter().enumerate() {
-                                    egui::Frame::new().stroke(Stroke::new(1.0, if role == "TH" { ACCENT } else { Color32::from_gray(0xc8) })).inner_margin(4.0).corner_radius(3.0).show(ui, |ui| {
+                                    egui::Frame::new().stroke(Stroke::new(1.0, if role == "TH" { pal().title } else { pal().hairline })).inner_margin(4.0).corner_radius(3.0).show(ui, |ui| {
                                         ui.set_width(150.0);
                                         ui.vertical(|ui| {
                                             ui.label(if text.is_empty() { RichText::new("(empty)").italics() } else { RichText::new(text) });
                                             ui.horizontal(|ui| {
                                                 let mut is_th = role == "TH";
-                                                if ui.checkbox(&mut is_th, "Header").on_hover_text(format!("Row {}, cell {}: header cell (TH) or data cell (TD)", ri + 1, ci + 1)).changed() {
+                                                let hc = ui.checkbox(&mut is_th, "Header").on_hover_text(format!("Row {}, cell {}: header cell (TH) or data cell (TD)", ri + 1, ci + 1));
+                                                name_widget(ui, &hc, format!("Row {}, cell {}: header", ri + 1, ci + 1));
+                                                if hc.changed() {
                                                     ops.push((*c, Some(if is_th { "TH" } else { "TD" }), None));
                                                 }
                                                 if role == "TH" {
-                                                    egui::ComboBox::from_id_salt(("scope", ri, ci)).selected_text(if scope.is_empty() { "no scope" } else { scope.as_str() }).width(70.0).show_ui(ui, |ui| {
+                                                    let cb = egui::ComboBox::from_id_salt(("scope", ri, ci)).selected_text(if scope.is_empty() { "no scope" } else { scope.as_str() }).width(70.0).show_ui(ui, |ui| {
                                                         for v in ["Column", "Row", "Both"] {
                                                             if ui.selectable_label(scope == v, v).clicked() {
                                                                 ops.push((*c, None, Some(v)));
                                                             }
                                                         }
                                                     });
+                                                    name_widget(ui, &cb.response, format!("Scope of row {}, cell {}", ri + 1, ci + 1));
                                                 }
                                             });
                                         });
@@ -2903,7 +3299,7 @@ impl App {
                             ("Max. extent of space (% of space width)", &mut opt.extent, 1000.0, "A gap wider than a space counts up to a space plus this much"),
                         ];
                         for (label, v, max, tip) in rows {
-                            let l = ui.label(label).on_hover_text(tip);
+                            let l = caption(ui, label).on_hover_text(tip);
                             ui.add(egui::DragValue::new(v).range(0.0..=max).speed(1.0).suffix("%")).labelled_by(l.id).on_hover_text(tip);
                             ui.end_row();
                         }
@@ -2921,7 +3317,7 @@ impl App {
                     ui.label("Read the text in pictures (scanned pages, text drawn as an image) with TagCraft's built-in OCR engine, so screen readers and searching can use it.");
                     match tess {
                         Err(e) => {
-                            ui.label(RichText::new(e.as_str()).color(FAIL));
+                            ui.label(RichText::new(e.as_str()).color(pal().fail));
                             ui.add_space(6.0);
                             if ui.button("Close").clicked() {
                                 keep = false;
@@ -2931,11 +3327,14 @@ impl App {
                             ui.label(RichText::new(format!("Using {v}.")).small());
                             section(ui, "Read");
                             let nsel = self.selected.len();
-                            ui.add_enabled_ui(nsel > 0, |ui| {
-                                ui.radio_value(scope, 0, format!("The selected tags ({nsel}): the area their content covers"));
+                            let page = self.page;
+                            radio_group(ui, "Read", |ui| {
+                                ui.add_enabled_ui(nsel > 0, |ui| {
+                                    ui.radio_value(scope, 0, format!("The selected tags ({nsel}): the area their content covers"));
+                                });
+                                ui.radio_value(scope, 1, format!("The pictures on this page (page {})", page + 1));
+                                ui.radio_value(scope, 2, "The pictures on all pages");
                             });
-                            ui.radio_value(scope, 1, format!("The pictures on this page (page {})", self.page + 1));
-                            ui.radio_value(scope, 2, "The pictures on all pages");
                             ui.checkbox(redo, "Read again: also pictures that already have a text layer (often a scanner's own OCR); that old text becomes an artifact")
                                 .on_hover_text("For scans whose hidden text is missing, wrong or untagged");
                             section(ui, "Language");
@@ -2950,7 +3349,7 @@ impl App {
                                 });
                                 r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "OCR language"));
                                 if !langs.iter().any(|(c, _)| c == lang) {
-                                    ui.label(RichText::new(format!("{} isn't installed: download it below or choose another.", crate::ocr::language_name(lang))).color(WARN));
+                                    ui.label(RichText::new(format!("{} isn't installed: download it below or choose another.", crate::ocr::language_name(lang))).color(pal().warn));
                                 }
                             }
                             let missing: Vec<(&str, &str)> = crate::ocr::LANGUAGES.iter().filter(|l| !langs.iter().any(|(c, _)| c == l.0)).map(|l| (l.0, l.1)).collect();
@@ -2982,8 +3381,10 @@ impl App {
                                 ui.label(RichText::new(format!("Downloads come from Tesseract's official \"tessdata_fast\" collection on GitHub and are kept in {}.", crate::ocr::user_dir().display())).small());
                             }
                             section(ui, "Result");
+                            radio_group(ui, "Result", |ui| {
                             ui.radio_value(mode, crate::ocr::Mode::TextTags, "Tag the text: invisible text over the picture, one P tag per paragraph; the picture becomes an artifact");
                             ui.radio_value(mode, crate::ocr::Mode::AltText, "Use the text as the alternative text of the picture's Figure tag");
+                            });
                             ui.label(RichText::new("OCR makes mistakes: read the result in Preview. Undo takes it back.").small());
                             ui.add_space(6.0);
                             let dir = langs.iter().find(|(c, _)| c == lang).map(|x| x.1.clone());
@@ -3010,10 +3411,11 @@ impl App {
                             ui.label(RichText::new("Goes to heading").strong());
                             ui.end_row();
                             for (i, (_, text, target, linked, on)) in rows.iter_mut().enumerate() {
-                                ui.add_enabled(!*linked && target.is_some(), egui::Checkbox::without_text(on)).on_hover_text(if *linked { "Already has a link" } else { "Link this entry" });
+                                let c = ui.add_enabled(!*linked && target.is_some(), egui::Checkbox::without_text(on)).on_hover_text(if *linked { "Already has a link" } else { "Link this entry" });
+                                name_widget(ui, &c, format!("Link {}", short(text, 50)));
                                 ui.label(if *linked { format!("{} (already linked)", short(text, 50)) } else { short(text, 50) });
                                 let cur = target.and_then(|t| heads.iter().find(|h| h.0 == t)).map(|h| short(&h.1, 45)).unwrap_or_else(|| "(choose a heading)".into());
-                                egui::ComboBox::from_id_salt(("tochead", i)).selected_text(cur).width(260.0).show_ui(ui, |ui| {
+                                let cb = egui::ComboBox::from_id_salt(("tochead", i)).selected_text(cur).width(260.0).show_ui(ui, |ui| {
                                     for h in heads.iter() {
                                         if ui.selectable_label(*target == Some(h.0), short(&h.1, 60)).clicked() {
                                             *target = Some(h.0);
@@ -3023,6 +3425,7 @@ impl App {
                                         }
                                     }
                                 });
+                                name_widget(ui, &cb.response, format!("Heading for {}", short(text, 50)));
                                 ui.end_row();
                             }
                         });
@@ -3038,7 +3441,7 @@ impl App {
                 }
                 Dialog::Unicode { fonts, sel, edits, only_unmapped } => {
                     ui.horizontal(|ui| {
-                        let l = ui.label("Font:");
+                        let l = caption(ui, "Font:");
                         let names: Vec<String> = fonts.iter().map(|f| format!("{} ({} codes, {} without Unicode)", f.name, f.codes.len(), f.unmapped())).collect();
                         let before = *sel;
                         egui::ComboBox::from_id_salt("ufont").selected_text(names.get(*sel).cloned().unwrap_or_default()).width(420.0).show_ui(ui, |ui| {
@@ -3067,7 +3470,7 @@ impl App {
                                     ui.label(RichText::new(if f.two_byte { format!("{code:04X}") } else { format!("{code:02X}") }).monospace());
                                     match cur {
                                         Some(t) if !missing => ui.label(format!("{t:?}")),
-                                        _ => ui.label(RichText::new("no mapping").color(FAIL)),
+                                        _ => ui.label(RichText::new("no mapping").color(pal().fail)),
                                     };
                                     let e = edits.entry(*code).or_default();
                                     ui.add(egui::TextEdit::singleline(e).desired_width(80.0)).on_hover_text(format!("New text for code {code:X}"));
@@ -3201,16 +3604,20 @@ impl App {
                     let sel = self.selected.last().copied();
                     let sel_name = sel.and_then(|i| self.doc.as_ref().and_then(|d| d.tree.nodes.get(&i)).map(|n| n.s.clone()));
                     ui.label("Tag the content inside the box you drew.");
-                    ui.radio_value(artifact, false, "Tag it as a structure element");
-                    ui.radio_value(artifact, true, "Mark it as an artifact (decoration, headers, footers)");
+                    radio_group(ui, "Tag or artifact", |ui| {
+                        ui.radio_value(artifact, false, "Tag it as a structure element");
+                        ui.radio_value(artifact, true, "Mark it as an artifact (decoration, headers, footers)");
+                    });
                     if !*artifact {
                         type_picker(ui, s, self.doc.as_ref());
                         ui.label("Put the new tag:");
+                        radio_group(ui, "Put the new tag", |ui| {
                         ui.add_enabled_ui(sel.is_some(), |ui| {
                             ui.radio_value(place, Place::InsideSelected, format!("inside the selected tag{}", sel_name.as_ref().map(|n| format!(" ({n})")).unwrap_or_default()));
                             ui.radio_value(place, Place::AfterSelected, "after the selected tag");
                         });
                         ui.radio_value(place, Place::EndOfDocument, "at the end of the document");
+                        });
                         ui.label(RichText::new("Content that is already tagged moves into the new tag.").small());
                     }
                     if ok_cancel(ui, &mut keep) {
@@ -3248,13 +3655,28 @@ impl App {
                     }
                 }
             }
+            });
         });
+        ctx.accesskit_node_builder(modal.response.id, |node| node.set_modal());
+        if modal.is_top_modal && !modal.any_popup_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            keep = false;
+            next = None;
+        }
         if keep {
             if self.dialog.is_none() {
                 self.dialog = Some(dlg);
             }
         } else if let Some(n) = next.take() {
+            // another dialog follows: it is new, but focus goes back to the same control after it
             self.dialog = Some(n);
+            self.dialog_open = false;
+        }
+        if self.dialog.is_none() {
+            self.dialog_open = false;
+            if let Some(back) = self.dialog_back.take() {
+                ctx.memory_mut(|m| m.request_focus(back));
+                self.focus_back = Some((back, 2));
+            }
         }
     }
 
@@ -3379,17 +3801,82 @@ fn tag_glyph(role: &str) -> &'static str {
 }
 
 #[allow(deprecated)]
+/// A label that is not a Tab stop of its own: a field's caption whose words are the field's
+/// name, or the brand line the window title already says.
+fn caption(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.add(egui::Label::new(text).sense(Sense::hover()))
+}
+
+/// A group of radio buttons, named for screen readers ("Read, radio group").
+fn radio_group(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::RadioGroup).accessibility_label(name), |ui| add(ui));
+}
+
+/// A button that opens a menu: says so, and whether the menu is open.
+fn menu_button_info(ui: &egui::Ui, r: &egui::Response, open: bool) {
+    ui.ctx().accesskit_node_builder(r.id, |node| {
+        node.set_has_popup(egui::accesskit::HasPopup::Menu);
+        node.set_expanded(open);
+    });
+}
+
+/// A Tab stop over text drawn at `rect`, read as `words` ("Role: Figure", "H1: Spring at the
+/// Garden"): screen readers read a label's drawn text, so words that differ from it need a
+/// node of their own. The text under it is drawn without one (`caption`, or `Sense::CLICK`).
+fn readable_over(ui: &egui::Ui, rect: Rect, salt: impl std::hash::Hash + std::fmt::Debug, words: impl Into<String>) -> egui::Response {
+    let r = ui.interact(rect, ui.scope_id().with(("readable", salt)), Sense::FOCUSABLE);
+    let words = words.into();
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &words));
+    if r.has_focus() {
+        ui.painter().rect_stroke(rect.expand(2.0), CornerRadius::same(2), Stroke::new(1.5, pal().focus), StrokeKind::Outside);
+    }
+    r
+}
+
+/// Gives a control its name for screen readers, in place of the one egui gives it.
+fn name_widget(ui: &egui::Ui, r: &egui::Response, name: impl Into<String>) {
+    let name = name.into();
+    ui.ctx().accesskit_node_builder(r.id, |node| {
+        // AccessKit gives Orca no value for a drop-down, so on Linux its choice is also its
+        // description ("Structure Type combo box, Figure"); Windows reads the value itself
+        #[cfg(target_os = "linux")]
+        if node.role() == egui::accesskit::Role::ComboBox {
+            if let Some(v) = node.value().map(str::to_string) {
+                node.set_description(v);
+            }
+        }
+        node.set_label(name);
+    });
+}
+
+/// The top of a dialog: its title as a heading (the dialog itself is named by its modal area).
+fn dialog_heading(ui: &mut egui::Ui, title: &str) {
+    let r = ui.label(RichText::new(title).strong().size(15.0));
+    heading_info(ui, &r, title, 2);
+    ui.add_space(4.0);
+}
+
+/// A tab's name and state for screen readers: a tab, selected or not (egui's `selected` alone
+/// would make it "checked").
+fn tab_info(ui: &egui::Ui, r: &egui::Response, name: &str, selected: bool) {
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, name));
+    ui.ctx().accesskit_node_builder(r.id, |node| {
+        node.clear_toggled();
+        node.set_selected(selected);
+    });
+}
+
 fn tree_row_id(id: ObjectId) -> egui::Id {
-    egui::Id::new(("treerow", id.0, id.1))
+    egui::Id::unique(("treerow", id.0, id.1))
 }
 
 #[allow(deprecated)]
 fn row_id(r: &Row) -> egui::Id {
     match r {
         Row::Elem(id, _) => tree_row_id(*id),
-        Row::Content(p, i, _) => egui::Id::new(("treecontent", p.0, p.1, *i)),
-        Row::Marked(p, i, _) => egui::Id::new(("treemarked", p.0, p.1, *i)),
-        Row::Item(p, i, j, _) => egui::Id::new(("treeitem", p.0, p.1, *i, *j)),
+        Row::Content(p, i, _) => egui::Id::unique(("treecontent", p.0, p.1, *i)),
+        Row::Marked(p, i, _) => egui::Id::unique(("treemarked", p.0, p.1, *i)),
+        Row::Item(p, i, j, _) => egui::Id::unique(("treeitem", p.0, p.1, *i, *j)),
     }
 }
 
@@ -3415,10 +3902,14 @@ pub(crate) fn step_zoom(cur: f32, dir: i32) -> f32 {
 fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     // as the original's ribbon groups: the commands, the group's name centred under them, and a
     // thin divider before the next group
-    ui.vertical(|ui| {
-        let row = ui.horizontal(|ui| add(ui)).response;
-        ui.allocate_ui_with_layout(Vec2::new(row.rect.width(), 16.0), egui::Layout::top_down(egui::Align::Center), |ui| {
-            ui.label(RichText::new(title).size(11.0).color(Color32::from_gray(95)));
+    // a named group for screen readers ("Tags & Roles, grouping"); the name under it isn't a
+    // Tab stop of its own
+    ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::Group).accessibility_label(title), |ui| {
+        ui.vertical(|ui| {
+            let row = ui.horizontal(|ui| add(ui)).response;
+            ui.allocate_ui_with_layout(Vec2::new(row.rect.width(), 16.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                caption(ui, RichText::new(title).size(11.0).color(pal().soft));
+            });
         });
     });
     ui.add_space(4.0);
@@ -3428,8 +3919,23 @@ fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
 
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(6.0);
-    ui.label(RichText::new(title).strong().color(ACCENT));
+    let r = ui.label(RichText::new(title).strong().color(pal().title));
+    heading_info(ui, &r, title, 3);
     ui.separator();
+}
+
+/// Makes a label a heading of `level` (1 is the top) for screen readers, so they can move by
+/// headings.
+fn heading_info(ui: &egui::Ui, r: &egui::Response, text: &str, level: usize) {
+    let text = text.to_string();
+    ui.ctx().accesskit_node_builder(r.id, |node| {
+        node.set_role(egui::accesskit::Role::Heading);
+        // its words once: as its name, not also as its value (NVDA read both)
+        node.clear_value();
+        node.set_label(text);
+        // AccessKit counts levels from 0
+        node.set_level(level.saturating_sub(1));
+    });
 }
 
 fn ok_cancel(ui: &mut egui::Ui, keep: &mut bool) -> bool {
@@ -3450,7 +3956,7 @@ fn ok_cancel(ui: &mut egui::Ui, keep: &mut bool) -> bool {
 fn type_picker(ui: &mut egui::Ui, s: &mut String, d: Option<&PdfDoc>) {
     ui.horizontal(|ui| {
         ui.label("Structure type");
-        egui::ComboBox::from_id_salt("typepick").selected_text(s.as_str()).width(150.0).show_ui(ui, |ui| {
+        let cb = egui::ComboBox::from_id_salt("typepick").selected_text(s.as_str()).width(150.0).show_ui(ui, |ui| {
             for t in STANDARD_TYPES {
                 ui.selectable_value(s, t.to_string(), *t);
             }
@@ -3460,15 +3966,17 @@ fn type_picker(ui: &mut egui::Ui, s: &mut String, d: Option<&PdfDoc>) {
                 }
             }
         });
-        ui.add(egui::TextEdit::singleline(s).desired_width(90.0));
+        name_widget(ui, &cb.response, "Structure type");
+        let t = ui.add(egui::TextEdit::singleline(s).desired_width(90.0));
+        name_widget(ui, &t, "Or type a structure type");
     });
 }
 
 fn summary_color(s: Summary) -> (Color32, &'static str) {
     match s {
-        Summary::Passed => (PASS, "✔"),
-        Summary::Warnings => (WARN, "⚠"),
-        _ => (FAIL, "✖"),
+        Summary::Passed => (pal().pass, "✔"),
+        Summary::Warnings => (pal().warn, "⚠"),
+        _ => (pal().fail, "✖"),
     }
 }
 
@@ -3487,8 +3995,26 @@ pub fn type_color(role: &str) -> Color32 {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::keys::filter_input(ctx, raw_input);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.dialog.is_none() {
+            if let Some(f) = ctx.memory(|m| m.focused()) {
+                self.last_focus = Some(f);
+            }
+        }
+        // focus back to the control that opened a closed dialog; asked again for two frames,
+        // because egui still treats the closed dialog as modal in the next one
+        if let Some((id, n)) = self.focus_back.take() {
+            ctx.memory_mut(|m| m.request_focus(id));
+            if n > 1 {
+                self.focus_back = Some((id, n - 1));
+            }
+            ctx.request_repaint();
+        }
         self.screenshot_tick(&ctx);
         // dropped files
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
@@ -3509,10 +4035,20 @@ impl eframe::App for App {
             Some(d) => format!("{}{} – TagCraft", d.title_for_window(), if d.dirty { " *" } else { "" }),
             None => "TagCraft".into(),
         };
+        let root_name = title.clone();
+        // While a screen reader is listening (AccessKit is on), every piece of text is a Tab stop
+        // (egui's screen reader option): a desktop program has no browse mode, so text that
+        // can't take focus is never read while tabbing.
+        let listening = ctx.accesskit_node_builder(egui::accesskit_root_id(), |node| node.set_label(root_name)).is_some();
+        if ctx.options(|o| o.screen_reader) != listening {
+            ctx.options_mut(|o| o.screen_reader = listening);
+        }
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.last_title = title;
         }
+        self.follow_look(&ctx);
+        self.zoom_keys(&ctx);
         self.shortcuts(&ctx);
         self.header(ui);
         self.ribbon(ui);
@@ -3525,6 +4061,7 @@ impl eframe::App for App {
         self.ocr_poll(&ctx);
         self.dialogs(&ctx);
         self.manual.ui(&ctx);
+        crate::keys::restore_after_escape(&ctx, false);
         let _ = Arc::new(());
     }
 }

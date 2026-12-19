@@ -421,7 +421,7 @@ impl Viewer {
                 });
                 ui.separator();
                 if let Some(e) = &self.error {
-                    ui.colored_label(egui::Color32::from_rgb(0xc0, 0x20, 0x20), e);
+                    ui.colored_label(crate::look::pal().fail, e);
                     return;
                 }
                 egui::ScrollArea::vertical().id_salt("manual-scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -438,7 +438,7 @@ impl Viewer {
     }
 
     fn block(&mut self, ui: &mut egui::Ui, b: &Block) {
-        const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x1f, 0x5f, 0xa8);
+        let accent = crate::look::pal().title;
         match b {
             Block::Heading { level, text, anchor } => {
                 ui.add_space(if *level <= 2 { 14.0 } else { 8.0 });
@@ -447,7 +447,7 @@ impl Viewer {
                     2 => 20.0,
                     _ => 16.0,
                 };
-                let r = ui.label(egui::RichText::new(text).size(size).strong().color(ACCENT));
+                let r = ui.label(egui::RichText::new(text).size(size).strong().color(accent));
                 if self.scroll_to.as_deref() == Some(anchor.as_str()) {
                     r.scroll_to_me(Some(egui::Align::TOP));
                     self.scroll_to = None;
@@ -492,7 +492,7 @@ impl Viewer {
                             let w = (ui.available_width() - 8.0).min(s.x).max(50.0);
                             let size = egui::vec2(w, s.y * w / s.x);
                             let r = ui.add(egui::Image::new(egui::load::SizedTexture::new(t.id(), size)).alt_text(alt.clone()).corner_radius(4.0));
-                            ui.painter().rect_stroke(r.rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(0xc0)), egui::StrokeKind::Outside);
+                            ui.painter().rect_stroke(r.rect, 4.0, egui::Stroke::new(1.0, crate::look::pal().hairline), egui::StrokeKind::Outside);
                         }
                         None => {
                             ui.label(egui::RichText::new(format!("[picture not found: {src} – {alt}]")).italics());
@@ -504,7 +504,7 @@ impl Viewer {
             Block::Table { head, rows } => {
                 let cols = head.len().max(1);
                 let colw = ((ui.available_width() - 20.0) / cols as f32).max(80.0);
-                egui::Frame::new().stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(0xd0))).inner_margin(6.0).show(ui, |ui| {
+                egui::Frame::new().stroke(egui::Stroke::new(1.0, crate::look::pal().hairline)).inner_margin(6.0).show(ui, |ui| {
                     egui::Grid::new(ui.next_auto_id()).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
                         for c in head {
                             ui.scope(|ui| {
@@ -529,8 +529,8 @@ impl Viewer {
                 ui.add_space(8.0);
             }
             Block::Code(c) => {
-                egui::Frame::new().fill(egui::Color32::from_rgb(0x1d, 0x23, 0x30)).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
-                    ui.label(egui::RichText::new(c).monospace().color(egui::Color32::from_rgb(0xf0, 0xf3, 0xf8)));
+                egui::Frame::new().fill(crate::look::pal().code_bg).stroke(egui::Stroke::new(1.0, crate::look::pal().hairline)).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
+                    ui.label(egui::RichText::new(c).monospace().color(crate::look::pal().code_ink));
                 });
                 ui.add_space(6.0);
             }
@@ -553,10 +553,10 @@ fn job(ui: &egui::Ui, spans: &[Span], width: f32) -> egui::text::LayoutJob {
     for s in spans {
         let mut f = egui::TextFormat { font_id: if s.code { mono.clone() } else { body.clone() }, color: if s.bold { strong } else { normal }, ..Default::default() };
         if s.code {
-            f.background = egui::Color32::from_rgb(0xea, 0xee, 0xf4);
+            f.background = crate::look::pal().inline_code_bg;
         }
         if s.link.is_some() {
-            f.color = egui::Color32::from_rgb(0x1f, 0x5f, 0xa8);
+            f.color = crate::look::pal().link;
             f.underline = egui::Stroke::new(1.0, f.color);
         }
         job.append(&s.text, 0.0, f);

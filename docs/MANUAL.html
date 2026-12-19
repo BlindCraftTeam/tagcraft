@@ -544,9 +544,9 @@ your first edits of a file.</strong></li>
 </ul>
 <hr />
 <h2 id="13-using-tagcraft-with-orca-and-the-keyboard">13. Using TagCraft with Orca and the keyboard</h2>
-<p>TagCraft works with the <strong>Orca</strong> screen reader. Buttons, check boxes, text fields, the
-checker results, the page view and every tag in the tree have spoken names, for example
-<em>"H1 tag, level 2, collapsed: Spring at the Garden"</em>.</p>
+<p>TagCraft works with the <strong>Orca</strong> screen reader on Linux and <strong>NVDA</strong> on Windows. Buttons,
+check boxes, drop-downs, text fields, the checker results, the page view and every tag in
+the tree have spoken names, for example <em>"H1 tag: Spring at the Garden, collapsed, level 2"</em>.</p>
 <table><thead><tr><th>Keys</th><th>Action</th></tr></thead><tbody>
 <tr><td><strong>Tab / Shift+Tab</strong></td><td>Move between controls</td></tr>
 <tr><td><strong>Ctrl+O</strong></td><td>Open a PDF</td></tr>
@@ -554,16 +554,33 @@ checker results, the page view and every tag in the tree have spoken names, for 
 <tr><td><strong>Ctrl+Z</strong></td><td>Undo</td></tr>
 <tr><td><strong>F5</strong></td><td>Run the checks again</td></tr>
 <tr><td><strong>Page Up / Page Down</strong></td><td>Previous / next page</td></tr>
-<tr><td>In the tag tree: <strong>Up / Down</strong></td><td>Move to the previous / next row</td></tr>
-<tr><td>In the tag tree: <strong>Right / Left</strong></td><td>Open / close a tag</td></tr>
+<tr><td>On the ribbon tabs and the tabs on the right edge: <strong>Left / Right</strong> or <strong>Up / Down</strong></td><td>Choose another tab</td></tr>
+<tr><td>In the tag tree and the checker: <strong>Up / Down</strong></td><td>Move to the previous / next row</td></tr>
+<tr><td>In the tag tree and the checker: <strong>Home / End</strong></td><td>Go to the first / last row</td></tr>
+<tr><td>In the tag tree and the checker: <strong>Right / Left</strong></td><td>Open / close a row</td></tr>
 <tr><td>In the tag tree: <strong>Enter</strong> or <strong>Space</strong></td><td>Select the tag (Properties then shows it)</td></tr>
+<tr><td>In the tag tree: <strong>Ctrl+Space</strong></td><td>Add the tag to the selection, or take it out (for Enclose)</td></tr>
+<tr><td>In the checker: <strong>Enter</strong> on a problem</td><td>Select the tag it is about</td></tr>
 <tr><td><strong>Enter</strong> in a text field</td><td>Apply the value</td></tr>
-<tr><td><strong>Escape</strong></td><td>Close a menu</td></tr>
+<tr><td><strong>Escape</strong></td><td>Close a menu or a dialog</td></tr>
+<tr><td><strong>Ctrl and plus / minus</strong></td><td>Make the whole window larger / smaller</td></tr>
+<tr><td><strong>Ctrl+0</strong></td><td>Back to the system's text size</td></tr>
 </tbody></table>
+<p>The ribbon tabs, the tabs on the right edge, the tag tree and the checker's results are one
+Tab stop each: Tab moves on to the next part of the window, and the arrow keys move inside.</p>
+<p>While a screen reader is running, every piece of text in the window can be reached with
+Tab, since a desktop program has no browse mode: for example <em>"Role: Figure"</em>, the warning
+<em>"This element needs alternative text."</em> and the explanations in dialogs.</p>
+<p>The result of every action (<em>"Saved report.pdf"</em>, <em>"12 tags enclosed"</em>) is announced, with
+the checks' verdict. When a dialog opens, focus moves into it; when it closes, focus goes
+back to the control that opened it.</p>
 <p>The ribbon buttons, the File and Help menus and the tabs on the right edge are read by
-their names (for example <em>"Rename Tags, button"</em>, <em>"Checker, tab, selected"</em>).</p>
-<p>If Orca says nothing in TagCraft, make sure Orca is running, then close and start
-TagCraft again.</p>
+their names (for example <em>"Rename Tags, button"</em>, <em>"Checker, tab, selected"</em>). Panel titles
+are headings, so a screen reader's heading keys move between them.</p>
+<p>TagCraft follows your system's high contrast, dark mode, text size and interface font, and
+changes with them while it runs.</p>
+<p>If your screen reader says nothing in TagCraft, make sure it is running, then close and
+start TagCraft again.</p>
 <hr />
 <h2 id="14-a-complete-example-start-to-finish">14. A complete example, start to finish</h2>
 <p>Making a typical exported PDF accessible usually follows this order (for a scanned PDF,
