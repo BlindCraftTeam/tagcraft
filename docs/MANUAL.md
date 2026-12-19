@@ -91,7 +91,7 @@ password. In a terminal, in the folder you downloaded the file to:
 The package manager also installs the libraries TagCraft needs. TagCraft then appears in your
 application menu and under **Open With** for PDF files, and starts in a terminal with
 `tagcraft file.pdf`. The program is `/usr/bin/tagcraft`; this manual is in
-`/usr/share/doc/tagcraft/`. Downloaded OCR languages are kept in
+`/usr/share/tagcraft/docs/`. Downloaded OCR languages are kept in
 `~/.local/share/tagcraft/tessdata`.
 
 ### Windows

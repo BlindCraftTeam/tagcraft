@@ -44,4 +44,5 @@ install -Dm644 README.md %{buildroot}/usr/share/doc/tagcraft/README.md
 /usr/share/metainfo/io.github.BlindCraftTeam.TagCraft.metainfo.xml
 /usr/share/icons/hicolor/*/apps/io.github.BlindCraftTeam.TagCraft.*
 /usr/share/doc/tagcraft
+/usr/share/tagcraft
 /usr/share/licenses/tagcraft

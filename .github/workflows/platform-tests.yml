@@ -101,7 +101,7 @@ jobs:
           apt-get install -y "$(ls "$PWD"/release/*.deb)"
           sh .github/scripts/mcp-check.sh /usr/bin/tagcraft
           test -f /usr/share/applications/io.github.BlindCraftTeam.TagCraft.desktop
-          test -f /usr/share/doc/tagcraft/MANUAL.md
+          test -f /usr/share/tagcraft/docs/MANUAL.md
           apt-get remove -y tagcraft
           test ! -e /usr/bin/tagcraft
           echo "$(date +%H:%M:%S) ok: removed on ${{ matrix.image }}"
@@ -141,7 +141,7 @@ jobs:
           ${{ matrix.install }} "$(ls "$PWD"/release/*.rpm)"
           sh .github/scripts/mcp-check.sh /usr/bin/tagcraft
           test -f /usr/share/applications/io.github.BlindCraftTeam.TagCraft.desktop
-          test -f /usr/share/doc/tagcraft/MANUAL.md
+          test -f /usr/share/tagcraft/docs/MANUAL.md
           ${{ matrix.remove }} tagcraft
           test ! -e /usr/bin/tagcraft
           echo "$(date +%H:%M:%S) ok: removed on ${{ matrix.system }}"
@@ -163,7 +163,7 @@ jobs:
           pacman -U --noconfirm "$(ls "$PWD"/release/*.pkg.tar.zst)"
           sh .github/scripts/mcp-check.sh /usr/bin/tagcraft
           test -f /usr/share/applications/io.github.BlindCraftTeam.TagCraft.desktop
-          test -f /usr/share/doc/tagcraft/MANUAL.md
+          test -f /usr/share/tagcraft/docs/MANUAL.md
           pacman -R --noconfirm tagcraft
           test ! -e /usr/bin/tagcraft
           echo "$(date +%H:%M:%S) ok: removed"

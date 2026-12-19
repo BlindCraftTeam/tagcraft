@@ -15,10 +15,11 @@ install -Dm644 packaging/tagcraft.svg "$prefix/share/icons/hicolor/scalable/apps
 for n in 16 24 32 48 64 128 256 512; do
   install -Dm644 "packaging/icons/tagcraft-$n.png" "$prefix/share/icons/hicolor/${n}x${n}/apps/$id.png"
 done
-# the manual (? > User Manual looks in ../share/doc/tagcraft beside the program), feature list
-# and MCP guide
-install -Dm644 -t "$prefix/share/doc/tagcraft" docs/MANUAL.md docs/MANUAL.html docs/FEATURES.md docs/MCP.md
-install -Dm644 -t "$prefix/share/doc/tagcraft/images" docs/images/*.png
+# the manual (? > User Manual looks in ../share/tagcraft/docs beside the program), feature list
+# and MCP guide. Not in share/doc: the program uses the manual, and minimal systems leave
+# share/doc out (Ubuntu's minimal installs, dnf's nodocs, Arch's NoExtract).
+install -Dm644 -t "$prefix/share/tagcraft/docs" docs/MANUAL.md docs/MANUAL.html docs/FEATURES.md docs/MCP.md
+install -Dm644 -t "$prefix/share/tagcraft/docs/images" docs/images/*.png
 # TagCraft's licence and the licences of the parts built into it
 install -Dm644 LICENSE "$lic/LICENSE"
 install -Dm644 third_party/tesseract-5.5.4/LICENSE "$lic/tesseract-LICENSE"

@@ -41,7 +41,9 @@ pub fn markdown_path() -> Option<PathBuf> {
         if let Some(dir) = exe.parent() {
             // Windows install and portable zip: docs\ beside TagCraft.exe
             c.push(dir.join("docs/MANUAL.md"));
-            // Flatpak (/app/bin → /app/share/doc/tagcraft) and system installs (/usr/bin)
+            // Flatpak (/app/bin → /app/share/tagcraft/docs) and system installs (/usr/bin)
+            c.push(dir.join("../share/tagcraft/docs/MANUAL.md"));
+            // where the first Flatpak (0.1.0) put it
             c.push(dir.join("../share/doc/tagcraft/MANUAL.md"));
             // macOS: TagCraft.app/Contents/MacOS → Contents/Resources/docs
             c.push(dir.join("../Resources/docs/MANUAL.md"));
