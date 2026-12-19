@@ -1,0 +1,47 @@
+# TagCraft for Fedora, Red Hat, Rocky, Alma and openSUSE, packed from the program the release
+# workflow builds (packaging/rpm/build.sh). Install the result with:
+#   sudo dnf install ./tagcraft-<version>-1.x86_64.rpm   (or zypper install)
+%global debug_package %{nil}
+%global __strip /bin/true
+
+Name:           tagcraft
+Version:        @VERSION@
+Release:        1
+Summary:        Check and repair the accessibility of PDF documents
+License:        Apache-2.0
+URL:            https://github.com/BlindCraftTeam/tagcraft
+ExclusiveArch:  x86_64
+# The libraries the window opens at run time, by their file names, so the same package installs
+# on Fedora, Red Hat and openSUSE, whose packages for them have different names.
+Requires:       libxkbcommon.so.0()(64bit)
+Requires:       libxkbcommon-x11.so.0()(64bit)
+Requires:       libwayland-client.so.0()(64bit)
+Requires:       libwayland-egl.so.1()(64bit)
+Requires:       libEGL.so.1()(64bit)
+Requires:       libvulkan.so.1()(64bit)
+Requires:       libX11.so.6()(64bit)
+Requires:       libX11-xcb.so.1()(64bit)
+Requires:       libxcb.so.1()(64bit)
+Requires:       libXcursor.so.1()(64bit)
+Requires:       libXi.so.6()(64bit)
+Requires:       libdbus-1.so.3()(64bit)
+Recommends:     xdg-desktop-portal
+
+%description
+TagCraft is a PDF accessibility editor. Open a PDF, see and edit its tag tree, fix properties
+such as alternative text, language and title, run PDF/UA, WCAG and quality checks, use the
+repair tools, and save. It reads the text in scanned pages with its built-in OCR, works with
+screen readers and fully from the keyboard, and has an MCP server mode for AI assistants.
+
+%install
+cd %{_srcroot}
+sh packaging/linux/install-files.sh target/release/tagcraft %{buildroot}/usr
+install -Dm644 README.md %{buildroot}/usr/share/doc/tagcraft/README.md
+
+%files
+/usr/bin/tagcraft
+/usr/share/applications/io.github.BlindCraftTeam.TagCraft.desktop
+/usr/share/metainfo/io.github.BlindCraftTeam.TagCraft.metainfo.xml
+/usr/share/icons/hicolor/*/apps/io.github.BlindCraftTeam.TagCraft.*
+/usr/share/doc/tagcraft
+/usr/share/licenses/tagcraft

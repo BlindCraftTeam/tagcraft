@@ -14,9 +14,16 @@ runs on your computer; it reads and writes only the files the assistant names.
 
 ## Connect it
 
-TagCraft must be installed first. Installed from the source code (`sh packaging/install.sh`), the
-program is at `~/.local/bin/tagcraft`; the Flatpak and Windows versions are below. The server is
-started with `tagcraft --mcp`.
+TagCraft must be installed first. The server is started with `tagcraft --mcp`; where the
+program is depends on how TagCraft was installed:
+
+| Installed with | The program |
+|---|---|
+| The Debian, RPM or Arch package | `/usr/bin/tagcraft` |
+| The source code (`sh packaging/install.sh`) | `~/.local/bin/tagcraft` |
+| The Flatpak, Windows or macOS | see below |
+
+The examples below use `~/.local/bin/tagcraft`; put your own path in its place.
 
 **Claude Code** – in a terminal:
 
@@ -54,6 +61,10 @@ portable version):
 
 In `claude_desktop_config.json`, write the path with double backslashes
 (`"C:\\Users\\YOUR-NAME\\AppData\\Local\\Programs\\TagCraft\\TagCraft.exe"`).
+
+**macOS** – the command is the program inside the app, with the argument `--mcp`:
+
+    claude mcp add tagcraft -- /Applications/TagCraft.app/Contents/MacOS/tagcraft --mcp
 
 ## What the assistant can do
 

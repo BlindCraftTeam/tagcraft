@@ -1,0 +1,16 @@
+Package: tagcraft
+Version: @VERSION@
+Architecture: amd64
+Maintainer: The BlindCraft Team <343746927+BlindCraftDev@users.noreply.github.com>
+Section: text
+Priority: optional
+Homepage: https://github.com/BlindCraftTeam/tagcraft
+Depends: libc6 (>= 2.35), libgcc-s1, libstdc++6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libegl1, libvulkan1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libdbus-1-3
+Recommends: mesa-vulkan-drivers, xdg-desktop-portal, fonts-dejavu-core
+Installed-Size: @SIZE@
+Description: Check and repair the accessibility of PDF documents
+ TagCraft is a PDF accessibility editor. Open a PDF, see and edit its tag
+ tree, fix properties such as alternative text, language and title, run
+ PDF/UA, WCAG and quality checks, use the repair tools, and save. It reads
+ the text in scanned pages with its built-in OCR, works with screen readers
+ and fully from the keyboard, and has an MCP server mode for AI assistants.

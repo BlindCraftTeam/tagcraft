@@ -35,21 +35,9 @@ modules:
         - --share=network
     build-commands:
       - cargo build --release --locked
-      - install -Dm755 target/release/tagcraft /app/bin/tagcraft
-      # menu entry, icons and AppStream data, named after the app id
-      - install -Dm644 packaging/flatpak/io.github.BlindCraftTeam.TagCraft.desktop /app/share/applications/io.github.BlindCraftTeam.TagCraft.desktop
-      - install -Dm644 packaging/flatpak/io.github.BlindCraftTeam.TagCraft.metainfo.xml /app/share/metainfo/io.github.BlindCraftTeam.TagCraft.metainfo.xml
-      - install -Dm644 packaging/tagcraft.svg /app/share/icons/hicolor/scalable/apps/io.github.BlindCraftTeam.TagCraft.svg
-      - for n in 16 24 32 64 128 256 512; do install -Dm644 packaging/icons/tagcraft-$n.png /app/share/icons/hicolor/${n}x${n}/apps/io.github.BlindCraftTeam.TagCraft.png; done
-      # the manual (? > User Manual), feature list and MCP guide
-      - install -Dm644 -t /app/share/doc/tagcraft docs/MANUAL.md docs/MANUAL.html docs/FEATURES.md docs/MCP.md
-      - install -Dm644 -t /app/share/doc/tagcraft/images docs/images/*.png
-      # TagCraft's licence and the licences of the parts built into it
-      - install -Dm644 LICENSE /app/share/licenses/io.github.BlindCraftTeam.TagCraft/LICENSE
-      - install -Dm644 third_party/tesseract-5.5.4/LICENSE /app/share/licenses/io.github.BlindCraftTeam.TagCraft/tesseract-LICENSE
-      - install -Dm644 third_party/leptonica-1.87.0/leptonica-license.txt /app/share/licenses/io.github.BlindCraftTeam.TagCraft/leptonica-LICENSE
-      - install -Dm644 assets/icons/LICENSE.txt /app/share/licenses/io.github.BlindCraftTeam.TagCraft/phosphor-LICENSE
-      - install -Dm644 assets/fonts/LICENSE.txt /app/share/licenses/io.github.BlindCraftTeam.TagCraft/glyphless-font-LICENSE
+      # program, menu entry, icons, AppStream data, manual and licences, as the Debian, RPM and
+      # Arch packages have them
+      - sh packaging/linux/install-files.sh target/release/tagcraft /app io.github.BlindCraftTeam.TagCraft
     sources:
       - type: dir
         path: ../..
@@ -62,3 +50,7 @@ modules:
           - build-flatpak
           - dist
           - .flatpak-builder
+          - build-deb
+          - build-rpm
+          - build-mac
+          - build-windows

@@ -13,5 +13,11 @@
 # Packaging output (Flatpak build tree, release files)
 /build-flatpak/
 /build-windows/
+/build-deb/
+/build-rpm/
+/build-mac/
+/packaging/arch/src/
+/packaging/arch/pkg/
+/packaging/arch/*.pkg.tar.zst
 /.flatpak-builder/
 /dist/

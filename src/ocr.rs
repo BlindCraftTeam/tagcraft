@@ -95,7 +95,7 @@ fn data_dirs() -> Vec<PathBuf> {
     if let Some(p) = std::env::var_os("TESSDATA_PREFIX") {
         v.push(PathBuf::from(p));
     }
-    v.extend(["/usr/share/tessdata", "/usr/share/tesseract-ocr/5/tessdata", "/usr/share/tesseract-ocr/4.00/tessdata", "/usr/local/share/tessdata"].iter().map(PathBuf::from));
+    v.extend(["/usr/share/tessdata", "/usr/share/tesseract-ocr/5/tessdata", "/usr/share/tesseract-ocr/4.00/tessdata", "/usr/local/share/tessdata", "/opt/homebrew/share/tessdata"].iter().map(PathBuf::from));
     v
 }
 

@@ -1,0 +1,196 @@
+# Builds TagCraft's installers: Flatpak, Debian, RPM (Fedora, Red Hat, openSUSE), Arch,
+# Windows (NSIS setup.exe and a portable zip) and macOS (unsigned universal disk image).
+# - Pushing a version tag (v0.1.1) builds them all and attaches them to that tag's release
+#   (made as a draft when it doesn't exist yet).
+# - Running it by hand builds them all as downloadable workflow files; give a release tag to
+#   attach them to that release too.
+# - The platform tests (platform-tests.yml) run it to build them all as the release does, then
+#   install and start each one; nothing is attached to a release then.
+# Every build compiles Tesseract and Leptonica from third_party/ (build.rs), so each job takes
+# several minutes longer than a plain Rust build.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Attach the files to this existing release tag (leave empty to only build)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  flatpak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Flatpak Builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+      - name: Build the Flatpak
+        run: |
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          mkdir -p dist
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse --force-clean \
+            --repo=build-flatpak/repo build-flatpak/build packaging/flatpak/io.github.BlindCraftTeam.TagCraft.yml
+          flatpak build-bundle build-flatpak/repo "dist/tagcraft-$ver-linux-x86_64.flatpak" \
+            io.github.BlindCraftTeam.TagCraft --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak
+          path: dist/*
+
+  debian:
+    # The oldest supported Ubuntu, so the program needs no newer glibc than 2.35.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Build
+        run: cargo build --release --locked
+      - name: Make the .deb
+        run: |
+          echo "Newest glibc the program needs: $(objdump -T target/release/tagcraft | grep -o 'GLIBC_[0-9.]*' | sort -uV | sed -n '$p')"
+          sh packaging/debian/build.sh
+          dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debian
+          path: dist/*
+
+  rpm:
+    # Rocky Linux 9 (glibc 2.34), so one package runs on Fedora, Red Hat, Rocky, Alma and openSUSE.
+    runs-on: ubuntu-24.04
+    container: rockylinux:9
+    timeout-minutes: 60
+    steps:
+      - name: Tools
+        run: |
+          dnf install -y gcc gcc-c++ make cmake rpm-build git tar
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          # The image may set no PATH of its own: keep the system's folders on it beside Rust's.
+          echo "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cargo build --release --locked
+      - name: Make the .rpm
+        run: |
+          echo "Newest glibc the program needs: $(objdump -T target/release/tagcraft | grep -o 'GLIBC_[0-9.]*' | sort -uV | sed -n '$p')"
+          sh packaging/rpm/build.sh
+          rpm -qip dist/*.rpm
+          rpm -qp --requires dist/*.rpm
+          rpm -qlp dist/*.rpm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm
+          path: dist/*
+
+  arch:
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 60
+    steps:
+      - name: Tools and the package's dependencies
+        run: |
+          pacman -Syu --noconfirm --needed git rust cmake libxkbcommon libxkbcommon-x11 wayland libglvnd vulkan-icd-loader libx11 libxcb libxcursor libxi dbus
+      - uses: actions/checkout@v4
+      - name: Make the package
+        run: |
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          useradd -m builder
+          chown -R builder "$GITHUB_WORKSPACE"
+          sed -i "s/@VERSION@/$ver/" packaging/arch/PKGBUILD
+          cd packaging/arch
+          runuser -u builder -- makepkg --noconfirm
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp ./*.pkg.tar.zst "$GITHUB_WORKSPACE/dist/"
+          pacman -Qip "$GITHUB_WORKSPACE"/dist/*.pkg.tar.zst
+          pacman -Qlp "$GITHUB_WORKSPACE"/dist/*.pkg.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: dist/*
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup update stable --no-self-update; rustup default stable
+      - name: Resource compiler (puts the icon and version details into TagCraft.exe)
+        shell: pwsh
+        run: |
+          if (Get-Command llvm-rc -ErrorAction SilentlyContinue) { "llvm-rc: $((Get-Command llvm-rc).Source)"; exit 0 }
+          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $rc) { throw "no resource compiler (llvm-rc or rc.exe) found" }
+          "rc.exe: $($rc.FullName)"
+          Split-Path $rc.FullName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Build
+        # The C runtime is linked in (.cargo/config.toml), so TagCraft.exe needs no Visual C++
+        # Redistributable; --target keeps that to the program, not the build scripts.
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: NSIS
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+      - name: Make the installer and the zip
+        shell: bash
+        run: |
+          sh packaging/windows/package.sh target/x86_64-pc-windows-msvc/release/tagcraft.exe
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Build the app and disk image
+        run: sh packaging/macos/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+
+  release:
+    needs: [flatpak, debian, rpm, arch, windows, macos]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Attach the files to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          ls -l dist
+          (cd dist && sha256sum ./* | sed 's| \./| |' > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "TagCraft $ver" --notes "TagCraft $ver"
+          gh release upload "$TAG" dist/* --clobber

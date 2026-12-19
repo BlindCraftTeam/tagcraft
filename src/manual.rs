@@ -43,6 +43,8 @@ pub fn markdown_path() -> Option<PathBuf> {
             c.push(dir.join("docs/MANUAL.md"));
             // Flatpak (/app/bin → /app/share/doc/tagcraft) and system installs (/usr/bin)
             c.push(dir.join("../share/doc/tagcraft/MANUAL.md"));
+            // macOS: TagCraft.app/Contents/MacOS → Contents/Resources/docs
+            c.push(dir.join("../Resources/docs/MANUAL.md"));
         }
     }
     c.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/MANUAL.md"));

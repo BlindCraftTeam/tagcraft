@@ -13,9 +13,11 @@ icons="$hicolor/scalable/apps"
 sizes="16 24 32 48 64 128 256 512"
 
 docs="$HOME/.local/share/doc/tagcraft"
+# the menu entry's name is the window's app id, so Wayland taskbars show TagCraft's icon
+id=io.github.BlindCraftTeam.TagCraft
 
 if [ "$1" = "--uninstall" ]; then
-  rm -f "$dest" "$apps/tagcraft.desktop" "$icons"/tagcraft*.svg
+  rm -f "$dest" "$apps/$id.desktop" "$apps/tagcraft.desktop" "$icons"/tagcraft*.svg
   rm -f "$docs/MANUAL.md" "$docs/MANUAL.html" "$docs/FEATURES.md" "$docs/MCP.md" "$docs"/images/*.png
   rmdir "$docs/images" "$docs" 2>/dev/null || true
   for n in $sizes; do rm -f "$hicolor/${n}x${n}/apps"/tagcraft*.png; done
@@ -49,8 +51,10 @@ install -m 755 "$bin" "$dest"
 # gets a new name: desktops cache icons by name and would otherwise keep showing the old one.
 icon="tagcraft-$(cksum < "$here/packaging/tagcraft.svg" | cut -d' ' -f1)"
 # absolute path, so the menu entry works even when ~/.local/bin isn't on the desktop's PATH
-sed -e "s|^Exec=.*|Exec=\"$dest\" %f|" -e "s|^Icon=.*|Icon=$icon|" "$here/packaging/tagcraft.desktop" > "$apps/tagcraft.desktop"
-chmod 644 "$apps/tagcraft.desktop"
+sed -e "s|^Exec=.*|Exec=\"$dest\" %f|" -e "s|^Icon=.*|Icon=$icon|" "$here/packaging/linux/$id.desktop" > "$apps/$id.desktop"
+chmod 644 "$apps/$id.desktop"
+# the entry's name before TagCraft 0.1.1
+rm -f "$apps/tagcraft.desktop"
 # hide the menu entry of the app's old name (Tagwright) so the menu shows one app;
 # its files stay until: sh packaging/install.sh --remove-old
 if [ -f "$apps/tagwright.desktop" ] && ! grep -q '^Hidden=true' "$apps/tagwright.desktop"; then

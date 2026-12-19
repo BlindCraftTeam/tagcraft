@@ -1,9 +1,9 @@
 #!/bin/sh
-# Builds TagCraft's Flatpak locally and makes the single-file bundle dist/TagCraft-<version>.flatpak.
+# Builds TagCraft's Flatpak locally and makes the single-file bundle dist/tagcraft-<version>-linux-x86_64.flatpak.
 # Needs (once, as your user, no sudo):
 #   flatpak install --user flathub org.flatpak.Builder org.freedesktop.Sdk//26.08 \
 #       org.freedesktop.Sdk.Extension.rust-stable//26.08
-# Users install the bundle with: flatpak install --user TagCraft-<version>.flatpak
+# Users install the bundle with: flatpak install --user tagcraft-<version>-linux-x86_64.flatpak
 # (the runtime comes from Flathub, which the bundle points to).
 set -e
 here="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -21,6 +21,6 @@ flatpak run --no-documents-portal --command=sh org.flatpak.Builder -c 'XDG_DATA_
   --user --force-clean --ccache \
   --state-dir=build-flatpak/state --repo=build-flatpak/repo \
   build-flatpak/build "packaging/flatpak/$id.yml"
-flatpak build-bundle build-flatpak/repo "dist/TagCraft-$ver.flatpak" "$id" \
+flatpak build-bundle build-flatpak/repo "dist/tagcraft-$ver-linux-x86_64.flatpak" "$id" \
   --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
-echo "Made dist/TagCraft-$ver.flatpak"
+echo "Made dist/tagcraft-$ver-linux-x86_64.flatpak"

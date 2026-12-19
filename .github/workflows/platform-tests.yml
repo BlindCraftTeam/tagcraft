@@ -1,0 +1,242 @@
+# 1. TagCraft's own tests (cargo test, OCR included) on Linux, Windows and macOS.
+# 2. TagCraft's installers: builds every one as the release does (release.yml), installs each as
+#    a person would, starts the installed TagCraft as an MCP server (no screen needed), has it
+#    name a scanned page and read it with the built-in OCR (.github/scripts/mcp-check.sh / .py),
+#    and removes it again.
+# Runs on a push to a test/ branch, or by hand.
+name: Platform tests
+
+on:
+  push:
+    branches: ['test/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        shell: bash
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Resource compiler (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Get-Command llvm-rc -ErrorAction SilentlyContinue) { "llvm-rc: $((Get-Command llvm-rc).Source)"; exit 0 }
+          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $rc) { throw "no resource compiler (llvm-rc or rc.exe) found" }
+          Split-Path $rc.FullName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Tests
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            cargo test --locked --target x86_64-pc-windows-msvc
+          else
+            cargo test --locked
+          fi
+
+  release-builds:
+    # Every installer, built exactly as a release builds them.
+    uses: ./.github/workflows/release.yml
+    permissions:
+      contents: write
+
+  flatpak:
+    needs: release-builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Flatpak
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak dbus-user-session
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+      - uses: actions/download-artifact@v4
+        with:
+          name: flatpak
+          path: release
+      - name: The Flatpak installed as a person would, started, removed
+        run: |
+          # its runtime comes from Flathub, as for a person installing the bundle
+          flatpak install --user --noninteractive flathub org.freedesktop.Platform//26.08
+          flatpak install --user --noninteractive "$(ls "$PWD"/release/*.flatpak)"
+          # the test PDF is in the home folder, which the Flatpak can reach
+          dbus-run-session -- sh .github/scripts/mcp-check.sh flatpak run io.github.BlindCraftTeam.TagCraft
+          test -f "$HOME/.local/share/flatpak/exports/share/applications/io.github.BlindCraftTeam.TagCraft.desktop"
+          flatpak uninstall --user --noninteractive io.github.BlindCraftTeam.TagCraft
+          ! flatpak info --user io.github.BlindCraftTeam.TagCraft >/dev/null 2>&1
+          echo "$(date +%H:%M:%S) ok: removed"
+
+  deb:
+    needs: release-builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:stable']
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: debian
+          path: release
+      - name: The .deb installed as a person would, started, removed
+        run: |
+          apt-get update
+          apt-get install -y "$(ls "$PWD"/release/*.deb)"
+          sh .github/scripts/mcp-check.sh /usr/bin/tagcraft
+          test -f /usr/share/applications/io.github.BlindCraftTeam.TagCraft.desktop
+          test -f /usr/share/doc/tagcraft/MANUAL.md
+          apt-get remove -y tagcraft
+          test ! -e /usr/bin/tagcraft
+          echo "$(date +%H:%M:%S) ok: removed on ${{ matrix.image }}"
+
+  rpm:
+    needs: release-builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: fedora
+            image: fedora:latest
+            install: dnf install -y
+            remove: dnf remove -y
+          - system: rocky9
+            image: rockylinux:9
+            install: dnf install -y
+            remove: dnf remove -y
+          - system: opensuse
+            image: opensuse/tumbleweed
+            install: zypper --non-interactive install --allow-unsigned-rpm
+            remove: zypper --non-interactive remove
+    container: ${{ matrix.image }}
+    steps:
+      - name: Tools
+        if: matrix.system == 'opensuse'
+        run: zypper --non-interactive install tar gzip
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: rpm
+          path: release
+      - name: The .rpm installed as a person would, started, removed
+        run: |
+          ${{ matrix.install }} "$(ls "$PWD"/release/*.rpm)"
+          sh .github/scripts/mcp-check.sh /usr/bin/tagcraft
+          test -f /usr/share/applications/io.github.BlindCraftTeam.TagCraft.desktop
+          test -f /usr/share/doc/tagcraft/MANUAL.md
+          ${{ matrix.remove }} tagcraft
+          test ! -e /usr/bin/tagcraft
+          echo "$(date +%H:%M:%S) ok: removed on ${{ matrix.system }}"
+
+  arch:
+    needs: release-builds
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: arch
+          path: release
+      - name: The Arch package installed as a person would, started, removed
+        run: |
+          pacman -Syu --noconfirm
+          pacman -U --noconfirm "$(ls "$PWD"/release/*.pkg.tar.zst)"
+          sh .github/scripts/mcp-check.sh /usr/bin/tagcraft
+          test -f /usr/share/applications/io.github.BlindCraftTeam.TagCraft.desktop
+          test -f /usr/share/doc/tagcraft/MANUAL.md
+          pacman -R --noconfirm tagcraft
+          test ! -e /usr/bin/tagcraft
+          echo "$(date +%H:%M:%S) ok: removed"
+
+  windows:
+    needs: release-builds
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: release
+      - name: The installer, run silently as a person's would run, started, uninstalled
+        shell: pwsh
+        run: |
+          function ok($what) { Write-Output "$(Get-Date -Format HH:mm:ss) ok: $what" }
+          $setup = (Get-ChildItem release\*-setup.exe).FullName
+          Start-Process -FilePath $setup -ArgumentList '/S' -Wait
+          $dir = "$env:LOCALAPPDATA\Programs\TagCraft"
+          $exe = "$dir\TagCraft.exe"
+          $lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\TagCraft.lnk"
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TagCraft'
+          if (-not (Test-Path $exe)) { throw "the program isn't at $exe" }; ok "the program is at $exe"
+          if (-not (Test-Path "$dir\docs\MANUAL.md")) { throw "the manual isn't there" }; ok "the manual is there"
+          if (-not (Test-Path $lnk)) { throw "no Start menu entry at $lnk" }; ok "the Start menu entry is there"
+          if (-not (Test-Path $key)) { throw "not listed in Installed apps" }; ok "it is listed in Installed apps as $((Get-ItemProperty $key).DisplayName) $((Get-ItemProperty $key).DisplayVersion)"
+          # Started with its input and output piped straight to it, as MCP clients (Claude
+          # Desktop, Claude Code) start it; PowerShell's own pipe doesn't connect to a windowed
+          # program's input.
+          python .github/scripts/mcp-check.py $exe
+          if ($LASTEXITCODE -ne 0) { throw "the installed TagCraft didn't pass" }
+          Start-Process -FilePath "$dir\Uninstall.exe" -ArgumentList '/S', "_?=$dir" -Wait
+          Remove-Item "$dir\Uninstall.exe" -ErrorAction SilentlyContinue
+          if (Test-Path $exe) { throw "the program is still there" }
+          if (Test-Path $lnk) { throw "the Start menu entry is still there" }
+          if (Test-Path $key) { throw "still listed in Installed apps" }
+          ok "uninstalled: program, Start menu entry and Installed apps listing gone"
+      - name: The portable zip, unzipped and started
+        shell: pwsh
+        run: |
+          Expand-Archive -Path (Get-ChildItem release\*.zip).FullName -DestinationPath "$env:RUNNER_TEMP\zip"
+          python .github/scripts/mcp-check.py "$env:RUNNER_TEMP\zip\TagCraft\TagCraft.exe"
+          if ($LASTEXITCODE -ne 0) { throw "TagCraft from the zip didn't pass" }
+
+  macos:
+    needs: release-builds
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos
+          path: release
+      - name: The disk image installed as a person would, started, removed
+        timeout-minutes: 10
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "$(ls "$PWD"/release/*.dmg)"
+          ditto "$RUNNER_TEMP/dmg/TagCraft.app" "/Applications/TagCraft.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          app=/Applications/TagCraft.app/Contents
+          lipo -archs "$app/MacOS/tagcraft"
+          test -f "$app/Resources/docs/MANUAL.md"
+          test -f "$app/Resources/AppIcon.icns"
+          python3 .github/scripts/mcp-check.py "$app/MacOS/tagcraft"
+          # the app's Intel program too, where the runner has Rosetta to run it
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            python3 .github/scripts/mcp-check.py arch -x86_64 "$app/MacOS/tagcraft"
+          else
+            echo "No Rosetta on this runner: the Intel program was built but not started"
+          fi
+          rm -rf /Applications/TagCraft.app
+          test ! -e /Applications/TagCraft.app
+          echo "$(date +%H:%M:%S) ok: removed on $(uname -m)"

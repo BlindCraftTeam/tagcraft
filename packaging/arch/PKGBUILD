@@ -1,0 +1,29 @@
+# TagCraft for Arch Linux, built from this repository's checkout by the release workflow
+# (makepkg run in packaging/arch). Install the result with:
+#   sudo pacman -U tagcraft-<version>-1-x86_64.pkg.tar.zst
+pkgname=tagcraft
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Check and repair the accessibility of PDF documents"
+arch=('x86_64')
+url="https://github.com/BlindCraftTeam/tagcraft"
+license=('Apache-2.0')
+depends=('glibc' 'gcc-libs' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libglvnd' 'vulkan-icd-loader' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'dbus')
+optdepends=('vulkan-driver: drawing the window with Vulkan'
+            'xdg-desktop-portal: the Open and Save dialogs'
+            'ttf-dejavu: symbols the built-in fonts lack')
+makedepends=('cargo' 'cmake')
+options=('!lto' '!debug')
+
+_src="$startdir/../.."
+
+build() {
+  cd "$_src"
+  cargo build --release --locked
+}
+
+package() {
+  cd "$_src"
+  sh packaging/linux/install-files.sh target/release/tagcraft "$pkgdir/usr"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

@@ -93,7 +93,16 @@ fn main() {
     let tess_out = tess.build();
 
     // the library is installed to lib/, or left in the build folder when only it was built
-    let tl = if msvc { tess_out.join("build") } else { tess_out.join("lib") };
+    // (build/Release/ with a Visual Studio generator, as on Windows itself; build/ with Ninja,
+    // as in the cross-build from Linux)
+    let tl = if msvc {
+        let b = tess_out.join("build");
+        let vs = b.join("Release");
+        let has_lib = |d: &Path| std::fs::read_dir(d).map(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".lib"))).unwrap_or(false);
+        if has_lib(&vs) { vs } else { b }
+    } else {
+        tess_out.join("lib")
+    };
     let ll = lept_out.join("lib");
     println!("cargo:rustc-link-search=native={}", tl.display());
     println!("cargo:rustc-link-search=native={}", ll.display());
@@ -103,6 +112,9 @@ fn main() {
         // the C++ runtime comes with the static C runtime; Tesseract uses Windows sockets/OLE bits
         println!("cargo:rustc-link-lib=dylib=ws2_32");
         windows_resources(&here);
+    } else if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Apple's compilers use LLVM's C++ library
+        println!("cargo:rustc-link-lib=dylib=c++");
     } else {
         println!("cargo:rustc-link-lib=dylib=stdc++");
         println!("cargo:rustc-link-lib=dylib=m");

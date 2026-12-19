@@ -18,15 +18,35 @@ picture inside; in the app: ? → User Manual). Its editable source is
 
 ## Download
 
-Each [release](https://github.com/BlindCraftTeam/tagcraft/releases) has:
+The [BlindCraft Launcher](https://github.com/BlindCraftTeam/blindcraft-launcher) installs and
+updates TagCraft for you. Or take the file for your system from a
+[release](https://github.com/BlindCraftTeam/tagcraft/releases):
 
-- `TagCraft-<version>.flatpak` for Linux: `flatpak install --user TagCraft-<version>.flatpak`
-- `TagCraft-<version>-windows-x64-setup.exe`, a Windows installer (no administrator rights needed)
-- `TagCraft-<version>-windows-x64.zip`, Windows without installing: unzip and run `TagCraft.exe`
+| System | File |
+|---|---|
+| Any Linux (Flatpak) | `tagcraft-<version>-linux-x86_64.flatpak` |
+| Debian, Ubuntu, Linux Mint | `tagcraft_<version>_amd64.deb` |
+| Fedora, Red Hat, Rocky, Alma, openSUSE | `tagcraft-<version>-1.x86_64.rpm` |
+| Arch Linux, EndeavourOS, Manjaro | `tagcraft-<version>-1-x86_64.pkg.tar.zst` |
+| Windows (installer, no administrator rights needed) | `tagcraft-<version>-windows-x86_64-setup.exe` |
+| Windows without installing: unzip and run `TagCraft.exe` | `tagcraft-<version>-windows-x86_64.zip` |
+| macOS 11 or newer, Apple silicon and Intel | `tagcraft-<version>-macos-universal.dmg` |
 
-The release files are built locally: `sh packaging/flatpak/build.sh` and
-`sh packaging/windows/build.sh` (the Windows build cross-compiles on Linux with cargo-xwin and
-makes the installer with NSIS; see the comments at the top of each script).
+`SHA256SUMS.txt` in each release lists every file's SHA-256. How to install each one is in the
+manual's [Install and start](docs/MANUAL.md#1-install-and-start) chapter.
+
+### How releases are built
+
+GitHub builds every file ([.github/workflows/release.yml](.github/workflows/release.yml)):
+pushing a version tag (`v0.1.1`) builds them all and attaches them to that tag's release, made
+as a draft when it doesn't exist yet. Before a release, push the work to a `test/…` branch:
+[platform-tests.yml](.github/workflows/platform-tests.yml) runs the tests on Linux, Windows
+and macOS, builds every file as a release does, installs each one as a person would, has the
+installed TagCraft read a scanned page with OCR, and removes it again.
+
+The scripts behind each file are in `packaging/` (`debian`, `rpm`, `arch`, `flatpak`, `windows`,
+`macos`). Two also run locally: `sh packaging/flatpak/build.sh` and `sh packaging/windows/build.sh`
+(which cross-compiles on Linux with cargo-xwin; see the comments at the top of each script).
 
 ## Run
 
