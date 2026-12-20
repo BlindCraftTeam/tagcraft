@@ -41,6 +41,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.0" date="2026-12-20">
+      <description>
+        <p>Make PDF forms accessible from the keyboard: form fields appear in the Content list after their labels, are named from their labels or the form's own descriptions and tagged in one step, and the blanks of forms made for printing become fillable fields named from their labels.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-19">
       <description>
         <p>The Content list suggests a tag for each untagged entry, marks running headers and footers as artifacts on every page at once, reads pictures of text with OCR, asks for alternative text when a figure is tagged, tags content that runs across pages as one tag, and can read pages column by column.</p>
