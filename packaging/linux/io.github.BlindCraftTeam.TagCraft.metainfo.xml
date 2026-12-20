@@ -41,6 +41,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.0" date="2026-12-19">
+      <description>
+        <p>Tag PDFs by hand from the keyboard: the new Content tab lists every page's content for a screen reader, and keys tag it as headings, paragraphs, lists, figures or artifacts, in reading order. Tree levels and positions are read by NVDA, and large text keeps the page in view.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-19">
       <description>
         <p>Accessibility: TagCraft works with Orca and NVDA and the keyboard throughout, follows the system's high contrast, dark mode, text size and font, and announces every result. New packages for Debian, Ubuntu, Fedora, openSUSE, Arch and macOS.</p>
