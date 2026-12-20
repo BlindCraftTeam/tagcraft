@@ -158,6 +158,17 @@ pub fn text(d: &PdfDoc) -> String {
                     if let Some(t) = link_dest(d, ad) {
                         s.push_str(&format!("    destination {t}\n"));
                     }
+                    if get_name(&d.doc, ad, b"Subtype").as_deref() == Some("Widget") {
+                        let parent = get_dict(&d.doc, ad, b"Parent");
+                        s.push_str(&format!(
+                            "    field T={:?} TU={:?} FT={:?} parent T={:?} TU={:?}\n",
+                            get_text(&d.doc, ad, b"T"),
+                            get_text(&d.doc, ad, b"TU"),
+                            get_name(&d.doc, ad, b"FT").or_else(|| parent.and_then(|p| get_name(&d.doc, p, b"FT"))),
+                            parent.and_then(|p| get_text(&d.doc, p, b"T")),
+                            parent.and_then(|p| get_text(&d.doc, p, b"TU")),
+                        ));
+                    }
                 }
             }
         }

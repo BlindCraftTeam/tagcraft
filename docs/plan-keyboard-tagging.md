@@ -1,0 +1,140 @@
+# Plan: tag PDFs and fix forms from the keyboard
+
+Goal: a blind person can tag any PDF by hand, and make its forms accessible, with only the keyboard and a screen reader. That way they don't have to rely on automatic tagging or on someone sighted.
+
+Each step below works on its own, gets tested with Orca and NVDA, and can ship as a release.
+
+Calls marked *(my call)* are suggestions, open to change.
+
+## What we build on
+
+- **Page items.** Every page is already read into items (`content.rs`). Each item has its kind (text, picture, line or shape), its text, place, font size, whether it's bold, and its tag or artifact.
+- **Lines.** Tag Text Automatically already joins text pieces into lines in top-to-bottom order (`autotag.rs`, `lines_of`).
+- **Tagging.** Tag Selection already tags a set of items, and moves content that is already tagged (`model.rs`, `tag_region`). It only picks the items with a mouse box.
+- **Tags for annotations.** Link annotations already get tags (`extra.rs`, `link_toc`), and the parent tree is rebuilt for annotations (`model.rs`). Form fields use the same mechanism.
+- **The checker.** It already finds untagged fields, fields with no name, and pages whose Tab order doesn't follow the tags. One fix already sets that Tab order (`tools.rs`).
+- **The keyboard model.** The tag tree's keys, Ctrl+Space selection, announcements and dialogs are already in place, and the content list reuses them.
+
+---
+
+## Step 1: The Content list (reading only) — built, 2026-12-19
+
+A new **Content** tab on the right, next to Properties *(my call: the tag tree and the content can then be open side by side, and a sighted helper can follow along)*.
+
+- It's a tree, one Tab stop, with the same keys as the tag tree:
+  - Each page is a branch, and each page holds its lines, pictures and form fields.
+  - Right arrow opens a line into its pieces, for when one word needs a different tag.
+- **Order:** the order the file draws its content, which is the reading order most programs write (two columns come out right). Step 3 adds other orders for files that draw out of order *(my call)*.
+- **Lines for untagged text.** PDFs often store a word or a single letter as one piece, so pieces are joined into lines. **Tagged text is grouped by its tag**, so a tagged paragraph is one entry, and Right opens it into its lines *(my call)*.
+- **How an entry reads:** its text first, because that's what you're looking for, then the tag, then how it looks and where it is *(my call)*:
+  - "Annual Report 2026. Untagged. Large, bold, top of page."
+  - "The year began with… P tag. Middle of page."
+  - "Picture. Untagged. Large, middle of page."
+  - "Page 3 of 12. Artifact. Small, bottom of page."
+- **Filter:** All content, Untagged content, or Artifacts. All is the default, and each page says how many of its entries are untagged *(my call)*.
+- **Drawn lines and shapes** are left out by default. Each page shows them as one entry ("14 lines and shapes"). A setting shows them.
+- **Linked to the page and the tag tree:**
+  - The item you're on is outlined on the page, and the page scrolls to it.
+  - Choosing a tag in the tag tree takes the list to that tag's content.
+- **Text with no readable letters** (fonts without a character map) reads "Text that can't be read". This leads into OCR in step 3.
+
+**Found while building:**
+- Words that were run together in some PDFs ("networksareeasiertooptimize"): TagCraft now counts a gap of more than 0.16 em as a word space (it was 0.25 em). This also helps the checker, the tag tree and the MCP server. The original app's measured behaviour still matches.
+- The checker counted artifacts that carry an MCID number as untagged content (183 false findings on the IRS W-9 alone). Fixed.
+
+**Done when:** every item on the test PDFs can be reached and heard with Orca and NVDA, at 100% and 200% text size, in light, dark and high contrast.
+
+## Step 2: Tag from the Content list — built, 2026-12-19
+
+- **Select:** Shift+Up/Down selects a run of items, and Ctrl+Space adds one item, the same as in the tag tree.
+- **Tag as…** (Enter, or a button) opens the Tag Selection dialog with the chosen items.
+- **Where the new tag goes.** By default it goes in reading order: right after the tag that holds the content just before it. So the tag tree stays in order without you having to think about it. The dialog still offers inside the selected tag, after it, or at the end.
+- **Quick keys** while the list has focus *(my call, to test with both screen readers)*:
+  - 1 to 6: heading level
+  - P: paragraph
+  - A: artifact
+  - L: list
+  - F: figure
+- **After tagging:**
+  - It says what happened and moves to the next untagged item: "Tagged as H1. Next: The year began with… 41 untagged items left on this page."
+  - Undo takes it back, as now.
+- **Lists:** tagging several lines as a list makes a List tag with one List Item per line, and bullets or numbers become labels.
+- This removes "Tag Selection needs a mouse" from the accessibility statement's limitations.
+- **Also built:** Space chooses one entry, and the Tag as… and Mark as artifact buttons sit under the list. Chosen entries are shaded on the page. Box tagging (Tag Selection) can now place its tag in reading order too.
+- **One page at a time** *(my call for now)*: content chosen on two pages is refused with a message. A paragraph running onto the next page becomes a paragraph on each page. Joining them into one tag across pages belongs in step 3.
+- **Artifacts** can't be tagged straight from the list yet: Remove Artifacts first. Step 3.
+- **Found while building:** in a PDF with no tags, Tag Selection put the second tag inside the first (it was already in 0.2.0). Fixed: the first tag now makes a Document tag to hold everything.
+
+**Done when:** a test document can be tagged from scratch with only the keyboard, the checker passes it, and the result reads in the right order in a PDF reader with NVDA.
+
+## Step 3: Make it smart
+
+- **Suggestions:** each untagged item says what Tag Text Automatically would make it ("looks like a heading: larger and bold"). One key accepts the suggestion.
+- **Reading order:** spot two-column pages and read down each column in turn. Say when the file's stored order doesn't match what's on the page.
+- **Where things are:** words like "left column", "header" or "footer". Text repeated at the same place on every page is offered as an artifact for all of them at once.
+- **Pictures:** tagging a picture as a Figure asks for its alt text straight away.
+- **Text that can't be read, or pictures of text:** OCR just that item and use the result as its text (ActualText).
+- **Decoration:** one key marks every drawn line and shape on the page as an artifact.
+
+## Step 4: Fix the form fields a PDF already has
+
+- **Fields in the Content list**, in their place on the page: "Text field, no name, next to: First name:". Field types: text box, checkbox, radio buttons, drop-down, list, button, signature.
+- **Name from the label.** One key gives the field the name of the text beside it: on its left, above it, or for checkboxes on its right. This sets the name screen readers read (TU).
+- **Name every field at once.** A tool names every field from its label, then opens the list filtered to form fields so each name can be checked and corrected.
+- **Tag it.** Each field gets its Form tag right after its label in reading order. This is what the checker asks for.
+- **Tab order:** set every page so Tab moves through the fields in tag order (the existing fix).
+- **Radio groups and checkboxes:** the group is named with the question, and each button with its answer.
+- **Required and format help:** "required" and hints like "date as month, day, year" are added to the name, so they're read aloud.
+- **From the Checker:** a key on a form field finding jumps to that field in the Content list.
+
+**Done when:** the test forms pass the checker's form checks, and each field reads with its name, type and state when filled in with NVDA in a PDF reader.
+
+## Step 5: Forms that only look like forms
+
+- **Spot the blanks:**
+  - underscores ("Name: ______");
+  - empty boxes drawn on the page;
+  - box characters (☐);
+  - empty table cells next to a label.
+- **Make real fields** from them, each named from its label. The blank gives the field its place and width, so no mouse placing is needed.
+- **Or keep it a printed form:** tag the blanks as print fields (PrintField), so a screen reader says "First name, blank text field".
+- **Forms laid out as tables:** each box is named from its row and column ("Owns a car: Yes").
+- **XFA forms:** say plainly that they can't meet PDF/UA. Where the file also has a regular form, offer to keep only that.
+- Calculations and scripts in a form are left as they are.
+
+## Step 6: The same for assistants (MCP)
+
+- New MCP tools: read a page's content items, tag a set of items, and name a form field.
+- Assistants can then do the same work, or help a blind user do it. Accessible PDFs are also easier for AI to read.
+
+---
+
+## Testing
+
+- **Test files.** We have no form PDFs yet. We'll make our own for each case:
+  - clean;
+  - two columns;
+  - text with no character map;
+  - forms with labels on the left, above, and in tables;
+  - radio groups;
+  - checkboxes;
+  - drop-downs;
+  - a form that only looks like a form;
+  - XFA.
+
+  We'll also use real-world PDFs (see the questions below). Every change is measured on all of them, not one.
+- **In TagCraft:** automated tests on the test files for each step, and the checker run on the result.
+- **Screen readers on TagCraft:** real key presses with Orca on Linux and NVDA on Windows, for every new keyboard part.
+- **Screen readers on the result:** the fixed PDFs opened in a PDF reader with NVDA, to hear them the way a reader will.
+- **Docs:** each step updates the manual's key table and the accessibility statement.
+
+## Open items found along the way
+
+- **NVDA says "level 1" for every tree row on Windows** (Content list; probably the tag tree and the checker too), where Orca says 1, 2, 3. AccessKit does give UI Automation a Level. Needs a look at what NVDA reads.
+- **At 200% text** the window doesn't fit: the page view is squeezed out, and Search Tag overlaps the tag panel (known since 0.2.0).
+- **Orca, after Enter on a tagged entry**, also reads the tag tree's newly selected row. Orca moves its attention to a tree's selection even when that tree doesn't have focus, so this is how Orca behaves, not a TagCraft bug.
+
+## Decided (2026-12-19)
+
+- **Real-world test PDFs** come from the web, government forms included. The owner doesn't have problem PDFs on hand.
+- **A PDF reader in the Windows VM:** install whatever is needed. Install Adobe Acrobat Reader without the extra software its installer offers.

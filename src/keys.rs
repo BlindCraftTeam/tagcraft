@@ -64,12 +64,6 @@ pub fn filter_input(ctx: &Context, raw: &mut RawInput) {
     }
 }
 
-/// Whether this frame's Escape was pressed in a text field (it should only leave the field, not
-/// close the page around it).
-pub fn escape_was_in_text_field(ctx: &Context) -> bool {
-    ctx.data(|d| d.get_temp::<(Option<Id>, bool)>(escaped_id())).is_some_and(|(_, text)| text)
-}
-
 /// At the end of a frame in which Escape cleared focus and nothing chose a new place for it, puts
 /// focus back on the control that had it. `chosen` is true when the app has a focus target
 /// waiting (a dialog or page that closed sends focus somewhere on purpose).

@@ -73,6 +73,7 @@ enum RibbonTab {
 #[derive(Clone, Copy, PartialEq)]
 enum RightTab {
     Properties,
+    Content,
     Settings,
     Checker,
     Rolemap,
@@ -103,7 +104,9 @@ enum Dialog {
     NotSaved { then: After },
     Message { title: String, text: String },
     About,
-    TagRegion { page: usize, rect: [f64; 4], s: String, artifact: bool, place: Place },
+    /// Tag Selection: the content inside a box drawn on the page, or (items) entries chosen in
+    /// the Content list.
+    TagRegion { page: usize, rect: [f64; 4], s: String, artifact: bool, place: Place, items: Option<Vec<usize>> },
     InsertSpaces { opt: crate::spaces::SpaceOptions },
     /// OCR: what to read (0 selected tags, 1 this page, 2 all pages), language, result, installed
     /// languages, Tesseract's version or why it can't run, language to download
@@ -241,6 +244,57 @@ pub struct App {
     search_h: f32,
     /// The panel dividers: their ids, and the arrow keys that make their panel larger and smaller.
     dividers: Vec<(egui::Id, egui::Key, egui::Key)>,
+    /// The Content tab's list, and a spot on the page to scroll into view next frame.
+    clist: ClistState,
+    page_scroll_to: Option<[f64; 4]>,
+}
+
+/// Which entries the Content list shows.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum ClistFilter {
+    #[default]
+    All,
+    Untagged,
+    Artifacts,
+}
+
+/// The Content list's entries, worked out again when the document changes.
+struct ClistCache {
+    rev: u64,
+    shapes: bool,
+    body: f64,
+    pages: Vec<Vec<crate::contentlist::Entry>>,
+    boxes: Vec<[f64; 4]>,
+}
+
+/// The Content tab's state: its entries, the pages and entries opened in it (entries by page and
+/// first item), what it shows, its
+/// one Tab stop and the row an arrow key moved to (focused next frame), the entry outlined on
+/// the page, and the tag it last followed from the tag tree.
+#[derive(Default)]
+struct ClistState {
+    cache: Option<ClistCache>,
+    open: HashSet<usize>,
+    parts: HashSet<(usize, usize)>,
+    filter: ClistFilter,
+    shapes: bool,
+    stop: Option<egui::Id>,
+    focus: Option<egui::Id>,
+    mark: Option<(usize, [f64; 4])>,
+    followed: Option<ObjectId>,
+    /// The chosen entries (page, first item), where a Shift run starts, and where the last
+    /// tagging ended (the list moves on from there).
+    sel: Vec<(usize, usize)>,
+    anchor: Option<(usize, usize)>,
+    after_tag: Option<(usize, usize)>,
+}
+
+/// What a quick key in the Content list tags its entries as.
+#[derive(Clone, Copy)]
+enum QuickTag {
+    Role(&'static str),
+    List,
+    Artifact,
 }
 
 /// A panel shown empty, holding its place on the screen, to be filled later with `fill`: its
@@ -269,7 +323,7 @@ fn keep_height(ctx: &egui::Context, h: &mut f32, measured: f32) {
 }
 
 fn preview_divider_id() -> egui::Id {
-    egui::Id::new("tagcraft-preview-divider")
+    egui::Id::unique("tagcraft-preview-divider")
 }
 
 /// The open Preview's divider, along the top edge of `rect` (the Preview's content): dragged, or
@@ -335,6 +389,8 @@ const MAX_ZOOM: f32 = 3.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Place {
+    /// Where the content belongs among what is already tagged (see contentlist.rs).
+    ReadingOrder,
     InsideSelected,
     AfterSelected,
     EndOfDocument,
@@ -409,6 +465,8 @@ impl App {
             preview_h: 220.0,
             search_h: 44.0,
             dividers: vec![],
+            clist: ClistState { open: [0].into(), ..Default::default() },
+            page_scroll_to: None,
         };
         match open {
             Some(p) => app.open_path(p),
@@ -434,6 +492,7 @@ impl App {
                 }
                 "tags" => self.show_tags = true,
                 "settings" => self.right = RightTab::Settings,
+                "contentlist" => self.right = RightTab::Content,
                 "rolemap" => self.right = RightTab::Rolemap,
                 "dests" => self.right = RightTab::Destinations,
                 "preview" => self.preview_open = true,
@@ -513,7 +572,7 @@ impl App {
                 "tagregion" => {
                     self.ribbon = RibbonTab::Viewer;
                     self.tag_tool = true;
-                    self.dialog = Some(Dialog::TagRegion { page: self.page, rect: [50.0, 390.0, 420.0, 420.0], s: "P".into(), artifact: false, place: Place::EndOfDocument });
+                    self.dialog = Some(Dialog::TagRegion { page: self.page, rect: [50.0, 390.0, 420.0, 420.0], s: "P".into(), artifact: false, place: Place::EndOfDocument, items: None });
                 }
                 "insert" => {
                     let target = self.selected.last().copied();
@@ -555,6 +614,7 @@ impl App {
                 self.doc = Some(d);
                 self.settings.loaded = false;
                 self.rolemap_rows = None;
+                self.clist = ClistState { open: [0].into(), filter: self.clist.filter, shapes: self.clist.shapes, ..Default::default() };
                 self.run_checks();
             }
             Err(e) => {
@@ -1999,7 +2059,7 @@ impl App {
         egui::Panel::right("righttabs").resizable(false).exact_size(28.0).frame(egui::Frame::NONE.fill(pal().ribbon)).show(ui, |ui| {
             ui.add_space(6.0);
             // one Tab stop, on the selected tab; the arrow keys, Home and End choose another
-            let tabs = [(RightTab::Properties, "Properties"), (RightTab::Settings, "Settings"), (RightTab::Checker, "Checker"), (RightTab::Rolemap, "Rolemap"), (RightTab::Destinations, "Destinations")];
+            let tabs = [(RightTab::Properties, "Properties"), (RightTab::Content, "Content"), (RightTab::Settings, "Settings"), (RightTab::Checker, "Checker"), (RightTab::Rolemap, "Rolemap"), (RightTab::Destinations, "Destinations")];
             let current = tabs.iter().position(|(t, _)| *t == self.right).unwrap_or(0);
             let group = crate::keys::Roving::new(egui::Id::unique("right-tabs"), tabs.len(), current);
             // scrolls when large text makes the tabs taller than the window (the focused tab is
@@ -2042,6 +2102,7 @@ impl App {
             ui.add_space(4.0);
             let title = match self.right {
                 RightTab::Properties => "Properties",
+                RightTab::Content => "Content",
                 RightTab::Settings => "Settings",
                 RightTab::Checker => "Checker",
                 RightTab::Rolemap => "Rolemap",
@@ -2058,12 +2119,16 @@ impl App {
                 self.checker(ui);
                 return;
             }
+            if self.right == RightTab::Content {
+                self.content_list(ui);
+                return;
+            }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.right {
                 RightTab::Properties => self.properties(ui),
                 RightTab::Rolemap => self.rolemap(ui),
                 RightTab::Settings => self.settings_panel(ui),
                 RightTab::Destinations => self.destinations(ui),
-                RightTab::Checker => {}
+                RightTab::Checker | RightTab::Content => {}
             });
         });
     }
@@ -2593,6 +2658,552 @@ impl App {
 
     // ---------- bottom: the Preview strip ----------
 
+    /// The Content tab: every page's content as a list, read, chosen and tagged with the
+    /// keyboard (see contentlist.rs). It is one Tab stop and uses the tag tree's keys: Up and
+    /// Down, Home and End, Right opens a page or an entry's lines, Left closes it or goes up.
+    /// Space chooses an entry, Ctrl+Space adds or takes one out, Shift with Up or Down chooses a
+    /// run. Enter opens Tag as… for the chosen entries (on a tagged entry with nothing chosen, it
+    /// selects its tag in the tag tree); 1 to 6, P, L, F and A tag them at once.
+    fn content_list(&mut self, ui: &mut egui::Ui) {
+        use crate::contentlist::{self as cl, State, What};
+        let Some(d) = &self.doc else { return };
+        if self.clist.cache.as_ref().map(|c| c.rev != self.rev || c.shapes != self.clist.shapes).unwrap_or(true) {
+            let o = cl::owners(d);
+            let pages = (0..d.pages.len()).map(|p| cl::page_entries(d, p, &o, self.clist.shapes)).collect();
+            let boxes = (0..d.pages.len()).map(|p| cl::page_box(d, p)).collect();
+            self.clist.cache = Some(ClistCache { rev: self.rev, shapes: self.clist.shapes, body: cl::body_size(d), pages, boxes });
+        }
+        let names = ["All content", "Untagged content", "Artifacts"];
+        ui.horizontal(|ui| {
+            caption(ui, "Show");
+            let mut f = self.clist.filter;
+            let cb = egui::ComboBox::from_id_salt("clist-filter").selected_text(names[f as usize]).show_ui(ui, |ui| {
+                ui.selectable_value(&mut f, ClistFilter::All, names[0]);
+                ui.selectable_value(&mut f, ClistFilter::Untagged, names[1]);
+                ui.selectable_value(&mut f, ClistFilter::Artifacts, names[2]);
+            });
+            name_widget(ui, &cb.response, "Show");
+            self.clist.filter = f;
+        });
+        ui.checkbox(&mut self.clist.shapes, "List lines and shapes").on_hover_text("Show drawn lines and shapes where they come, instead of as one entry per page");
+        ui.separator();
+        let c = self.clist.cache.as_ref().unwrap();
+        let n = c.pages.len();
+        let filter = self.clist.filter;
+        let keep = |e: &cl::Entry| match filter {
+            ClistFilter::All => true,
+            ClistFilter::Untagged => e.state.untagged(),
+            ClistFilter::Artifacts => e.state == State::Artifact,
+        };
+        // an entry's rows inside it: its lines, or for a single line its pieces
+        let parts_of = |e: &cl::Entry| -> Vec<Vec<usize>> {
+            if e.lines.len() > 1 {
+                e.lines.clone()
+            } else if e.what == What::Text {
+                let pc = &d.content[e.page];
+                let pieces: Vec<Vec<usize>> = e.items.iter().filter(|i| !pc.items[**i].text.trim().is_empty()).map(|i| vec![*i]).collect();
+                if pieces.len() > 1 { pieces } else { vec![] }
+            } else {
+                vec![]
+            }
+        };
+        // entries are known by their page and first item, which stay the same when content
+        // around them is tagged
+        let key = |e: &cl::Entry| (e.page, e.items[0]);
+        let page_id = |p: usize| egui::Id::unique(("clist-page", p));
+        let entry_id = |k: (usize, usize)| egui::Id::unique(("clist-entry", k));
+        // after tagging: on to the next untagged entry (or the tagged one, when none is left)
+        if let Some((p, it)) = self.clist.after_tag.take() {
+            let next = (p..n).find_map(|q| c.pages[q].iter().find(|e| keep(e) && e.state.untagged() && (q > p || e.items[0] > it)).map(key));
+            let here = c.pages.get(p).and_then(|es| es.iter().find(|e| e.items.contains(&it)).map(key));
+            if let Some(k) = next.or(here) {
+                self.clist.open.insert(k.0);
+                self.clist.focus = Some(entry_id(k));
+                self.clist.stop = Some(entry_id(k));
+                // a dialog that closed gives focus back to where it was opened: here instead
+                if self.focus_back.is_some() {
+                    self.focus_back = Some((entry_id(k), 2));
+                }
+            }
+        }
+        // follow the tag chosen in the tag tree: the list's Tab stop moves to its first entry
+        let primary = self.selected.last().copied();
+        let mut follow: Option<egui::Id> = None;
+        if primary != self.clist.followed {
+            self.clist.followed = primary;
+            if let Some(t) = primary {
+                let under = |e: ObjectId| {
+                    let mut cur = Some(e);
+                    for _ in 0..400 {
+                        match cur {
+                            Some(x) if x == t => return true,
+                            Some(x) => cur = d.tree.nodes.get(&x).and_then(|n| n.parent),
+                            None => break,
+                        }
+                    }
+                    false
+                };
+                if let Some(k) = (0..n).find_map(|p| c.pages[p].iter().find(|e| keep(e) && matches!(e.state, State::Tagged(x) if under(x))).map(key)) {
+                    self.clist.open.insert(k.0);
+                    self.clist.stop = Some(entry_id(k));
+                    follow = Some(entry_id(k));
+                }
+            }
+        }
+        // the rows showing
+        struct CRow {
+            page: usize,
+            entry: Option<usize>,
+            part: Option<Vec<usize>>,
+            depth: usize,
+            id: egui::Id,
+            parent: Option<egui::Id>,
+            expandable: bool,
+            open: bool,
+        }
+        let mut rows: Vec<CRow> = vec![];
+        for p in 0..n {
+            let open = self.clist.open.contains(&p);
+            rows.push(CRow { page: p, entry: None, part: None, depth: 0, id: page_id(p), parent: None, expandable: true, open });
+            if !open {
+                continue;
+            }
+            for (i, e) in c.pages[p].iter().enumerate().filter(|(_, e)| keep(e)) {
+                let parts = parts_of(e);
+                let eopen = !parts.is_empty() && self.clist.parts.contains(&key(e));
+                let eid = entry_id(key(e));
+                rows.push(CRow { page: p, entry: Some(i), part: None, depth: 1, id: eid, parent: Some(page_id(p)), expandable: !parts.is_empty(), open: eopen });
+                if eopen {
+                    for (j, part) in parts.into_iter().enumerate() {
+                        rows.push(CRow { page: p, entry: Some(i), part: Some(part), depth: 2, id: egui::Id::unique(("clist-part", key(e), j)), parent: Some(eid), expandable: false, open: false });
+                    }
+                }
+            }
+        }
+        let ids: Vec<egui::Id> = rows.iter().map(|r| r.id).collect();
+        // the entry a row belongs to (a line inside an entry belongs to it), by key
+        let row_key = |r: &CRow| r.entry.map(|i| key(&c.pages[r.page][i]));
+        let row_h = 20.0;
+        let focus_idx = self.clist.focus.and_then(|f| ids.iter().position(|i| *i == f));
+        let scroll_idx = follow.and_then(|f| ids.iter().position(|i| *i == f)).or(focus_idx);
+        // the list, with room under it for the buttons
+        let list_h = (ui.available_height() - 64.0).max(80.0);
+        let mut sa = egui::ScrollArea::both().auto_shrink([false, false]).max_height(list_h).id_salt("clist-scroll");
+        if let Some(i) = scroll_idx {
+            sa = sa.vertical_scroll_offset((i as f32 * (row_h + ui.spacing().item_spacing.y) - 120.0).max(0.0));
+        }
+        enum Act {
+            Toggle(usize),
+            TogglePart((usize, usize)),
+            Focused(usize, Option<[f64; 4]>),
+            SelectTag(ObjectId),
+            Choose((usize, usize)),
+            ChooseToggle((usize, usize)),
+            ChooseRun(usize, usize),
+            /// a run worked out: its entries, and where it started
+            ChooseKeys(Vec<(usize, usize)>, Option<(usize, usize)>),
+            TagAs(Vec<(usize, usize)>),
+            Quick(Vec<(usize, usize)>, QuickTag),
+        }
+        let mut acts: Vec<Act> = vec![];
+        let stop_pref = self.clist.stop.filter(|s| ids.contains(s));
+        let mut new_stop: Option<egui::Id> = None;
+        let mut new_focus: Option<egui::Id> = None;
+        let pending_focus = self.clist.focus;
+        let chosen = &self.clist.sel;
+        // what a key acts on: the chosen entries, else the one with focus
+        let targets = |k: Option<(usize, usize)>| if chosen.is_empty() { k.into_iter().collect::<Vec<_>>() } else { chosen.clone() };
+        ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::Tree).accessibility_label("Page content"), |ui| {
+            sa.show_rows(ui, row_h, rows.len(), |ui, range| {
+                let stop = stop_pref.filter(|s| ids[range.clone()].contains(s)).or_else(|| ids.get(range.start).copied());
+                for j in range {
+                    let row = &rows[j];
+                    let width = ui.available_width();
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
+                    let sense = if Some(row.id) == stop || pending_focus == Some(row.id) { Sense::click() } else { Sense::CLICK };
+                    let resp = ui.interact(rect, row.id, sense);
+                    if pending_focus == Some(row.id) {
+                        resp.request_focus();
+                        resp.scroll_to_me(None);
+                    }
+                    let entry = row.entry.map(|i| &c.pages[row.page][i]);
+                    let rk = row_key(row);
+                    let selected = row.part.is_none() && rk.is_some_and(|k| chosen.contains(&k));
+                    // what it says
+                    let label = match (entry, &row.part) {
+                        (None, _) => {
+                            let es = &c.pages[row.page];
+                            let untagged = es.iter().filter(|e| e.state.untagged()).count();
+                            let items = if es.len() == 1 { "1 item".to_string() } else { format!("{} items", es.len()) };
+                            let un = if es.is_empty() { String::new() } else if untagged == 0 { ", none untagged".to_string() } else { format!(", {untagged} untagged") };
+                            format!("Page {} of {n}: {items}{un}", row.page + 1)
+                        }
+                        (Some(e), None) => cl::label(d, e, c.body, &c.boxes[row.page]),
+                        (Some(_), Some(part)) => cl::items_text(d, row.page, part),
+                    };
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &label));
+                    let (level, expandable, open) = (row.depth, row.expandable, row.open);
+                    ui.ctx().accesskit_node_builder(resp.id, |node| {
+                        node.set_level(level);
+                        if expandable {
+                            node.set_expanded(open);
+                        }
+                        // only chosen entries say so, so the others don't all say "not selected"
+                        if selected {
+                            node.set_selected(true);
+                        }
+                    });
+                    if resp.gained_focus() {
+                        acts.push(Act::Focused(row.page, entry.map(|e| match &row.part {
+                            Some(part) => part.iter().fold(None, |r, i| Some(crate::content::union(r, d.content[row.page].items[*i].bbox))).unwrap_or(e.bbox),
+                            None => e.bbox,
+                        })));
+                    }
+                    // Enter and Space on a focused row also count as a click: the keys below do
+                    // their work, so such a click is left alone
+                    let mut key_used = false;
+                    if resp.has_focus() {
+                        use egui::{Key, Modifiers};
+                        new_stop = Some(row.id);
+                        crate::keys::claim_arrows(ui, row.id);
+                        let none = Modifiers::NONE;
+                        // with modifiers first: a key asked for with none also matches it with Shift
+                        let (shift_up, shift_down, ctrl_space, up, down, home, end, right, left, enter, space) = ui.input_mut(|i| (
+                            i.consume_key(Modifiers::SHIFT, Key::ArrowUp),
+                            i.consume_key(Modifiers::SHIFT, Key::ArrowDown),
+                            i.consume_key(Modifiers::COMMAND, Key::Space),
+                            i.consume_key(none, Key::ArrowUp),
+                            i.consume_key(none, Key::ArrowDown),
+                            i.consume_key(none, Key::Home),
+                            i.consume_key(none, Key::End),
+                            i.consume_key(none, Key::ArrowRight),
+                            i.consume_key(none, Key::ArrowLeft),
+                            i.consume_key(none, Key::Enter),
+                            i.consume_key(none, Key::Space),
+                        ));
+                        key_used = enter || space || ctrl_space;
+                        let quick = ui.input_mut(|i| {
+                            let keys = [(Key::Num1, QuickTag::Role("H1")), (Key::Num2, QuickTag::Role("H2")), (Key::Num3, QuickTag::Role("H3")), (Key::Num4, QuickTag::Role("H4")), (Key::Num5, QuickTag::Role("H5")), (Key::Num6, QuickTag::Role("H6")), (Key::P, QuickTag::Role("P")), (Key::F, QuickTag::Role("Figure")), (Key::L, QuickTag::List), (Key::A, QuickTag::Artifact)];
+                            keys.into_iter().find(|(k, _)| i.consume_key(none, *k)).map(|(_, q)| q)
+                        });
+                        let at = |k: usize| ids.get(k).copied();
+                        if up && j > 0 {
+                            new_focus = at(j - 1);
+                        }
+                        if down {
+                            new_focus = at(j + 1);
+                        }
+                        if home {
+                            new_focus = at(0);
+                        }
+                        if end {
+                            new_focus = at(ids.len().saturating_sub(1));
+                        }
+                        let toggle = |acts: &mut Vec<Act>| match rk {
+                            None => acts.push(Act::Toggle(row.page)),
+                            Some(k) => acts.push(Act::TogglePart(k)),
+                        };
+                        if right && row.expandable {
+                            if row.open {
+                                new_focus = at(j + 1);
+                            } else {
+                                toggle(&mut acts);
+                            }
+                        }
+                        if left {
+                            if row.expandable && row.open {
+                                toggle(&mut acts);
+                            } else if let Some(p) = row.parent {
+                                new_focus = Some(p);
+                            }
+                        }
+                        // Shift+Up/Down: choose the entries from here to the next one up or down
+                        let step = if shift_down { Some(true) } else if shift_up { Some(false) } else { None };
+                        if let Some(dn) = step {
+                            let mut k = j;
+                            loop {
+                                k = if dn { k + 1 } else { match k.checked_sub(1) { Some(x) => x, None => break } };
+                                match rows.get(k) {
+                                    Some(r) if r.entry.is_some() && r.part.is_none() => {
+                                        new_focus = Some(r.id);
+                                        acts.push(Act::ChooseRun(j, k));
+                                        break;
+                                    }
+                                    Some(_) => continue,
+                                    None => break,
+                                }
+                            }
+                        }
+                        if let Some(k) = rk {
+                            if space {
+                                acts.push(Act::Choose(k));
+                            }
+                            if ctrl_space {
+                                acts.push(Act::ChooseToggle(k));
+                            }
+                            if let Some(q) = quick {
+                                acts.push(Act::Quick(targets(Some(k)), q));
+                            }
+                        }
+                        if enter {
+                            match (entry.map(|e| e.state), chosen.is_empty()) {
+                                (None, _) => acts.push(Act::Toggle(row.page)),
+                                (Some(State::Tagged(t)), true) => acts.push(Act::SelectTag(t)),
+                                _ => acts.push(Act::TagAs(targets(rk))),
+                            }
+                        }
+                    }
+                    if resp.clicked() && !key_used {
+                        resp.request_focus();
+                        match rk {
+                            None => acts.push(Act::Toggle(row.page)),
+                            Some(k) => {
+                                let m = ui.input(|i| i.modifiers);
+                                if m.command {
+                                    acts.push(Act::ChooseToggle(k));
+                                } else if m.shift {
+                                    if let Some(a) = self.clist.anchor.and_then(|a| rows.iter().position(|r| row_key(r) == Some(a) && r.part.is_none())) {
+                                        acts.push(Act::ChooseRun(a, j));
+                                    }
+                                } else {
+                                    acts.push(Act::Choose(k));
+                                }
+                            }
+                        }
+                    }
+                    if resp.double_clicked() {
+                        if let Some(k) = rk {
+                            acts.push(Act::TagAs(targets(Some(k))));
+                        }
+                    }
+                    // drawing
+                    let pl = pal();
+                    let p = ui.painter_at(rect);
+                    if selected {
+                        p.rect_filled(rect, CornerRadius::same(2), pl.sel_bg);
+                    } else if resp.hovered() || resp.has_focus() {
+                        p.rect_filled(rect, CornerRadius::same(2), pl.hover_bg);
+                    }
+                    if resp.has_focus() {
+                        p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(2.0, if selected { pl.sel_focus } else { pl.focus }), StrokeKind::Inside);
+                    }
+                    let ink = |col: Color32| if selected { pl.sel_ink } else { col };
+                    let x0 = rect.min.x + 4.0 + row.depth as f32 * 14.0;
+                    if row.expandable {
+                        p.text(Pos2::new(x0 + 5.0, rect.center().y), Align2::CENTER_CENTER, if row.open { "▾" } else { "▸" }, FontId::proportional(13.0), ink(pl.ink));
+                    }
+                    let mut x = x0 + 16.0;
+                    let text = match (entry, &row.part) {
+                        (None, _) => RichText::new(label.clone()).strong(),
+                        (Some(e), None) => {
+                            let (badge, col) = match e.state {
+                                State::Tagged(t) => {
+                                    let n = &d.tree.nodes[&t];
+                                    (n.s.clone(), type_color(n.role()))
+                                }
+                                State::Artifact => ("⊘".to_string(), pl.soft),
+                                _ => ("○".to_string(), pl.warn),
+                            };
+                            let col = if selected && pl.high_contrast { pl.sel_ink } else { col };
+                            let g = p.layout_no_wrap(badge, FontId::proportional(12.0), col);
+                            p.galley(Pos2::new(x, rect.center().y - g.size().y / 2.0), g.clone(), col);
+                            x += g.size().x + 6.0;
+                            let words = match e.what {
+                                What::Text if e.unreadable => "(text that can't be read)".to_string(),
+                                What::Text => e.text.clone(),
+                                What::Picture => "Picture".to_string(),
+                                What::Shapes(k) => if k == 1 { "1 line or shape".to_string() } else { format!("{k} lines and shapes") },
+                            };
+                            if e.what == What::Text { RichText::new(words) } else { RichText::new(words).italics() }
+                        }
+                        (Some(_), Some(part)) => RichText::new(cl::items_text(d, row.page, part)),
+                    };
+                    let galley = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Truncate), (rect.max.x - x - 4.0).max(10.0), egui::TextStyle::Body);
+                    p.galley(Pos2::new(x, rect.center().y - galley.size().y / 2.0), galley, ink(ui.visuals().text_color()));
+                }
+            });
+        });
+        // the buttons, for the chosen entries (else the one with focus)
+        let focus_key = self.clist.stop.and_then(|s| rows.iter().find(|r| r.id == s)).and_then(row_key);
+        let count = if chosen.is_empty() { usize::from(focus_key.is_some()) } else { chosen.len() };
+        ui.separator();
+        let chosen_words = match chosen.len() {
+            0 => "Nothing chosen: the buttons act on the entry with focus.".to_string(),
+            1 => "1 entry chosen.".to_string(),
+            k => format!("{k} entries chosen."),
+        };
+        ui.label(RichText::new(chosen_words).small());
+        ui.horizontal(|ui| {
+            if ui.add_enabled(count > 0, egui::Button::new("Tag as…")).on_hover_text("Tag the chosen entries (Enter)").clicked() {
+                acts.push(Act::TagAs(targets(focus_key)));
+            }
+            if ui.add_enabled(count > 0, egui::Button::new("Mark as artifact")).on_hover_text("For decoration, page numbers, running headers and footers (A)").clicked() {
+                acts.push(Act::Quick(targets(focus_key), QuickTag::Artifact));
+            }
+        });
+        if new_stop.is_some() {
+            self.clist.stop = new_stop;
+        }
+        self.clist.focus = new_focus;
+        // a Shift run goes from the anchor (else where it started) to where it ends
+        let anchor_row = self.clist.anchor.and_then(|a| rows.iter().position(|r| r.part.is_none() && row_key(r) == Some(a)));
+        let acts: Vec<Act> = acts.into_iter().map(|a| match a {
+            Act::ChooseRun(from, to) => {
+                let start = anchor_row.unwrap_or(from);
+                let (a, b) = (start.min(to), start.max(to));
+                Act::ChooseKeys(rows[a..=b].iter().filter(|r| r.part.is_none()).filter_map(row_key).collect(), row_key(&rows[from]))
+            }
+            other => other,
+        }).collect();
+        for a in acts {
+            match a {
+                Act::Toggle(p) => {
+                    if !self.clist.open.remove(&p) {
+                        self.clist.open.insert(p);
+                    }
+                }
+                Act::TogglePart(k) => {
+                    if !self.clist.parts.remove(&k) {
+                        self.clist.parts.insert(k);
+                    }
+                }
+                Act::Focused(p, mark) => {
+                    self.clist.mark = mark.map(|b| (p, b));
+                    if self.page != p {
+                        self.set_page(p);
+                    }
+                    self.page_scroll_to = mark;
+                }
+                Act::SelectTag(t) => {
+                    self.clist.followed = Some(t);
+                    self.select(t);
+                    self.right = RightTab::Content;
+                    let s = self.doc.as_ref().and_then(|d| d.tree.nodes.get(&t)).map(|n| n.s.clone()).unwrap_or_default();
+                    self.set_status(format!("{s} tag selected in the tag tree."));
+                }
+                Act::Choose(k) => {
+                    self.clist.sel = vec![k];
+                    self.clist.anchor = Some(k);
+                    self.set_status("Chosen: 1 entry.");
+                }
+                Act::ChooseToggle(k) => {
+                    let added = if let Some(i) = self.clist.sel.iter().position(|x| *x == k) {
+                        self.clist.sel.remove(i);
+                        false
+                    } else {
+                        self.clist.sel.push(k);
+                        true
+                    };
+                    self.clist.anchor = Some(k);
+                    let n = self.clist.sel.len();
+                    let total = if n == 1 { "1 entry chosen".to_string() } else { format!("{n} entries chosen") };
+                    self.set_status(format!("{}: {total}.", if added { "Added" } else { "Taken out" }));
+                }
+                Act::ChooseRun(..) => {}
+                Act::ChooseKeys(keys, start) => {
+                    self.clist.sel = keys;
+                    if self.clist.anchor.is_none() {
+                        self.clist.anchor = start;
+                    }
+                    let n = self.clist.sel.len();
+                    self.set_status(if n == 1 { "1 entry chosen.".to_string() } else { format!("{n} entries chosen.") });
+                }
+                Act::TagAs(keys) => self.clist_tag_dialog(keys),
+                Act::Quick(keys, q) => self.clist_tag(keys, q),
+            }
+        }
+    }
+
+    /// The Content list's entries with these keys (page, first item), in list order.
+    fn clist_entries(&self, keys: &[(usize, usize)]) -> Vec<crate::contentlist::Entry> {
+        let Some(c) = &self.clist.cache else { return vec![] };
+        let mut out: Vec<crate::contentlist::Entry> = keys.iter().filter_map(|(p, it)| c.pages.get(*p).and_then(|es| es.iter().find(|e| e.items[0] == *it)).cloned()).collect();
+        out.sort_by_key(|e| (e.page, e.items[0]));
+        out.dedup_by_key(|e| (e.page, e.items[0]));
+        out
+    }
+
+    /// The chosen entries' page and items, or why they can't be tagged together.
+    fn clist_items(&self, keys: &[(usize, usize)]) -> Result<(usize, Vec<crate::contentlist::Entry>), String> {
+        let es = self.clist_entries(keys);
+        let Some(first) = es.first() else { return Err("Choose an entry first.".into()) };
+        let page = first.page;
+        if es.iter().any(|e| e.page != page) {
+            return Err("Choose content on one page at a time: tag each page's part on its own.".into());
+        }
+        if es.iter().all(|e| e.state == crate::contentlist::State::Artifact) {
+            return Err("That is an artifact. To tag it, take the artifact off first: Remove Artifacts on the Content tab of the ribbon.".into());
+        }
+        Ok((page, es))
+    }
+
+    fn clist_tag_dialog(&mut self, keys: Vec<(usize, usize)>) {
+        match self.clist_items(&keys) {
+            Err(e) => self.set_status(e),
+            Ok((page, es)) => {
+                let items: Vec<usize> = es.iter().flat_map(|e| e.items.iter().copied()).collect();
+                let rect = es.iter().fold(None, |r, e| Some(crate::content::union(r, e.bbox))).unwrap_or([0.0; 4]);
+                self.dialog = Some(Dialog::TagRegion { page, rect, s: "P".into(), artifact: false, place: Place::ReadingOrder, items: Some(items) });
+            }
+        }
+    }
+
+    /// Tags the chosen entries at once (a quick key): in reading order, then on to the next
+    /// untagged entry.
+    fn clist_tag(&mut self, keys: Vec<(usize, usize)>, how: QuickTag) {
+        let (page, es) = match self.clist_items(&keys) {
+            Ok(x) => x,
+            Err(e) => return self.set_status(e),
+        };
+        let mut items: Vec<usize> = es.iter().flat_map(|e| e.items.iter().copied()).collect();
+        items.sort_unstable();
+        items.dedup();
+        let (first, last) = (items[0], *items.last().unwrap());
+        let shapes = self.clist.shapes;
+        let Some(d) = self.doc.as_mut() else { return };
+        let (target, pos) = crate::contentlist::reading_order_place(d, page, first);
+        let result = match how {
+            QuickTag::Role(s) => d.tag_items(page, &items, s, false, target, pos),
+            QuickTag::Artifact => d.tag_items(page, &items, "", true, None, InsertPos::Inside),
+            QuickTag::List => {
+                let lines: Vec<Vec<usize>> = es.iter().flat_map(|e| if e.lines.len() > 1 { e.lines.clone() } else { vec![e.items.clone()] }).collect();
+                d.tag_list(page, &lines, target, pos)
+            }
+        };
+        match result {
+            Ok((id, _)) => {
+                let what = match how {
+                    QuickTag::Role(s) => format!("Tagged as {s}."),
+                    QuickTag::Artifact => "Marked as an artifact.".to_string(),
+                    QuickTag::List => format!("Tagged as a list of {} items.", es.iter().map(|e| e.lines.len().max(1)).sum::<usize>()),
+                };
+                self.after_clist_tag(page, last, id, shapes, what);
+            }
+            Err(e) => self.set_status(if e == crate::model::NOTHING_TO_TAG { "Nothing here can be tagged.".to_string() } else { e }),
+        }
+    }
+
+    /// After content was tagged from the Content list (or its dialog): the new tag is selected
+    /// in the tag tree, nothing is chosen any more, the list moves on to the next untagged entry,
+    /// and the result is announced with how much is left untagged on the page.
+    fn after_clist_tag(&mut self, page: usize, last: usize, id: Option<ObjectId>, shapes: bool, what: String) {
+        if let Some(id) = id {
+            self.selected = vec![id];
+            self.scroll_tree_to = Some(id);
+        }
+        self.clist.followed = id;
+        self.clist.sel.clear();
+        self.clist.anchor = None;
+        self.clist.after_tag = Some((page, last));
+        let left = self.doc.as_ref().map(|d| crate::contentlist::page_entries(d, page, &crate::contentlist::owners(d), shapes).iter().filter(|e| e.state.untagged()).count()).unwrap_or(0);
+        let left = match left {
+            0 => "Nothing left untagged on this page.".to_string(),
+            1 => "1 untagged entry left on this page.".to_string(),
+            k => format!("{k} untagged entries left on this page."),
+        };
+        self.changed(format!("{what} {left}"));
+    }
+
     fn bottom_panel(&mut self, ui: &mut egui::Ui, rect: Rect) {
         if !self.preview_open {
             let mut open = false;
@@ -2973,6 +3584,9 @@ impl App {
     }
 
     fn page_view(&mut self, ui: &mut egui::Ui) {
+        let scroll_to = self.page_scroll_to.take();
+        let mark = self.clist.mark.filter(|_| self.right == RightTab::Content);
+        let chosen: Vec<(usize, [f64; 4])> = if self.right == RightTab::Content { self.clist_entries(&self.clist.sel).iter().map(|e| (e.page, e.bbox)).collect() } else { vec![] };
         egui::CentralPanel::default_margins().frame(egui::Frame::NONE.fill(pal().canvas)).show(ui, |ui| {
             let Some(d) = &self.doc else {
                 ui.vertical_centered(|ui| {
@@ -3038,6 +3652,9 @@ impl App {
                 let total = Vec2::new(size.x.max(ui.available_width()), size.y + 24.0);
                 let (outer, _) = ui.allocate_exact_size(total, Sense::hover());
                 let rect = Rect::from_min_size(Pos2::new(outer.center().x - size.x / 2.0, outer.min.y + 12.0), size);
+                if let Some(b) = scroll_to {
+                    ui.scroll_to_rect(geom.rect(rect, b).expand(30.0), Some(egui::Align::Center));
+                }
                 let resp = ui.interact(rect, ui.scope_id().with("page"), if self.tag_tool { Sense::click_and_drag() } else { Sense::click() });
                 {
                     let sel = self.selected.last().and_then(|s| d.tree.nodes.get(s)).map(|n| format!(" Selected tag: {}.", n.s)).unwrap_or_default();
@@ -3095,6 +3712,18 @@ impl App {
                         painter.rect_stroke(r, 2.0, Stroke::new(2.0, crate::look::PAGE_MARK), StrokeKind::Outside);
                     }
                 }
+                // the Content list's chosen entries, and the one with focus
+                for (cp, b) in &chosen {
+                    if *cp == page {
+                        painter.rect_filled(geom.rect(rect, *b).expand(2.0), 2.0, crate::look::PAGE_MARK.gamma_multiply(0.16));
+                    }
+                }
+                if let Some((mp, b)) = mark {
+                    if mp == page {
+                        let r = geom.rect(rect, b).expand(3.0);
+                        painter.rect_stroke(r, 2.0, Stroke::new(2.5, crate::look::PAGE_MARK), StrokeKind::Outside);
+                    }
+                }
                 if let Some(hv) = self.hover_elem {
                     if !self.selected.contains(&hv) {
                         if let Some(b) = d.element_boxes(hv).get(&page) {
@@ -3114,7 +3743,7 @@ impl App {
             });
             self.hover_elem = hover_at.and_then(|(x, y)| d.element_at(page, x, y));
             if let Some(r) = region {
-                self.dialog = Some(Dialog::TagRegion { page, rect: r, s: "P".into(), artifact: false, place: if self.selected.is_empty() { Place::EndOfDocument } else { Place::AfterSelected } });
+                self.dialog = Some(Dialog::TagRegion { page, rect: r, s: "P".into(), artifact: false, place: if self.selected.is_empty() { Place::EndOfDocument } else { Place::AfterSelected }, items: None });
             }
             if let Some((x, y)) = clicked_at {
                 match d.element_at(page, x, y) {
@@ -3738,10 +4367,19 @@ impl App {
                         }
                     });
                 }
-                Dialog::TagRegion { page, rect, s, artifact, place } => {
+                Dialog::TagRegion { page, rect, s, artifact, place, items } => {
                     let sel = self.selected.last().copied();
                     let sel_name = sel.and_then(|i| self.doc.as_ref().and_then(|d| d.tree.nodes.get(&i)).map(|n| n.s.clone()));
-                    ui.label("Tag the content inside the box you drew.");
+                    match items {
+                        None => ui.label("Tag the content inside the box you drew."),
+                        Some(its) => {
+                            let text = self.doc.as_ref().and_then(|d| d.content.get(*page)).map(|pc| its.iter().map(|i| pc.items[*i].text.as_str()).collect::<String>()).unwrap_or_default();
+                            let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                            let short = if text.chars().count() > 80 { format!("{}…", text.chars().take(80).collect::<String>()) } else { text };
+                            let what = if short.is_empty() { "Tag the chosen content.".to_string() } else { format!("Tag the chosen content: \u{201c}{short}\u{201d}") };
+                            ui.label(what)
+                        }
+                    };
                     radio_group(ui, "Tag or artifact", |ui| {
                         ui.radio_value(artifact, false, "Tag it as a structure element");
                         ui.radio_value(artifact, true, "Mark it as an artifact (decoration, headers, footers)");
@@ -3750,6 +4388,7 @@ impl App {
                         type_picker(ui, s, self.doc.as_ref());
                         ui.label("Put the new tag:");
                         radio_group(ui, "Put the new tag", |ui| {
+                        ui.radio_value(place, Place::ReadingOrder, "where it belongs in reading order");
                         ui.add_enabled_ui(sel.is_some(), |ui| {
                             ui.radio_value(place, Place::InsideSelected, format!("inside the selected tag{}", sel_name.as_ref().map(|n| format!(" ({n})")).unwrap_or_default()));
                             ui.radio_value(place, Place::AfterSelected, "after the selected tag");
@@ -3759,14 +4398,31 @@ impl App {
                         ui.label(RichText::new("Content that is already tagged moves into the new tag.").small());
                     }
                     if ok_cancel(ui, &mut keep) {
+                        let (pg, r, st, art, its) = (*page, *rect, s.clone(), *artifact, items.clone());
+                        // the items to tag: the chosen entries', else those the box touches
+                        let first = its.as_ref().and_then(|v| v.iter().min().copied()).or_else(|| {
+                            self.doc.as_ref().and_then(|d| d.content.get(pg)).and_then(|pc| pc.items.iter().position(|b| b.bbox[0] <= r[2] && b.bbox[2] >= r[0] && b.bbox[1] <= r[3] && b.bbox[3] >= r[1]))
+                        });
                         let (target, pos) = match (*place, sel) {
+                            (Place::ReadingOrder, _) => match (self.doc.as_ref(), first) {
+                                (Some(d), Some(f)) => crate::contentlist::reading_order_place(d, pg, f),
+                                _ => (None, InsertPos::Inside),
+                            },
                             (Place::InsideSelected, Some(t)) => (Some(t), InsertPos::Inside),
                             (Place::AfterSelected, Some(t)) => (Some(t), InsertPos::After),
                             _ => (None, InsertPos::Inside),
                         };
-                        let (pg, r, st, art) = (*page, *rect, s.clone(), *artifact);
+                        let shapes = self.clist.shapes;
                         if let Some(d) = self.doc.as_mut() {
-                            match d.tag_region(pg, r, &st, art, target, pos) {
+                            let result = match &its {
+                                Some(v) => d.tag_items(pg, v, &st, art, target, pos),
+                                None => d.tag_region(pg, r, &st, art, target, pos),
+                            };
+                            match result {
+                                Ok((id, _)) if its.is_some() => {
+                                    let last = its.as_ref().and_then(|v| v.iter().max().copied()).unwrap_or(0);
+                                    self.after_clist_tag(pg, last, id, shapes, if art { "Marked as an artifact.".to_string() } else { format!("Tagged as {st}.") });
+                                }
                                 Ok((id, n)) => {
                                     if let Some(id) = id {
                                         self.selected = vec![id];
@@ -3777,7 +4433,7 @@ impl App {
                                     }
                                     self.changed(if art { format!("{n} content objects marked as artifacts.") } else { format!("{n} content objects tagged as {st}.") });
                                 }
-                                Err(e) => next = Some(Dialog::Message { title: "Tag Selection".into(), text: e }),
+                                Err(e) => next = Some(Dialog::Message { title: "Tag Selection".into(), text: if e == crate::model::NOTHING_TO_TAG { "Nothing here can be tagged.".into() } else { e } }),
                             }
                         }
                     }

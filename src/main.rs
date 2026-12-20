@@ -10,6 +10,7 @@ mod check_captions;
 mod checks;
 mod checktree;
 mod content;
+mod contentlist;
 mod contrast;
 mod dump;
 mod extra;
@@ -52,6 +53,18 @@ fn main() -> eframe::Result {
                 let path = args.next().map(PathBuf::from).unwrap_or_default();
                 match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| model::PdfDoc::load(b, Some(path.clone()))) {
                     Ok(d) => print!("{}", dump::text(&d)),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                }
+                return Ok(());
+            }
+            "--content" => {
+                // what the Content list says, page by page
+                let path = args.next().map(PathBuf::from).unwrap_or_default();
+                match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| model::PdfDoc::load(b, Some(path.clone()))) {
+                    Ok(d) => print!("{}", contentlist::text(&d)),
                     Err(e) => {
                         eprintln!("{e}");
                         std::process::exit(1);

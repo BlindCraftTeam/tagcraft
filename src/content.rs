@@ -58,6 +58,9 @@ pub struct PageContent {
     pub by_mcid: BTreeMap<(Option<ObjectId>, i64), Vec<usize>>,
     /// MCIDs declared in the page stream (even if nothing is painted inside).
     pub declared: HashSet<(Option<ObjectId>, i64)>,
+    /// MCIDs declared on artifacts (some producers number their artifacts too): never
+    /// structure content, so not missing from the structure tree.
+    pub artifact_mcids: HashSet<(Option<ObjectId>, i64)>,
     pub parse_error: bool,
 }
 
@@ -93,7 +96,7 @@ impl PageContent {
 }
 
 /// Whether two text runs read as separate words: on another line, or with a visible gap.
-fn needs_space(a: &Item, b: &Item) -> bool {
+pub(crate) fn needs_space(a: &Item, b: &Item) -> bool {
     let h = (a.bbox[3] - a.bbox[1]).max(1.0);
     let overlap = a.bbox[3].min(b.bbox[3]) - a.bbox[1].max(b.bbox[1]);
     if overlap < h * 0.5 {
@@ -655,7 +658,10 @@ impl<'a> Interp<'a> {
                             o => {
                                 if let Some(v) = num_of(o) {
                                     x -= v / 1000.0 * fs * th;
-                                    if v < -250.0 && !text.ends_with(' ') {
+                                    // a gap of more than 0.16 em is a word space: kerning stays
+                                    // well inside that (measured on LaTeX and Word output, where
+                                    // kerning runs to about -0.1 em and word gaps from -0.2 em)
+                                    if v < -160.0 && !text.ends_with(' ') {
                                         text.push(' ');
                                     }
                                 }
@@ -753,6 +759,9 @@ impl<'a> Interp<'a> {
                     let in_art = self.in_artifact();
                     if let Some(i) = mcid {
                         self.out.declared.insert((stm, i));
+                        if artifact {
+                            self.out.artifact_mcids.insert((stm, i));
+                        }
                     }
                     self.out.sections.push(Section {
                         tag: tag.clone(),

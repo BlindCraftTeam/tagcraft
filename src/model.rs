@@ -117,6 +117,24 @@ pub enum InsertPos {
     Inside,
 }
 
+/// A list item's bullet or number: a bullet character, or a number, letter or roman numeral
+/// followed by "." or ")" or in brackets ("1.", "a)", "(iv)"). Numbers have three digits at
+/// most, so a year ending a sentence isn't taken for one.
+pub fn is_list_label(t: &str) -> bool {
+    let t = t.trim();
+    if t.chars().count() == 1 && "•◦▪▫‣⁃–-*·●○■□➢►✓✔".contains(t) {
+        return true;
+    }
+    let inner = t.strip_prefix('(').and_then(|x| x.strip_suffix(')')).or_else(|| t.strip_suffix('.')).or_else(|| t.strip_suffix(')'));
+    match inner {
+        Some(x) if !x.is_empty() && x.len() <= 5 => (x.len() <= 3 && x.chars().all(|c| c.is_ascii_digit())) || (x.chars().count() == 1 && x.chars().all(|c| c.is_ascii_alphabetic())) || x.chars().all(|c| "ivxlcIVXLC".contains(c)),
+        _ => false,
+    }
+}
+
+/// `tag_items`' error when none of the items can be tagged.
+pub const NOTHING_TO_TAG: &str = "Nothing that can be tagged was found.";
+
 pub struct PdfDoc {
     pub doc: Document,
     pub path: Option<PathBuf>,
@@ -881,20 +899,41 @@ impl PdfDoc {
     /// type `s` (placed relative to `target`) owns it all. With `artifact`, untagged content in
     /// the rectangle is marked as an artifact instead. Returns the new element and a count.
     pub fn tag_region(&mut self, page: usize, r: [f64; 4], s: &str, artifact: bool, target: Option<ObjectId>, pos: InsertPos) -> Result<(Option<ObjectId>, usize), String> {
-        use lopdf::content::{Content, Operation};
-        let pc = self.content.get(page).ok_or("No such page")?.clone();
+        let pc = self.content.get(page).ok_or("No such page")?;
         // as the original's Tag Selection (GetSelectionByFrame in its intersect mode): every
         // object whose bounds touch the box, even partly
         let inside = |b: &[f64; 4]| b[0] <= r[2] && b[2] >= r[0] && b[1] <= r[3] && b[3] >= r[1];
+        let items: Vec<usize> = pc.items.iter().enumerate().filter(|(_, it)| inside(&it.bbox)).map(|(i, _)| i).collect();
+        self.tag_items(page, &items, s, artifact, target, pos).map_err(|e| if e == NOTHING_TO_TAG { "Nothing that can be tagged was found in the selected area.".to_string() } else { e })
+    }
+
+    /// Tags page items (indices into the page's content items) as one new element `s`, or marks
+    /// them as artifacts: untagged items get marked content of their own, and items already
+    /// tagged move into the new element. Artifacts are left as they are. With no target the new
+    /// element goes at the end of the document.
+    pub fn tag_items(&mut self, page: usize, items: &[usize], s: &str, artifact: bool, target: Option<ObjectId>, pos: InsertPos) -> Result<(Option<ObjectId>, usize), String> {
+        if self.content.get(page).is_none() {
+            return Err("No such page".into());
+        }
+        self.snapshot();
+        let r = self.tag_items_inner(page, items, s, artifact, target, pos);
+        if r.is_err() {
+            self.undo.pop();
+        }
+        r
+    }
+
+    /// `tag_items` without an undo step of its own, for tools that make several elements at once.
+    pub(crate) fn tag_items_inner(&mut self, page: usize, items: &[usize], s: &str, artifact: bool, target: Option<ObjectId>, pos: InsertPos) -> Result<(Option<ObjectId>, usize), String> {
+        use lopdf::content::{Content, Operation};
+        let pc = self.content.get(page).ok_or("No such page")?.clone();
         let mut untagged: Vec<(usize, (usize, usize))> = vec![];
         let mut tagged: Vec<(usize, i64)> = vec![];
-        for (i, it) in pc.items.iter().enumerate() {
-            if !inside(&it.bbox) {
-                continue;
-            }
+        for &i in items {
+            let Some(it) = pc.items.get(i) else { continue };
             match (it.mcid, it.in_artifact, it.ops) {
                 (None, false, Some(o)) => untagged.push((i, o)),
-                (Some((None, m)), _, _) if !artifact => tagged.push((i, m)),
+                (Some((None, m)), false, _) if !artifact => tagged.push((i, m)),
                 _ => {}
             }
         }
@@ -911,9 +950,8 @@ impl PdfDoc {
         moved.sort();
         moved.dedup();
         if ranges.is_empty() && moved.is_empty() {
-            return Err("Nothing that can be tagged was found in the selected area.".into());
+            return Err(NOTHING_TO_TAG.into());
         }
-        self.snapshot();
         let page_id = self.pages[page];
         let mut next = pc.declared.iter().filter(|(st, _)| st.is_none()).map(|(_, m)| *m).max().map(|m| m + 1).unwrap_or(0);
         let mut new_mcids: Vec<(usize, i64)> = vec![];
@@ -974,8 +1012,11 @@ impl PdfDoc {
                 }
             }
         }
-        let tgt = target.or_else(|| self.tree.roots.first().copied());
-        let p = if target.is_none() && tgt.is_some() { InsertPos::Inside } else { pos };
+        let tgt = match target {
+            Some(t) => Some(t),
+            None => self.document_root(),
+        };
+        let p = if target.is_none() { InsertPos::Inside } else { pos };
         let id = self.insert_inner(tgt, p, s);
         let mut kids: Vec<(usize, i64)> = tagged.clone();
         kids.extend(new_mcids);
@@ -989,6 +1030,53 @@ impl PdfDoc {
         self.refresh_content();
         self.touched();
         Ok((Some(id), count))
+    }
+
+    /// Tags lines as a list: an L, with an LI for each line holding an LBody with the line's
+    /// content; a bullet or number that is a piece of its own ("•", "1.", "a)") becomes the LI's
+    /// Lbl. One undo step. Returns the L and how many content objects were tagged.
+    pub fn tag_list(&mut self, page: usize, lines: &[Vec<usize>], target: Option<ObjectId>, pos: InsertPos) -> Result<(Option<ObjectId>, usize), String> {
+        let pc = self.content.get(page).ok_or("No such page")?.clone();
+        let lines: Vec<Vec<usize>> = lines.iter().map(|l| l.iter().copied().filter(|i| pc.items.get(*i).is_some_and(|it| !it.text.trim().is_empty())).collect::<Vec<_>>()).filter(|l| !l.is_empty()).collect();
+        if lines.is_empty() {
+            return Err(NOTHING_TO_TAG.into());
+        }
+        self.snapshot();
+        let tgt = match target {
+            Some(t) => Some(t),
+            None => self.document_root(),
+        };
+        let p = if target.is_none() { InsertPos::Inside } else { pos };
+        let list = self.insert_inner(tgt, p, "L");
+        let mut count = 0;
+        for line in &lines {
+            let li = self.insert_inner(Some(list), InsertPos::Inside, "LI");
+            let (lbl, body) = match line.split_first() {
+                Some((first, rest)) if !rest.is_empty() && is_list_label(&pc.items[*first].text) => (Some(*first), rest.to_vec()),
+                _ => (None, line.clone()),
+            };
+            if let Some(l) = lbl {
+                count += self.tag_items_inner(page, &[l], "Lbl", false, Some(li), InsertPos::Inside).map(|r| r.1).unwrap_or(0);
+            }
+            count += self.tag_items_inner(page, &body, "LBody", false, Some(li), InsertPos::Inside).map(|r| r.1).unwrap_or(0);
+        }
+        self.refresh_content();
+        self.touched();
+        Ok((Some(list), count))
+    }
+
+    /// The element that holds the whole document, to add new elements at its end: the single
+    /// grouping element at the top (Document, Part, Sect…), or a new Document when there are no
+    /// tags yet. None when the top holds other elements: new ones then go at the top too.
+    pub(crate) fn document_root(&mut self) -> Option<ObjectId> {
+        match self.tree.roots.first() {
+            None => {
+                // insert_inner reads the tree again
+                Some(self.insert_inner(None, InsertPos::Inside, "Document"))
+            }
+            Some(r) if crate::checks::GROUPING_TYPES.contains(&self.tree.nodes[r].role()) => Some(*r),
+            Some(_) => None,
+        }
     }
 
     // ----- parent tree -----

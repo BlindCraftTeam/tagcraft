@@ -1,0 +1,482 @@
+//! The Content list: every page's content as a screen reader user moves through it, so content
+//! can be read, found and tagged from the keyboard instead of by drawing boxes on the page.
+//!
+//! Content comes in the file's order (the order the page draws it, which is the reading order
+//! most programs write). Untagged text is grouped into lines, since PDFs often store a word or a
+//! single letter as one piece; tagged text is grouped by its tag, so a tagged paragraph reads as
+//! one entry. Pictures are entries of their own. Drawn lines and shapes are many and seldom
+//! matter, so they're summed up in one entry per page unless asked for.
+
+use crate::content::{Item, Kind, PageContent};
+use crate::model::{Kid, PdfDoc};
+use lopdf::ObjectId;
+use std::collections::HashMap;
+
+/// What an entry's content is, as far as tagging goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Untagged,
+    /// Marked for the tag tree (it has an MCID) but no tag points to it.
+    Unowned,
+    Tagged(ObjectId),
+    Artifact,
+}
+
+impl State {
+    pub fn untagged(self) -> bool {
+        matches!(self, State::Untagged | State::Unowned)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    Text,
+    Picture,
+    /// Drawn lines and shapes: how many.
+    Shapes(usize),
+}
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub page: usize,
+    pub what: What,
+    pub state: State,
+    /// The page items (indices into the page's `items`) it is made of, in the file's order.
+    pub items: Vec<usize>,
+    /// Its lines, when it has more than one (tagged text grouped by tag); each a list of items.
+    pub lines: Vec<Vec<usize>>,
+    pub bbox: [f64; 4],
+    pub text: String,
+    pub size: f64,
+    pub bold: bool,
+    /// Its text can't be read: the font has no map from its glyphs to letters.
+    pub unreadable: bool,
+}
+
+/// Which tag owns each marked-content sequence: (page, content stream, MCID) to the tag.
+pub fn owners(d: &PdfDoc) -> HashMap<(usize, Option<ObjectId>, i64), ObjectId> {
+    let mut out = HashMap::new();
+    for id in &d.tree.order {
+        let n = &d.tree.nodes[id];
+        for k in &n.kids {
+            if let Kid::Mcr { mcid, pg, stm, .. } = k {
+                if let Some(pi) = d.page_of_mcr(n, *pg) {
+                    out.insert((pi, *stm, *mcid), *id);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn state_of(page: usize, it: &Item, owners: &HashMap<(usize, Option<ObjectId>, i64), ObjectId>) -> State {
+    if it.in_artifact {
+        return State::Artifact;
+    }
+    match it.mcid {
+        None => State::Untagged,
+        Some((stm, m)) => owners.get(&(page, stm, m)).map(|e| State::Tagged(*e)).unwrap_or(State::Unowned),
+    }
+}
+
+fn blank(s: &str) -> bool {
+    s.chars().all(|c| c.is_whitespace() || c == '\u{a0}')
+}
+
+/// Text that is mostly the replacement character, private-use code points or control
+/// characters: what a font with no character map gives.
+pub fn unreadable(s: &str) -> bool {
+    let (mut bad, mut all) = (0, 0);
+    for c in s.chars().filter(|c| !c.is_whitespace()) {
+        all += 1;
+        if c == '\u{fffd}' || ('\u{e000}'..='\u{f8ff}').contains(&c) || c.is_control() {
+            bad += 1;
+        }
+    }
+    all > 0 && bad * 2 >= all
+}
+
+/// Two pieces on the same line of text: they overlap by at least half the smaller height.
+fn same_line(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    let ha = a[3] - a[1];
+    let hb = b[3] - b[1];
+    let overlap = a[3].min(b[3]) - a[1].max(b[1]);
+    overlap > 0.5 * ha.min(hb).max(0.1)
+}
+
+/// The next piece carries on the line: on the same line, to the right, and not across a column
+/// gap (more than twice the text size).
+fn continues_line(prev: &Item, it: &Item) -> bool {
+    let size = prev.font_size.max(it.font_size).max(1.0);
+    same_line(&prev.bbox, &it.bbox) && it.bbox[0] >= prev.bbox[0] && it.bbox[0] - prev.bbox[2] <= 2.0 * size
+}
+
+fn join_text(pc: &PageContent, items: &[usize]) -> String {
+    let mut s = String::new();
+    let mut prev: Option<&Item> = None;
+    for &i in items {
+        let it = &pc.items[i];
+        if it.text.is_empty() {
+            continue;
+        }
+        if let Some(p) = prev {
+            if crate::content::needs_space(p, it) && !s.ends_with(char::is_whitespace) && !it.text.starts_with(char::is_whitespace) {
+                s.push(' ');
+            }
+        }
+        s.push_str(&it.text);
+        prev = Some(it);
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn bbox_of(pc: &PageContent, items: &[usize]) -> [f64; 4] {
+    let mut r: Option<[f64; 4]> = None;
+    for &i in items {
+        r = Some(crate::content::union(r, pc.items[i].bbox));
+    }
+    r.unwrap_or([0.0; 4])
+}
+
+fn text_entry(page: usize, pc: &PageContent, state: State, lines: Vec<Vec<usize>>) -> Entry {
+    let items: Vec<usize> = lines.iter().flatten().copied().collect();
+    let text = if lines.len() > 1 { lines.iter().map(|l| join_text(pc, l)).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ") } else { join_text(pc, &items) };
+    let inked: Vec<&Item> = items.iter().map(|i| &pc.items[*i]).filter(|it| !blank(&it.text)).collect();
+    let size = inked.iter().map(|it| it.font_size).fold(0.0, f64::max);
+    let bold = !inked.is_empty() && inked.iter().all(|it| it.bold);
+    let unreadable = unreadable(&text);
+    let lines = if lines.len() > 1 { lines } else { vec![] };
+    Entry { page, what: What::Text, state, bbox: bbox_of(pc, &items), items, lines, text, size, bold, unreadable }
+}
+
+/// A page's entries. With `shapes`, drawn lines and shapes are listed where they come (runs of
+/// them as one entry); without, they're summed up in one entry at the end of the page. Shapes
+/// that belong to a tag (a drawing tagged as a Figure) are always listed.
+pub fn page_entries(d: &PdfDoc, page: usize, owners: &HashMap<(usize, Option<ObjectId>, i64), ObjectId>, shapes: bool) -> Vec<Entry> {
+    let Some(pc) = d.content.get(page) else { return vec![] };
+    let mut out: Vec<Entry> = vec![];
+    // the text being gathered: its state and lines
+    let mut cur: Option<(State, Vec<Vec<usize>>)> = None;
+    let mut hidden: Vec<usize> = vec![];
+    let flush = |cur: &mut Option<(State, Vec<Vec<usize>>)>, out: &mut Vec<Entry>| {
+        if let Some((st, lines)) = cur.take() {
+            let lines: Vec<Vec<usize>> = lines.into_iter().filter(|l| l.iter().any(|i| !blank(&pc.items[*i].text))).collect();
+            if !lines.is_empty() {
+                out.push(text_entry(page, pc, st, lines));
+            }
+        }
+    };
+    for (i, it) in pc.items.iter().enumerate() {
+        let st = state_of(page, it, owners);
+        match it.kind {
+            Kind::Text => {
+                if it.text.is_empty() {
+                    continue;
+                }
+                let joins = match &mut cur {
+                    Some((cst, lines)) if *cst == st => {
+                        let last = *lines.last().and_then(|l| l.last()).unwrap();
+                        if continues_line(&pc.items[last], it) {
+                            lines.last_mut().unwrap().push(i);
+                            true
+                        } else if matches!(st, State::Tagged(_)) {
+                            // tagged text stays together by tag, a line at a time
+                            lines.push(vec![i]);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                if !joins {
+                    if blank(&it.text) {
+                        // a space between runs belongs to neither
+                        continue;
+                    }
+                    flush(&mut cur, &mut out);
+                    cur = Some((st, vec![vec![i]]));
+                }
+            }
+            Kind::Image => {
+                let b = it.bbox;
+                if (b[2] - b[0]) < 2.0 || (b[3] - b[1]) < 2.0 {
+                    continue;
+                }
+                flush(&mut cur, &mut out);
+                out.push(Entry { page, what: What::Picture, state: st, items: vec![i], lines: vec![], bbox: b, text: String::new(), size: 0.0, bold: false, unreadable: false });
+            }
+            Kind::Path | Kind::Shading => {
+                let tagged = matches!(st, State::Tagged(_));
+                if !shapes && !tagged {
+                    hidden.push(i);
+                    continue;
+                }
+                // a run of shapes with the same state is one entry
+                if let Some(last) = out.last_mut() {
+                    if cur.is_none() && last.state == st && matches!(last.what, What::Shapes(_)) && i > 0 && last.items.last() == Some(&(i - 1)) {
+                        last.items.push(i);
+                        last.what = What::Shapes(last.items.len());
+                        last.bbox = crate::content::union(Some(last.bbox), it.bbox);
+                        continue;
+                    }
+                }
+                flush(&mut cur, &mut out);
+                out.push(Entry { page, what: What::Shapes(1), state: st, items: vec![i], lines: vec![], bbox: it.bbox, text: String::new(), size: 0.0, bold: false, unreadable: false });
+            }
+        }
+    }
+    flush(&mut cur, &mut out);
+    if !hidden.is_empty() {
+        let untagged = hidden.iter().any(|i| state_of(page, &pc.items[*i], owners).untagged());
+        let st = if untagged { State::Untagged } else { State::Artifact };
+        out.push(Entry { page, what: What::Shapes(hidden.len()), state: st, bbox: bbox_of(pc, &hidden), items: hidden, lines: vec![], text: String::new(), size: 0.0, bold: false, unreadable: false });
+    }
+    out
+}
+
+/// The body text size: the size most characters are set in, across the document.
+pub fn body_size(d: &PdfDoc) -> f64 {
+    let mut counts: HashMap<i64, usize> = HashMap::new();
+    for pc in &d.content {
+        for it in pc.items.iter().filter(|it| it.kind == Kind::Text) {
+            let n = it.text.chars().filter(|c| !c.is_whitespace()).count();
+            if n > 0 {
+                *counts.entry((it.font_size * 2.0).round() as i64).or_default() += n;
+            }
+        }
+    }
+    counts.into_iter().max_by_key(|(s, n)| (*n, -*s)).map(|(s, _)| s as f64 / 2.0).unwrap_or(12.0)
+}
+
+/// Where a box sits on its page, in words: "top of page", "bottom left", "middle of page".
+pub fn place_words(b: &[f64; 4], page: &[f64; 4]) -> String {
+    let (w, h) = ((page[2] - page[0]).max(1.0), (page[3] - page[1]).max(1.0));
+    let cy = ((b[1] + b[3]) / 2.0 - page[1]) / h;
+    let cx = ((b[0] + b[2]) / 2.0 - page[0]) / w;
+    let v = if cy > 2.0 / 3.0 { "top" } else if cy < 1.0 / 3.0 { "bottom" } else { "middle" };
+    let narrow = (b[2] - b[0]) / w < 0.45;
+    let hz = if !narrow { "" } else if cx < 0.4 { "left" } else if cx > 0.6 { "right" } else { "" };
+    if hz.is_empty() {
+        format!("{v} of page")
+    } else {
+        format!("{v} {hz}")
+    }
+}
+
+fn picture_words(b: &[f64; 4], page: &[f64; 4]) -> &'static str {
+    let f = (b[2] - b[0]) / (page[2] - page[0]).max(1.0);
+    if f > 0.85 {
+        "full width"
+    } else if f > 0.4 {
+        "large"
+    } else if f > 0.15 {
+        "medium"
+    } else {
+        "small"
+    }
+}
+
+/// How a state reads: "untagged", "P tag", "artifact".
+pub fn state_words(d: &PdfDoc, st: State) -> String {
+    match st {
+        State::Untagged => "untagged".into(),
+        State::Unowned => "untagged (marked, but no tag points to it)".into(),
+        State::Artifact => "artifact".into(),
+        State::Tagged(e) => d.tree.nodes.get(&e).map(|n| format!("{} tag", n.s)).unwrap_or_else(|| "tagged".into()),
+    }
+}
+
+/// What a screen reader says for an entry: its text first (that's what is looked for), then
+/// whether and how it's tagged, then how it looks and where it is.
+pub fn label(d: &PdfDoc, e: &Entry, body: f64, page_box: &[f64; 4]) -> String {
+    let state = state_words(d, e.state);
+    let place = place_words(&e.bbox, page_box);
+    match e.what {
+        What::Text => {
+            let mut look: Vec<&str> = vec![];
+            if e.size >= body * 1.15 {
+                look.push("large");
+            } else if e.size > 0.0 && e.size <= body * 0.85 {
+                look.push("small");
+            }
+            if e.bold {
+                look.push("bold");
+            }
+            let text = if e.unreadable { "Text that can't be read (its font has no character map)".to_string() } else { e.text.clone() };
+            let look = if look.is_empty() { String::new() } else { format!("{}, ", look.join(", ")) };
+            let stop = if text.ends_with(['.', '!', '?', ':']) { "" } else { "." };
+            format!("{text}{stop} {}. {look}{place}.", cap(&state))
+        }
+        What::Picture => {
+            let alt = match e.state {
+                State::Tagged(t) => d.tree.nodes.get(&t).and_then(|n| n.alt.clone()).filter(|a| !a.trim().is_empty()),
+                _ => None,
+            };
+            let what = match alt {
+                Some(a) => format!("Picture: {a}"),
+                None => "Picture".to_string(),
+            };
+            format!("{what}. {}. {}, {place}.", cap(&state), cap(picture_words(&e.bbox, page_box)))
+        }
+        What::Shapes(n) => {
+            let what = if n == 1 { "1 line or shape".to_string() } else { format!("{n} lines and shapes") };
+            format!("{what}. {}.", cap(&state))
+        }
+    }
+}
+
+fn cap(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+/// A page's crop box (else its media box), for placing entries on it.
+pub fn page_box(d: &PdfDoc, page: usize) -> [f64; 4] {
+    let pd = d.pages.get(page).and_then(|p| d.doc.get_dictionary(*p).ok()).cloned().unwrap_or_default();
+    crate::checks::inherited_rect(d, &pd, b"CropBox").or_else(|| crate::checks::inherited_rect(d, &pd, b"MediaBox")).unwrap_or([0.0, 0.0, 612.0, 792.0])
+}
+
+/// A line's (or a single-line entry's pieces') text, for the rows inside an entry.
+pub fn items_text(d: &PdfDoc, page: usize, items: &[usize]) -> String {
+    d.content.get(page).map(|pc| join_text(pc, items)).unwrap_or_default()
+}
+
+/// The block an element sits in, for placing a new block next to it: the element itself, or
+/// the ancestor of it whose parent is a grouping element (Document, Sect, Div…) or the top.
+fn block_of(d: &PdfDoc, e: ObjectId) -> ObjectId {
+    let mut cur = e;
+    for _ in 0..400 {
+        match d.tree.nodes.get(&cur).and_then(|n| n.parent) {
+            Some(p) if !crate::checks::GROUPING_TYPES.contains(&d.tree.nodes[&p].role()) => cur = p,
+            _ => break,
+        }
+    }
+    cur
+}
+
+/// Where a new tag for content starting at `item` on `page` belongs in reading order: after
+/// the block holding the nearest tagged content before it, or before the block holding the
+/// nearest tagged content after it. (None, Inside) when nothing is tagged yet: the end of the
+/// document, which is then also its start.
+pub fn reading_order_place(d: &PdfDoc, page: usize, item: usize) -> (Option<ObjectId>, crate::model::InsertPos) {
+    use crate::model::InsertPos;
+    let o = owners(d);
+    let owner = |p: usize, it: &Item| -> Option<ObjectId> {
+        if it.in_artifact {
+            return None;
+        }
+        it.mcid.and_then(|(stm, m)| o.get(&(p, stm, m)).copied())
+    };
+    // before it: this page from the item back, then the pages before from their ends
+    for p in (0..=page).rev() {
+        let Some(pc) = d.content.get(p) else { continue };
+        let end = if p == page { item.min(pc.items.len()) } else { pc.items.len() };
+        if let Some(t) = pc.items[..end].iter().rev().find_map(|it| owner(p, it)) {
+            return (Some(block_of(d, t)), InsertPos::After);
+        }
+    }
+    for p in page..d.content.len() {
+        let pc = &d.content[p];
+        let start = if p == page { (item + 1).min(pc.items.len()) } else { 0 };
+        if let Some(t) = pc.items[start..].iter().find_map(|it| owner(p, it)) {
+            return (Some(block_of(d, t)), InsertPos::Before);
+        }
+    }
+    (None, InsertPos::Inside)
+}
+
+/// The whole list as text, a page at a time (`tagcraft --content file.pdf`).
+pub fn text(d: &PdfDoc) -> String {
+    let o = owners(d);
+    let body = body_size(d);
+    let mut s = String::new();
+    for p in 0..d.pages.len() {
+        let pb = page_box(d, p);
+        s.push_str(&format!("== page {}\n", p + 1));
+        for e in page_entries(d, p, &o, false) {
+            s.push_str(&format!("  {}\n", label(d, &e, body, &pb)));
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::measure::{build, el, mc};
+
+    fn texts(d: &PdfDoc, shapes: bool) -> Vec<(String, State)> {
+        let o = owners(d);
+        page_entries(d, 0, &o, shapes).into_iter().map(|e| (if e.text.is_empty() { format!("{:?}", e.what) } else { e.text }, e.state)).collect()
+    }
+
+    #[test]
+    fn untagged_text_in_lines_and_columns() {
+        // two words drawn as separate pieces on one line, a second line, and a second column
+        // drawn after the first (the gap between columns is wide)
+        let c = "BT /F1 12 Tf 50 700 Td (Annual) Tj ET BT /F1 12 Tf 95 700 Td (Report) Tj ET \
+                 BT /F1 12 Tf 50 680 Td (Second line) Tj ET BT /F1 12 Tf 320 700 Td (Right column) Tj ET";
+        let d = build(&[c], None, None);
+        let t: Vec<String> = texts(&d, false).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(t, vec!["Annual Report", "Second line", "Right column"]);
+    }
+
+    #[test]
+    fn tagged_text_groups_by_tag() {
+        let c = "/P <</MCID 0>> BDC BT /F1 12 Tf 50 700 Td (First line) Tj ET BT /F1 12 Tf 50 686 Td (second line) Tj ET EMC \
+                 BT /F1 12 Tf 50 650 Td (Loose) Tj ET /Artifact BMC BT /F1 9 Tf 50 30 Td (Page 1) Tj ET EMC \
+                 /Span <</MCID 1>> BDC BT /F1 12 Tf 50 600 Td (Lost) Tj ET EMC";
+        let d = build(&[c], Some(vec![el("Document", vec![mc("P", 0, 0)])]), Some("en-US"));
+        let t = texts(&d, false);
+        assert_eq!(t[0].0, "First line second line");
+        assert!(matches!(t[0].1, State::Tagged(_)));
+        assert_eq!(t[1], ("Loose".to_string(), State::Untagged));
+        assert_eq!(t[2], ("Page 1".to_string(), State::Artifact));
+        assert_eq!(t[3], ("Lost".to_string(), State::Unowned));
+    }
+
+    #[test]
+    fn shapes_summed_up_or_listed() {
+        let c = "BT /F1 12 Tf 50 700 Td (Text) Tj ET 50 650 m 200 650 l S 50 640 m 200 640 l S /Artifact BMC 50 30 m 500 30 l S EMC";
+        let d = build(&[c], None, None);
+        let t = texts(&d, false);
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[1], ("Shapes(3)".to_string(), State::Untagged));
+        let t = texts(&d, true);
+        assert_eq!(t.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), vec!["Text", "Shapes(2)", "Shapes(1)"]);
+    }
+
+    #[test]
+    fn new_tags_go_where_they_belong_in_reading_order() {
+        use crate::model::InsertPos;
+        // untagged text before, between and after two tagged paragraphs
+        let c = "BT /F1 12 Tf 50 750 Td (Zero) Tj ET /P <</MCID 0>> BDC BT /F1 12 Tf 50 700 Td (One) Tj ET EMC \
+                 BT /F1 12 Tf 50 650 Td (Between) Tj ET /P <</MCID 1>> BDC BT /F1 12 Tf 50 600 Td (Two) Tj ET EMC \
+                 BT /F1 12 Tf 50 550 Td (After) Tj ET";
+        let mut d = build(&[c], Some(vec![el("Document", vec![mc("P", 0, 0), mc("P", 0, 1)])]), Some("en-US"));
+        let item = |d: &PdfDoc, t: &str| d.content[0].items.iter().position(|i| i.text == t).unwrap();
+        let ps: Vec<ObjectId> = d.tree.order.iter().copied().filter(|i| d.tree.nodes[i].s == "P").collect();
+        assert_eq!(reading_order_place(&d, 0, item(&d, "Zero")), (Some(ps[0]), InsertPos::Before));
+        assert_eq!(reading_order_place(&d, 0, item(&d, "Between")), (Some(ps[0]), InsertPos::After));
+        assert_eq!(reading_order_place(&d, 0, item(&d, "After")), (Some(ps[1]), InsertPos::After));
+        // tagging "Between" there puts it between the two
+        let (t, pos) = reading_order_place(&d, 0, item(&d, "Between"));
+        let i = item(&d, "Between");
+        d.tag_items(0, &[i], "H2", false, t, pos).unwrap();
+        let order: Vec<String> = d.tree.order.iter().map(|i| d.tree.nodes[i].s.clone()).collect();
+        assert_eq!(order, vec!["Document", "P", "H2", "P"]);
+    }
+
+    #[test]
+    fn words_for_place_and_unreadable_text() {
+        let page = [0.0, 0.0, 612.0, 792.0];
+        assert_eq!(place_words(&[50.0, 700.0, 560.0, 720.0], &page), "top of page");
+        assert_eq!(place_words(&[50.0, 30.0, 150.0, 40.0], &page), "bottom left");
+        assert!(unreadable("\u{fffd}\u{fffd} \u{e001}"));
+        assert!(!unreadable("Plain words"));
+    }
+}

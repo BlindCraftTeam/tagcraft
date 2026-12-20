@@ -157,7 +157,7 @@ drag a PDF file from your file manager onto the window.
 | **Ribbon** (top) | **File** opens the file menu; the tabs **Logical Structure**, **Content**, **Font**, **Extras** and **Viewer** each show a row of buttons, sorted into named groups. Every button has a picture above its name. **?** at the far right opens the Help menu. If a tab has more buttons than fit, scroll it sideways. |
 | **Logical Structure Tree** (left) | Every tag in the document, in reading order, laid out as in the original program: each tag with a green-framed icon and its type (H1, P, Figure, Table…), and inside it its page content. Editing buttons at the top, **Search Tag** at the bottom. |
 | **Page view** (middle) | The PDF page. Click something on the page to select its tag in the tree. |
-| **Side panel** (right) | Five tabs on its right edge: **Properties** of the selected tag, document **Settings**, the **Checker** results, the **Rolemap**, and named **Destinations**. |
+| **Side panel** (right) | Six tabs on its right edge: **Properties** of the selected tag, the page **Content** as a list, document **Settings**, the **Checker** results, the **Rolemap**, and named **Destinations**. |
 | **Preview** (bottom) | Click it to see how a screen reader will read the document. |
 | **Status bar** (very bottom) | What the last action did (left) and the overall check result (right). |
 
@@ -351,7 +351,9 @@ program has no Undo; this is a TagCraft addition.)
 
 ## 7. Workflow E – Tag content by drawing a box
 
-Use this for untagged PDFs, or for content that ended up in the wrong tag.
+Use this for untagged PDFs, or for content that ended up in the wrong tag. With the
+keyboard, use the **Content** tab instead: see
+[The Content tab](#the-content-tab-every-pages-content-as-a-list) below.
 
 1. Click **Tag Selection** on the **Viewer** tab (Tools group). The button stays
    highlighted while the tool is on.
@@ -365,8 +367,8 @@ Use this for untagged PDFs, or for content that ended up in the wrong tag.
    ![Tag Selection dialog](images/tagregion.png)
 
    - **Tag it as a structure element** – choose the type (P, H1, Figure…), then where
-     the new tag goes: inside the selected tag, after the selected tag, or at the end of
-     the document.
+     the new tag goes: where it belongs in reading order, inside the selected tag, after
+     the selected tag, or at the end of the document.
    - **Mark it as an artifact** – for decoration, page numbers, running headers and
      footers, background lines. Screen readers skip artifacts.
 
@@ -375,6 +377,60 @@ Use this for untagged PDFs, or for content that ended up in the wrong tag.
 
 **Tip:** tag in reading order (top to bottom, left column before right) and use
 "at the end of the document"; the tree then comes out in the right order.
+
+### The Content tab: every page's content as a list
+
+The **Content** tab on the right edge lists what is on each page, in the order the file
+draws it, which is the reading order most programs write. It works with the keyboard and a
+screen reader, and shows what is tagged and what isn't.
+
+- Each page is a branch: *"Page 1 of 6: 63 items, 12 untagged"*. The first page is open.
+- **Untagged text is listed a line at a time.** **Tagged text** is grouped by its tag, so a
+  tagged paragraph is one entry. **Pictures** are entries of their own.
+- Each entry says its text first, then its tag, then how it looks and where it is:
+  *"Annual Report 2026. Untagged. Large, bold, top of page."* or *"The year began well.
+  P tag. Middle of page."* Artifacts say *"Artifact"*.
+- On screen, a tag type in its colour marks tagged entries, ○ marks untagged ones and ⊘
+  artifacts.
+- **Right** opens an entry into its lines, or a single line into its pieces, for when one
+  word needs a different tag.
+- The entry you are on is outlined on the page, and the page scrolls to it.
+- **Enter** on a tagged entry selects its tag in the tag tree. Choosing a tag in the tag
+  tree also takes the list to that tag's content.
+
+**Tagging from the list.** This works for any PDF, without a mouse:
+
+1. **Choose** what to tag. **Space** chooses the entry you are on, **Ctrl+Space** adds an
+   entry or takes it out, and **Shift+Up / Down** chooses a run of entries. Chosen entries
+   say *"selected"* and are shaded on the page. With nothing chosen, keys act on the entry
+   you are on.
+2. **Tag** it with one key:
+
+   | Key | Tags it as |
+   |---|---|
+   | **1** to **6** | Heading 1 to 6 (H1 to H6) |
+   | **P** | Paragraph (P) |
+   | **L** | List: one list item for each line; a bullet or number becomes its label |
+   | **F** | Figure |
+   | **A** | Artifact (decoration, page numbers, running headers and footers) |
+
+   Or press **Enter** (or the **Tag as…** button under the list) to choose any tag type,
+   or where the tag goes, in the Tag Selection dialog.
+3. The new tag goes **where it belongs in reading order**: right after the tag that holds
+   the content just before it. The tag tree stays in order without you having to place
+   anything.
+4. TagCraft says what it did and how much is left: *"Tagged as H1. 41 untagged entries
+   left on this page."* The list moves on to the next untagged entry, so you can keep
+   going. **Ctrl+Z** takes a tag back.
+
+Content that is already tagged moves into the new tag. To tag an artifact, take the
+artifact off first with **Remove Artifacts** (Content tab of the ribbon). Tag one page at
+a time: a paragraph that runs onto the next page is tagged as one paragraph on each page.
+- **Show** chooses **All content**, **Untagged content** or **Artifacts**.
+- Drawn lines and shapes are summed up in one entry per page (*"14 lines and shapes"*).
+  **List lines and shapes** shows them where they come.
+- Text in a font with no character map reads *"Text that can't be read"*: use **OCR
+  Text in Images** for it.
 
 ---
 
@@ -637,6 +693,11 @@ the tree have spoken names, for example *"H1 tag: Spring at the Garden, collapse
 | In the tag tree: **Enter** or **Space** | Select the tag (Properties then shows it) |
 | In the tag tree: **Ctrl+Space** | Add the tag to the selection, or take it out (for Enclose) |
 | In the checker: **Enter** on a problem | Select the tag it is about |
+| In the Content list: **Up / Down**, **Home / End** | Move between entries |
+| In the Content list: **Right / Left** | Open / close a page or an entry's lines |
+| In the Content list: **Space**, **Ctrl+Space**, **Shift+Up / Down** | Choose an entry, add or take one out, choose a run |
+| In the Content list: **1**–**6**, **P**, **L**, **F**, **A** | Tag the chosen entries as a heading, paragraph, list, figure or artifact |
+| In the Content list: **Enter** | Tag as… (any tag type); on a tagged entry with nothing chosen, select its tag |
 | **Enter** in a text field | Apply the value |
 | **Escape** | Close a menu or a dialog |
 | On a panel divider: **arrow keys** | Make the panel beside it larger / smaller |
@@ -645,7 +706,8 @@ the tree have spoken names, for example *"H1 tag: Spring at the Garden, collapse
 
 Tab follows the window from top left to bottom right: the ribbon, the tag tree, the tabs on
 the right edge and their panel, the page, the Preview and the status bar. The ribbon tabs,
-the tabs on the right edge, the tag tree and the checker's results are one Tab stop each:
+the tabs on the right edge, the tag tree, the checker's results and the Content list are one
+Tab stop each:
 Tab moves on to the next part of the window, and the arrow keys move inside.
 
 While a screen reader is running, every piece of text in the window can be reached with

@@ -9,13 +9,14 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 ## How TagCraft is accessible
 
 **Keyboard**
-- Tab and Shift+Tab move between the controls in the order they are on the screen: the File menu, the ribbon tabs and their buttons, the tag tree, the tabs on the right edge and their panel, the page, the Preview and the status bar. The ribbon tabs, the tabs on the right edge, the tag tree and the checker's results are one Tab stop each; the arrow keys, Home and End move inside them.
+- Tab and Shift+Tab move between the controls in the order they are on the screen: the File menu, the ribbon tabs and their buttons, the tag tree, the tabs on the right edge and their panel, the page, the Preview and the status bar. The ribbon tabs, the tabs on the right edge, the tag tree, the checker's results and the Content list are one Tab stop each; the arrow keys, Home and End move inside them.
 - Buttons that can't be used yet (with no document open, or no tag selected) stay in the Tab order and are read as unavailable, so you can find out what they are.
 - The dividers between the panels ("Tag tree width", "Panel width", "Preview height") are Tab stops; the arrow keys make the panel beside them larger or smaller.
 - Shortcuts: Ctrl+O opens a PDF, Ctrl+S saves, Ctrl+Z undoes, F5 runs the checks again, and Page Up and Page Down change the page.
 - In the tag tree, Up and Down move between tags, Right and Left open and close a tag, Home and End go to the first and last, and Enter or Space selects it, so Properties shows it. Ctrl+Space adds a tag to the selection or takes it out, for Enclose.
 - Tags can be moved without dragging: the Up, Down, Indent and Outdent buttons above the tree move the selected tag.
 - In the checker's results, Enter or Space opens or closes a group of problems, and Enter on a problem selects the tag it points at.
+- The Content tab lists each page's content, tagged or not, so a PDF can be read and tagged without seeing it: Up and Down move between entries, Right and Left open and close a page or an entry's lines. Space, Ctrl+Space and Shift with Up or Down choose entries; 1 to 6, P, L, F and A tag them as a heading, paragraph, list, figure or artifact, and Enter opens Tag as… for any other tag. New tags go where they belong in reading order, and the list moves on to the next untagged entry. The entry you are on is outlined on the page.
 - In a text field, Enter applies the value. Escape closes a menu or a dialog.
 - A dialog takes focus when it opens, keeps it until it closes, and gives it back to the control that opened it.
 - Ctrl and plus or minus make the whole window larger or smaller; Ctrl+0 goes back to the system's text size.
@@ -26,6 +27,7 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 - The ribbon tabs and the tabs on the right edge are real tabs that say which one is selected ("Checker, tab, selected").
 - The tag tree is a tree: every tag is read with its type, its text, whether it is open and its level ("H1 tag: Spring at the Garden, collapsed, level 2").
 - The checker's results are a tree too: each group is read with its number of errors or warnings, whether it is open and its level ("PDF/UA: 38 errors, expanded, level 1"), and each problem by its message.
+- The Content list is a tree too: each entry is read with its text, whether and how it is tagged, how it looks and where it is on the page ("Annual Report 2026. Untagged. Large, bold, top of page.").
 - Every field and drop-down is named, and a drop-down says its choice ("Structure Type, combo box, Figure"). File and Help say they open a menu.
 - Panel titles are headings (level 2) and the sections inside them level 3, so a screen reader's heading keys move between them.
 - Dialogs are read as dialogs with their name ("Rename Tags dialog").
@@ -61,7 +63,7 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 
 - **Tables:** Rolemap and Destinations are read as rows of separate text, not as tables with column headers.
 - **Choices in the OCR dialog** (Read and Result) are each their own Tab stop instead of one group moved through with the arrow keys.
-- **Tag Selection** (drawing a box on the page to tag what it touches) needs a mouse. Tag Text Automatically, OCR and the MCP server are keyboard alternatives for most documents.
+- **Tagging from the Content list** works on one page at a time, and an artifact has to be taken off (Remove Artifacts) before its content can be tagged.
 - **Window size:** the size chosen with Ctrl and plus isn't kept for next time.
 - **Screen readers tested:** TagCraft has been used with Orca on Linux and NVDA on Windows. It hasn't yet been tested with Narrator or VoiceOver.
 

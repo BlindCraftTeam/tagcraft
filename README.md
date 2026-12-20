@@ -84,8 +84,9 @@ Page Up/Down change page.
   its name), and the ? Help menu at the right.
 - Left: Logical Structure Tree (search, insert, delete, move, indent, enclose, drag and drop,
   right-click menu).
-- Right: one panel with tabs on its edge: Properties, Settings (title, language, viewer
-  options), Checker (PDF/UA, WCAG, Quality), Rolemap, Destinations.
+- Right: one panel with tabs on its edge: Properties, Content (every page's content as a
+  list, to read and tag from the keyboard), Settings (title, language, viewer options),
+  Checker (PDF/UA, WCAG, Quality), Rolemap, Destinations.
 - Bottom: Preview (reading order).
 - Tag Selection tool (Viewer › Tools): draw a box on the page to tag or artifact what it touches.
 

@@ -235,3 +235,52 @@ fn contrast_check() {
     assert_eq!(low.iter().find(|(p, _)| *p == 0).map(|(_, n)| *n), Some(1), "{low:?}");
     assert!(low.iter().all(|(p, _)| *p != 1));
 }
+
+#[test]
+fn numbered_artifacts_are_not_untagged_content() {
+    // Some producers (the IRS forms, for one) give artifacts an MCID too. An artifact is never
+    // structure content, so it isn't missing from the tree; a real MCID with no tag still is.
+    use crate::measure::{build, el, mc};
+    let orphans = |c: &str| {
+        let d = build(&[c], Some(vec![el("Document", vec![mc("P", 0, 0)])]), Some("en-US"));
+        checks::run(&d, Default::default()).issues.iter().filter(|i| i.set == CheckSet::PdfUa && i.msg.starts_with("Marked content not referenced")).count()
+    };
+    let tagged = "/P <</MCID 0>> BDC BT /F1 12 Tf 50 700 Td (Text) Tj ET EMC";
+    assert_eq!(orphans(&format!("{tagged} /Artifact <</MCID 1>> BDC 50 650 m 200 650 l S EMC")), 0);
+    assert_eq!(orphans(&format!("{tagged} /Span <</MCID 1>> BDC BT /F1 12 Tf 50 680 Td (Lost) Tj ET EMC")), 1);
+}
+
+#[test]
+fn tag_selection_on_untagged_document_keeps_tags_side_by_side() {
+    // two boxes tagged "at the end of the document" in a PDF with no tags: two paragraphs in a
+    // Document, not the second inside the first
+    use crate::measure::build;
+    let c = "BT /F1 12 Tf 50 700 Td (One) Tj ET BT /F1 12 Tf 50 650 Td (Two) Tj ET";
+    let mut d = build(&[c], None, Some("en-US"));
+    d.tag_region(0, [40.0, 690.0, 200.0, 715.0], "P", false, None, InsertPos::Inside).unwrap();
+    d.tag_region(0, [40.0, 640.0, 200.0, 665.0], "P", false, None, InsertPos::Inside).unwrap();
+    let d = reload(&mut d);
+    let roles: Vec<(String, usize)> = d.tree.order.iter().map(|i| (d.tree.nodes[i].s.clone(), d.tree.nodes[i].depth)).collect();
+    let ps: Vec<usize> = roles.iter().filter(|(s, _)| s == "P").map(|(_, dp)| *dp).collect();
+    assert_eq!(ps.len(), 2, "{roles:?}");
+    assert_eq!(ps[0], ps[1], "the paragraphs are siblings: {roles:?}");
+}
+
+#[test]
+fn tag_lines_as_a_list() {
+    use crate::measure::build;
+    // two bulleted lines (the bullets are pieces of their own) and one without a bullet
+    let c = "BT /F1 12 Tf 50 700 Td (\\225) Tj ET BT /F1 12 Tf 62 700 Td (Apples) Tj ET \
+             BT /F1 12 Tf 50 680 Td (\\225) Tj ET BT /F1 12 Tf 62 680 Td (Pears) Tj ET \
+             BT /F1 12 Tf 50 660 Td (Plums) Tj ET";
+    let mut d = build(&[c], None, Some("en-US"));
+    let items = &d.content[0].items;
+    assert_eq!(items[0].text, "\u{2022}", "the bullet reads as a bullet");
+    let lines = vec![vec![0, 1], vec![2, 3], vec![4]];
+    d.tag_list(0, &lines, None, InsertPos::Inside).unwrap();
+    let d = reload(&mut d);
+    let shape: Vec<String> = d.tree.order.iter().map(|i| format!("{}{}", "  ".repeat(d.tree.nodes[i].depth), d.tree.nodes[i].s)).collect();
+    assert_eq!(shape.join("\n"), "Document\n  L\n    LI\n      Lbl\n      LBody\n    LI\n      Lbl\n      LBody\n    LI\n      LBody");
+    assert!(crate::model::is_list_label("1.") && crate::model::is_list_label("(iv)") && crate::model::is_list_label("b)"));
+    assert!(!crate::model::is_list_label("Apples") && !crate::model::is_list_label("2026."));
+}

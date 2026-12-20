@@ -812,7 +812,7 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
         if tia > 0 {
             c.ua(g, "Artifacts and tagged content", Sev::Fail, format!("Tagged content present inside an artifact ({tia})"), None, Some(pi));
         }
-        let orphan = pc.declared.iter().filter(|(s, m)| has_tree && !owner.contains_key(&(pi, *s, *m))).count();
+        let orphan = pc.declared.iter().filter(|k| has_tree && !pc.artifact_mcids.contains(*k) && !owner.contains_key(&(pi, k.0, k.1))).count();
         if orphan > 0 {
             c.ua(g, "Content tagged or artifacted", Sev::Fail, format!("Marked content not referenced by any structure element ({orphan} on page {})", pi + 1), None, Some(pi));
         }
