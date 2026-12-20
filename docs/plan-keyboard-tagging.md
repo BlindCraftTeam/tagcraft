@@ -90,7 +90,7 @@ A new **Content** tab on the right, next to Properties *(my call: the tag tree a
   - control characters from unmapped symbols are no longer read out;
   - focus came back to nowhere after any OCR run; it now returns to where OCR was started.
 
-## Step 4: Fix the form fields a PDF already has
+## Step 4: Fix the form fields a PDF already has — built, 2026-12-19
 
 - **Fields in the Content list**, in their place on the page: "Text field, no name, next to: First name:". Field types: text box, checkbox, radio buttons, drop-down, list, button, signature.
 - **Name from the label.** One key gives the field the name of the text beside it: on its left, above it, or for checkboxes on its right. This sets the name screen readers read (TU).
@@ -100,6 +100,16 @@ A new **Content** tab on the right, next to Properties *(my call: the tag tree a
 - **Radio groups and checkboxes:** the group is named with the question, and each button with its answer.
 - **Required and format help:** "required" and hints like "date as month, day, year" are added to the name, so they're read aloud.
 - **From the Checker:** a key on a form field finding jumps to that field in the Content list.
+
+**What was built:**
+- fields in the list, with a Form fields filter;
+- N and the Form Field dialog;
+- Name every field;
+- radio groups named by their question, and blank choices renamed after the text beside them;
+- the Checker jump;
+- names taken from a hybrid form's XFA part (spoken text, tooltip or caption), which covers every field on the IRS forms we tested.
+
+Help such as "date as month, day, year" is typed into the name in Form Field rather than added on its own *(my call: forms rarely say it in a form TagCraft can find)*.
 
 **Done when:** the test forms pass the checker's form checks, and each field reads with its name, type and state when filled in with NVDA in a PDF reader.
 

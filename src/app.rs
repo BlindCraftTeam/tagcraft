@@ -2818,7 +2818,7 @@ impl App {
             let at = order_of(p).iter().position(|i| c.pages[p][*i].items[0] == it);
             let next = order_of(p).into_iter().skip(at.map(|a| a + 1).unwrap_or(0)).map(|i| &c.pages[p][i]).find(|e| keep(e) && unnamed(e)).map(key)
                 .or_else(|| (p + 1..n).find_map(|q| order_of(q).into_iter().map(|i| &c.pages[q][i]).find(|e| keep(e) && unnamed(e)).map(key)))
-                .or_else(|| at.map(|_| (p, it)))
+                .or_else(|| at.filter(|a| keep(&c.pages[p][order_of(p)[*a]])).map(|_| (p, it)))
                 .or_else(|| (0..n).find_map(|q| c.pages[q].iter().find(|e| keep(e) && e.what == What::Field).map(key)));
             if let Some(k) = next {
                 self.clist.open.insert(k.0);

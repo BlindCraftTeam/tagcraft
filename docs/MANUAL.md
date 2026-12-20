@@ -426,6 +426,25 @@ screen reader, and shows what is tagged and what isn't.
    left on this page."* The list moves on to the next untagged entry, so you can keep
    going. **Ctrl+Z** takes a tag back.
 
+**Form fields.** A form's fields are in the list too, each right after the text that labels
+it: *"Text field, no name. Next to: “First name”. Untagged. N names it: First name."* Its
+kind (text field, check box, radio button, drop-down list, list box, button, signature
+field), its name for screen readers, whether it is checked or what it holds, and whether it
+is required are all read. **Show: Form fields** lists only the fields.
+
+- **N** names the field with what the form itself offers (a hybrid form, like the IRS's, has
+  a spoken name for each field), else the text beside it. It also puts the field in a
+  **Form** tag after its label's tag and sets the page's Tab order to follow the tags, then
+  moves on to the next field without a name.
+- **Enter** opens **Form Field**, to type the name (with any help it needs, such as *"Date
+  of birth (month, day, year)"*) and mark the field **Required**.
+- **Name every field** (under the list) names every field that has none and puts each in a
+  Form tag, then shows the form fields so you can check each name.
+- A group of **radio buttons** is named with the question it asks. Buttons whose choices
+  say nothing ("Choice1") get the text beside them as their choice, so a screen reader says
+  "Yes" or "No".
+- In the **Checker**, **Enter** on a form field problem goes to that field in the list.
+
 Content that is already tagged moves into the new tag, and an artifact stops being one
 (anything else in the same artifact stays an artifact). Entries chosen on two pages become
 one tag: a paragraph that runs onto the next page is one paragraph. Tagging a picture as a
@@ -711,6 +730,7 @@ the tree have spoken names, for example *"H1 tag: Spring at the Garden, collapse
 | In the Content list: **Space**, **Ctrl+Space**, **Shift+Up / Down** | Choose an entry, add or take one out, choose a run |
 | In the Content list: **1**–**6**, **P**, **L**, **F**, **A** | Tag the chosen entries as a heading, paragraph, list, figure or artifact |
 | In the Content list: **S**, **Shift+A**, **O** | Tag as suggested; a repeated header or footer as an artifact on every page; read with OCR |
+| In the Content list, on a form field: **N**, **Enter** | Name it (and put it in a Form tag); type its name and mark it required |
 | In the Content list: **Enter** | Tag as… (any tag type); on a tagged entry with nothing chosen, select its tag |
 | **Enter** in a text field | Apply the value |
 | **Escape** | Close a menu or a dialog |
