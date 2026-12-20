@@ -25,7 +25,7 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 - TagCraft reports its window to the screen reader through the operating system's accessibility interface (AT-SPI on Linux, UI Automation on Windows, NSAccessibility on macOS).
 - Every ribbon button and menu item is read by its name ("Rename Tags, button"); the picture on a button is not read.
 - The ribbon tabs and the tabs on the right edge are real tabs that say which one is selected ("Checker, tab, selected").
-- The tag tree is a tree: every tag is read with its type, its text, whether it is open and its level ("H1 tag: Spring at the Garden, collapsed, level 2").
+- The tag tree is a tree: every tag is read with its type, its text, whether it is open, its level and its place among the tags beside it ("H1 tag: Spring at the Garden, collapsed, level 2, 1 of 9"). Each row sits inside its parent row, as in the system's own tree views, so NVDA and Orca both know its level.
 - The checker's results are a tree too: each group is read with its number of errors or warnings, whether it is open and its level ("PDF/UA: 38 errors, expanded, level 1"), and each problem by its message.
 - The Content list is a tree too: each entry is read with its text, whether and how it is tagged, how it looks and where it is on the page ("Annual Report 2026. Untagged. Large, bold, top of page.").
 - Every field and drop-down is named, and a drop-down says its choice ("Structure Type, combo box, Figure"). File and Help say they open a menu.
@@ -50,7 +50,7 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
   - **Text cursor:** as thick as Windows sets it.
 - TagCraft's text reads at 4.5:1 or more against its background (7:1 in high contrast; buttons that can't be used yet are paler), and icons, control edges and the focus ring at 3:1; TagCraft's tests check every colour.
 - The page view zooms from 10 % to 500 %, with Fit Page and Page Width. The page itself stays white, as it prints.
-- The whole window, text and controls together, can be made larger with Ctrl and plus, on top of the system's text size.
+- The whole window, text and controls together, can be made larger with Ctrl and plus, on top of the system's text size. At twice the size the side panels take a share of the window, so the page stays in view between them, and the panels' contents scroll.
 - The focused control has a ring round it.
 
 **Nothing timed**

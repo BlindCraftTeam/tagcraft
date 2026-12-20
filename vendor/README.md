@@ -12,10 +12,16 @@ these changes in `src/node.rs`:
   UI Automation).
 - A node's open or closed state (`expanded`) is passed on as AT-SPI's Expandable and Expanded states,
   so Orca says "expanded" or "collapsed" for tree items (TagCraft's change).
+- A node's own size of set comes first, before its containers' (TagCraft's change, also made in
+  `accesskit_windows`). Looking only at containers gives a tree item nested in another tree item the
+  number of its parent's siblings, so NVDA said "1 of 1" for the first of nine tags.
 
 Remove these patches once an AccessKit release does the same.
 
-## accesskit_windows: UI Automation table patterns
+In `accesskit_windows`, `src/node.rs` also gives a node's own size of set before its containers' (see
+above), for UI Automation's SizeOfSet.
+
+## accesskit_windows: UI Automation table patterns, and a tree item's size of set
 
 `accesskit_windows` 0.35.3 from crates.io (MIT OR Apache-2.0, by the AccessKit authors), with UI
 Automation's Grid, Table, GridItem and TableItem patterns added. Upstream 0.35.3 has none of them, so

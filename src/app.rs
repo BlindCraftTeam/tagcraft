@@ -287,6 +287,8 @@ struct ClistState {
     sel: Vec<(usize, usize)>,
     anchor: Option<(usize, usize)>,
     after_tag: Option<(usize, usize)>,
+    /// The height of what is under the list, measured when it was last drawn.
+    footer_h: f32,
 }
 
 /// What a quick key in the Content list tags its entries as.
@@ -1481,7 +1483,10 @@ impl App {
     // ---------- tree ----------
 
     fn tree_panel(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("tree").resizable(true).default_size(340.0).min_size(220.0).show(ui, |ui| {
+        // widths in proportion to the window, so large text (where a point is bigger and the
+        // window holds fewer of them) still leaves room for the page between the panels
+        let w = ui.ctx().content_rect().width();
+        egui::Panel::left("tree").resizable(true).default_size(340.0f32.min(w * 0.28)).size_range(220.0f32.min(w * 0.2)..=(w * 0.32).max(120.0)).show(ui, |ui| {
             ui.add_space(4.0);
             let h = ui.label(RichText::new("Logical Structure Tree").strong());
             heading_info(ui, &h, "Logical Structure Tree", 2);
@@ -1535,7 +1540,10 @@ impl App {
             });
             ui.separator();
             if self.doc.as_ref().map(|d| d.tree.roots.is_empty()).unwrap_or(false) {
-                // what an untagged document needs first: its text tagged, or (a scan) read
+                // what an untagged document needs first: its text tagged, or (a scan) read; it
+                // scrolls, so large text doesn't push it under Search Tag
+                let help_h = (ui.available_height() * 0.6).max(60.0);
+                egui::ScrollArea::vertical().id_salt("tree-untagged-help").max_height(help_h).auto_shrink([false, true]).show(ui, |ui| {
                 let has_text = self.doc.as_ref().map(|d| d.content.iter().any(|pc| pc.items.iter().any(|it| it.kind == crate::content::Kind::Text && !it.in_artifact && it.text.chars().any(|c| c.is_alphanumeric())))).unwrap_or(false);
                 if has_text {
                     ui.label(RichText::new("This document has text, but no tags yet.").strong());
@@ -1549,11 +1557,16 @@ impl App {
                         }
                     }
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Or tag it piece by piece: turn on Tag Selection and draw a box around content on the page.").small());
-                    if ui.button("Tag by drawing boxes").clicked() {
-                        self.ribbon = RibbonTab::Viewer;
-                        self.tag_tool = true;
-                    }
+                    ui.label(RichText::new("Or tag it piece by piece: from the keyboard in the Content tab's list, or by drawing boxes on the page with Tag Selection.").small());
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Tag from the Content list").clicked() {
+                            self.right = RightTab::Content;
+                        }
+                        if ui.button("Tag by drawing boxes").clicked() {
+                            self.ribbon = RibbonTab::Viewer;
+                            self.tag_tool = true;
+                        }
+                    });
                 } else {
                     ui.label(RichText::new("This document has no tags and no text yet.").strong());
                     ui.label("Its pages are probably scanned pictures. TagCraft can read the text in them (OCR) and tag it.");
@@ -1568,6 +1581,7 @@ impl App {
                         self.tag_tool = true;
                     }
                 }
+                });
             }
             let rows = self.visible_rows();
             let row_h = 20.0;
@@ -1584,16 +1598,20 @@ impl App {
             let stop_pref = self.tree_stop.filter(|s| ids.contains(s)).or_else(|| self.selected.first().map(|s| tree_row_id(*s)).filter(|s| ids.contains(s)));
             let ends = (ids.first().copied(), ids.last().copied());
             let parents = tree_parents(&rows.iter().map(row_depth).collect::<Vec<_>>());
+            let positions = tree_positions(&parents);
             ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::Tree).accessibility_label("Logical Structure Tree"), |ui| {
                 sa.show_rows(ui, row_h, rows.len(), |ui, range| {
                     let stop = stop_pref.filter(|s| ids[range.clone()].contains(s)).or_else(|| ids.get(range.start).copied());
                     // rows scrolled out of view above, that the rows in view sit inside
-                    tree_stand_ins(ui, range.start, |k| parents[k], |k| (ids[k], row_depth(&rows[k]), self.doc.as_ref().and_then(|d| match &rows[k] { Row::Elem(e, _) => d.tree.nodes.get(e).map(|n| format!("{} tag", n.s)), _ => None }).unwrap_or_else(|| "Marked content".into())));
+                    tree_stand_ins(ui, range.start, rows.len(), |k| parents[k], |k| (ids[k], row_depth(&rows[k]), self.doc.as_ref().and_then(|d| match &rows[k] { Row::Elem(e, _) => d.tree.nodes.get(e).map(|n| format!("{} tag", n.s)), _ => None }).unwrap_or_else(|| "Marked content".into())));
                     for i in range {
                         let prev = if i > 0 { Some(ids[i - 1]) } else { None };
                         let next = ids.get(i + 1).copied();
                         let parent = parents[i].map(|p| ids[p]);
-                        tree_row_under(ui, parent, |ui| self.tree_row(ui, &rows[i], row_h, &mut actions, (prev, next), ends, stop == Some(ids[i])));
+                        tree_row_under(ui, parent, |ui| {
+                            self.tree_row(ui, &rows[i], row_h, &mut actions, (prev, next), ends, stop == Some(ids[i]));
+                            set_tree_position(ui, ids[i], positions[i]);
+                        });
                     }
                 });
             });
@@ -2102,7 +2120,9 @@ impl App {
     }
 
     fn right_panel(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::right("right").resizable(true).default_size(340.0).min_size(250.0).show(ui, |ui| {
+        // see tree_panel: in proportion to the window
+        let w = ui.ctx().content_rect().width();
+        egui::Panel::right("right").resizable(true).default_size(340.0f32.min(w * 0.3)).size_range(250.0f32.min(w * 0.22)..=(w * 0.36).max(140.0)).show(ui, |ui| {
             ui.add_space(4.0);
             let title = match self.right {
                 RightTab::Properties => "Properties",
@@ -2785,13 +2805,15 @@ impl App {
             }
         }
         let ids: Vec<egui::Id> = rows.iter().map(|r| r.id).collect();
+        let index: HashMap<egui::Id, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        let positions = tree_positions(&rows.iter().map(|r| r.parent.and_then(|p| index.get(&p).copied())).collect::<Vec<_>>());
         // the entry a row belongs to (a line inside an entry belongs to it), by key
         let row_key = |r: &CRow| r.entry.map(|i| key(&c.pages[r.page][i]));
         let row_h = 20.0;
         let focus_idx = self.clist.focus.and_then(|f| ids.iter().position(|i| *i == f));
         let scroll_idx = follow.and_then(|f| ids.iter().position(|i| *i == f)).or(focus_idx);
-        // the list, with room under it for the buttons
-        let list_h = (ui.available_height() - 64.0).max(80.0);
+        // the list, with room under it for what is below it (as tall as it was last frame)
+        let list_h = (ui.available_height() - self.clist.footer_h - 8.0).max(60.0);
         let mut sa = egui::ScrollArea::both().auto_shrink([false, false]).max_height(list_h).id_salt("clist-scroll");
         if let Some(i) = scroll_idx {
             sa = sa.vertical_scroll_offset((i as f32 * (row_h + ui.spacing().item_spacing.y) - 120.0).max(0.0));
@@ -2821,7 +2843,7 @@ impl App {
             sa.show_rows(ui, row_h, rows.len(), |ui, range| {
                 let stop = stop_pref.filter(|s| ids[range.clone()].contains(s)).or_else(|| ids.get(range.start).copied());
                 // rows scrolled out of view above, that the rows in view sit inside
-                tree_stand_ins(ui, range.start, |k| rows[k].parent.and_then(|p| ids.iter().position(|x| *x == p)), |k| (ids[k], rows[k].depth, match rows[k].entry { None => format!("Page {}", rows[k].page + 1), Some(e) => c.pages[rows[k].page][e].text.clone() }));
+                tree_stand_ins(ui, range.start, rows.len(), |k| rows[k].parent.and_then(|p| ids.iter().position(|x| *x == p)), |k| (ids[k], rows[k].depth, match rows[k].entry { None => format!("Page {}", rows[k].page + 1), Some(e) => c.pages[rows[k].page][e].text.clone() }));
                 for j in range {
                     let parent = rows[j].parent;
                     tree_row_under(ui, parent, |ui| {
@@ -2850,6 +2872,7 @@ impl App {
                             (Some(_), Some(part)) => cl::items_text(d, row.page, part),
                         };
                         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &label));
+                        set_tree_position(ui, row.id, positions[j]);
                         let (level, expandable, open) = (row.depth, row.expandable, row.open);
                         ui.ctx().accesskit_node_builder(resp.id, |node| {
                             node.set_level(level);
@@ -3035,6 +3058,7 @@ impl App {
         // the buttons, for the chosen entries (else the one with focus)
         let focus_key = self.clist.stop.and_then(|s| rows.iter().find(|r| r.id == s)).and_then(row_key);
         let count = if chosen.is_empty() { usize::from(focus_key.is_some()) } else { chosen.len() };
+        let footer_top = ui.cursor().min.y;
         ui.separator();
         let chosen_words = match chosen.len() {
             0 => "Nothing chosen: the buttons act on the entry with focus.".to_string(),
@@ -3050,6 +3074,11 @@ impl App {
                 acts.push(Act::Quick(targets(focus_key), QuickTag::Artifact));
             }
         });
+        let footer_h = ui.cursor().min.y - footer_top;
+        if (footer_h - self.clist.footer_h).abs() > 0.5 {
+            self.clist.footer_h = footer_h;
+            ui.ctx().request_repaint();
+        }
         if new_stop.is_some() {
             self.clist.stop = new_stop;
         }
@@ -3321,6 +3350,8 @@ impl App {
                 }
             }
         }
+        let index: HashMap<egui::Id, usize> = shown.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
+        let positions = tree_positions(&shown.iter().map(|r| r.parent.and_then(|p| index.get(&p).copied())).collect::<Vec<_>>());
         // one Tab stop: the row that last had focus, else the first
         let stop = self.check_stop.filter(|s| shown.iter().any(|r| r.id == *s)).or_else(|| shown.first().map(|r| r.id));
         let width_of = |ui: &egui::Ui| ui.available_width();
@@ -3402,6 +3433,7 @@ impl App {
                             };
                             let label = format!("{}: {verdict}", row.caption);
                             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &label));
+                            set_tree_position(ui, sh.id, positions[j]);
                             let (level, expandable, open) = (sh.depth, sh.expandable, sh.open);
                             ui.ctx().accesskit_node_builder(resp.id, |node| {
                                 node.set_level(level);
@@ -3436,6 +3468,7 @@ impl App {
                             let (ic, fc) = if iss.sev == Sev::Fail { ("✖", pal().fail) } else { ("⚠", pal().warn) };
                             let resp = resp.on_hover_text("Click to show where");
                             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &f.msg));
+                            set_tree_position(ui, sh.id, positions[j]);
                             let level = sh.depth;
                             ui.ctx().accesskit_node_builder(resp.id, |node| {
                                 node.set_level(level);
@@ -4695,6 +4728,26 @@ fn tree_parents(depths: &[usize]) -> Vec<Option<usize>> {
     }).collect()
 }
 
+/// Each tree row's place among the rows that share its parent, and how many share it (counted
+/// from 0), so screen readers can say "3 of 7" as they do in the system's own trees.
+fn tree_positions(parents: &[Option<usize>]) -> Vec<(usize, usize)> {
+    let mut count: HashMap<Option<usize>, usize> = HashMap::new();
+    let pos: Vec<usize> = parents.iter().map(|p| {
+        let c = count.entry(*p).or_default();
+        *c += 1;
+        *c - 1
+    }).collect();
+    parents.iter().zip(pos).map(|(p, i)| (i, count[p])).collect()
+}
+
+/// Gives a tree row its place among its siblings for screen readers (see `tree_positions`).
+fn set_tree_position(ui: &egui::Ui, id: egui::Id, (pos, size): (usize, usize)) {
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_position_in_set(pos);
+        node.set_size_of_set(size);
+    });
+}
+
 /// Makes a tree row inside its parent row for screen readers. NVDA works out a tree item's
 /// level from how many tree items it sits inside (it ignores the level property), while the
 /// rows are drawn as a flat list; so each row is made in a Ui whose accessibility parent is the
@@ -4708,9 +4761,12 @@ fn tree_row_under<R>(ui: &mut egui::Ui, parent: Option<egui::Id>, add: impl FnOn
 
 /// A scrolled tree draws only the rows in view, so the rows above that the first row in view
 /// sits inside get a node with no size each (outermost first): the rows in view still have
-/// their parents, and their levels. `parent_of` gives a row's parent row, `info` its id, depth
-/// and name.
-fn tree_stand_ins(ui: &mut egui::Ui, first: usize, parent_of: impl Fn(usize) -> Option<usize>, info: impl Fn(usize) -> (egui::Id, usize, String)) {
+/// their parents, and their levels. `count` is how many rows the tree has (none: nothing to
+/// do), `parent_of` gives a row's parent row, `info` its id, depth and name.
+fn tree_stand_ins(ui: &mut egui::Ui, first: usize, count: usize, parent_of: impl Fn(usize) -> Option<usize>, info: impl Fn(usize) -> (egui::Id, usize, String)) {
+    if first >= count {
+        return;
+    }
     let mut chain = vec![];
     let mut cur = parent_of(first);
     while let Some(p) = cur {

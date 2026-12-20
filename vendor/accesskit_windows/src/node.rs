@@ -692,8 +692,11 @@ impl NodeWrapper<'_> {
     }
 
     fn size_of_set(&self) -> Option<i32> {
+        // TagCraft: a node's own size of set first. Looking only at its containers gives a tree
+        // item its parent item's size of set (the number of the parent's siblings).
         self.node
-            .size_of_set_from_container(&filter)
+            .size_of_set()
+            .or_else(|| self.node.size_of_set_from_container(&filter))
             .and_then(|s| s.try_into().ok())
     }
 
