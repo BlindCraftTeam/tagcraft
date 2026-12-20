@@ -1,6 +1,4 @@
-//! Insert Spaces, as the original does it (tool rQkkFIEz73t3sJYcaQP, decision fwRJlN6trb, space
-//! width elSJd3Jg4l, options dialog sfaOC4tYurZwmuCW6mV), checked against the original running
-//! under Wine (test file 057): the tagged text of each page is taken piece by piece (every
+//! Insert Spaces: the tagged text of each page is taken piece by piece (every
 //! string of a Tj, ', " or TJ) in content order, and between two pieces a space is added when
 //!   * the second piece's base line is further than "acceptable base line displacement"
 //!     (% of the text height) from the first one's: a new line, or
@@ -21,7 +19,7 @@ use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Object, Stream};
 use std::collections::HashMap;
 
-/// The original's options, with its defaults.
+/// The options, with their defaults.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpaceOptions {
     /// Missing space width (% of height): the space of a font without one.
@@ -32,17 +30,16 @@ pub struct SpaceOptions {
     pub truncation: f64,
     /// Max. extent of space (% of space width).
     pub extent: f64,
-    /// Always write the space with TagCraft's own space font (the original: its built-in Arial).
+    /// Always write the space with TagCraft's own space font.
     pub force_font: bool,
 }
 
 /// Highest value of each option, in the dialog's order (missing width, base line, truncation,
-/// extent): the original's spin boxes (RepositoryItemSpinEdit.MaxValue 100, 100, 100, 1000).
+/// extent).
 pub const LIMITS: [f64; 4] = [100.0, 100.0, 100.0, 1000.0];
 
 impl Default for SpaceOptions {
     fn default() -> Self {
-        // spinEdit1..4 and UseArialFontCheckBox as the original's dialog opens
         SpaceOptions { missing_width: 25.0, baseline: 50.0, truncation: 70.0, extent: 500.0, force_font: false }
     }
 }
@@ -91,7 +88,7 @@ fn space_of(f: &FontInfo) -> Option<(Vec<u8>, f64)> {
     codes.sort();
     let code = match codes.first() {
         Some(c) => *c,
-        // a simple font gets byte 32 even when its width table has no space (as the original)
+        // a simple font gets byte 32 even when its width table has no space
         None if !f.two_byte => 32,
         None => return None,
     };
@@ -259,7 +256,7 @@ fn pieces(d: &PdfDoc, ops: &[Operation], res: &Dictionary, opt: &SpaceOptions) -
     out
 }
 
-/// The original's decision for two pieces of text (fwRJlN6trb).
+/// The decision for two pieces of text.
 fn needs_space(a: &Piece, b: &Piece, opt: &SpaceOptions) -> bool {
     let dy = b.start.1 - a.end.1;
     let limit = (a.height * opt.baseline / 100.0).max(b.height * opt.baseline / 100.0);
@@ -279,8 +276,8 @@ fn needs_space(a: &Piece, b: &Piece, opt: &SpaceOptions) -> bool {
 
 const SPACE_FONT: &[u8] = b"TCSpace";
 
-/// TagCraft's own space font: one invisible glyph, mapped to U+0020 (the original uses an Arial
-/// it carries; TagCraft can't ship that font, and an empty glyph needs no font program).
+/// TagCraft's own space font: one invisible glyph, mapped to U+0020 (an empty glyph needs no
+/// font program).
 fn space_font(doc: &mut lopdf::Document) -> lopdf::ObjectId {
     let glyph = doc.add_object(Stream::new(Dictionary::new(), b"278 0 d0".to_vec()));
     let mut procs = Dictionary::new();

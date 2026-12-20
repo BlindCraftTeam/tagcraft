@@ -1,5 +1,5 @@
-//! ISO 639 language code lists used by the document language check (same lists as the
-//! original's ValidLanguageCheck: ISO 639-1, ISO 639-2 and ISO 639-3 codes).
+//! ISO 639 language code lists used by the document language check (ISO 639-1, ISO 639-2 and
+//! ISO 639-3 codes).
 
 pub const ISO639_1: &[&str] = &[
     "aa", "ab", "ae", "af", "ak", "am", "an", "ar", "as", "av", "ay", "az", "ba", "be", "bg", "bi", "bm", "bn", "bo", "br",

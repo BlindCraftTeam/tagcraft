@@ -25,6 +25,7 @@ mod langcodes;
 mod manual;
 mod mcp;
 mod ocr;
+#[cfg(test)]
 mod measure;
 mod platform;
 mod model;
@@ -74,7 +75,7 @@ fn main() -> eframe::Result {
                 return Ok(());
             }
             "--check-tree" => {
-                // the checker's results laid out like the original's checker tree
+                // the checker's results laid out as its tree
                 let path = args.next().map(PathBuf::from);
                 let bytes = match &path {
                     Some(p) => std::fs::read(p).unwrap_or_default(),
@@ -112,32 +113,6 @@ fn main() -> eframe::Result {
             }
             "--manual" => {
                 println!("{}", manual::open());
-                return Ok(());
-            }
-            "--measure-mechanics" => {
-                // measure this build against mechanics.json and write mechanics-measured.json
-                let sheet = args.next().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("mechanics.json"));
-                let out = args.next().map(PathBuf::from).unwrap_or_else(|| sheet.with_file_name("mechanics-measured.json"));
-                match measure::run(&sheet, &out) {
-                    Ok(s) => println!("{s}"),
-                    Err(e) => {
-                        eprintln!("{e}");
-                        std::process::exit(1);
-                    }
-                }
-                return Ok(());
-            }
-            "--export-measure-pdfs" => {
-                // the measurements' test PDFs, to open in the original program for comparison
-                let dir = args.next().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("measure-pdfs"));
-                let sheet = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("mechanics.json");
-                match measure::export_pdfs(&sheet, &dir) {
-                    Ok(s) => println!("{s}"),
-                    Err(e) => {
-                        eprintln!("{e}");
-                        std::process::exit(1);
-                    }
-                }
                 return Ok(());
             }
             "--mcp" => {

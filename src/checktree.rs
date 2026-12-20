@@ -1,10 +1,9 @@
-//! The checker's results arranged like the original's checker tree: PDF/UA (basic
+//! The checker's results arranged as a tree: PDF/UA (basic
 //! requirements, logical structure, metadata and settings), WCAG by principle, guideline and
 //! success criterion, and Quality, with a count on every row and each finding listed under the
-//! check it belongs to. The outline (check_tree.txt) was read from the original running under
-//! Wine; which check a finding belongs to comes from the original's check classes
-//! (check_captions.rs). WCAG rows list the PDF/UA checks that decide each success criterion,
-//! so they count the same findings, as the original does.
+//! check it belongs to. The outline is check_tree.txt; which check a finding belongs to comes
+//! from check_captions.rs. WCAG rows list the PDF/UA checks that decide each success criterion,
+//! so they count the same findings.
 
 use crate::checks::{CheckSet, Report};
 
@@ -28,7 +27,7 @@ pub struct Finding {
     pub issue: usize,
 }
 
-/// Does `msg` (perhaps with a " (detail)" TagCraft adds) match the original's message `pat`
+/// Does `msg` (perhaps with a " (detail)" TagCraft adds) match the message `pat`
 /// (where {0}, {1}... stand for any text)?
 fn matches(pat: &str, msg: &str) -> bool {
     fn m(pat: &str, msg: &str) -> bool {
@@ -89,7 +88,7 @@ fn split_placeholders(pat: &str) -> Vec<&str> {
     parts
 }
 
-/// The original's text for a finding: its message without TagCraft's added detail.
+/// A finding's message without TagCraft's added detail.
 pub fn original_text(msg: &str) -> String {
     for (pat, _) in crate::check_captions::MESSAGE_CAPTIONS {
         if split_placeholders(pat).len() == 1 && matches(pat, msg) {
@@ -104,7 +103,7 @@ pub fn captions_of(msg: &str) -> Vec<&'static str> {
     crate::check_captions::MESSAGE_CAPTIONS.iter().filter(|(p, _)| matches(p, msg)).map(|(_, c)| *c).collect()
 }
 
-/// The full tree, in the original's order. With `ai` false the AI-assisted group (which
+/// The full tree, in order. With `ai` false the AI-assisted group (which
 /// TagCraft doesn't have) is left out.
 pub fn rows(report: &Report, ai: bool) -> (Vec<Row>, Vec<usize>) {
     // outline: (depth, caption)
@@ -170,7 +169,7 @@ pub fn rows(report: &Report, ai: bool) -> (Vec<Row>, Vec<usize>) {
     (rows, unmapped)
 }
 
-/// The tree as text, laid out like the original's (caption | count, findings below).
+/// The tree as text (caption | count, findings below).
 pub fn text(report: &Report) -> String {
     let (rows, unmapped) = rows(report, false);
     let mut s = String::new();
@@ -182,7 +181,7 @@ pub fn text(report: &Report) -> String {
     }
     for k in unmapped {
         let i = &report.issues[k];
-        s.push_str(&format!("(not in the original's tree) [{}] {} / {}: {}\n", i.set.label(), i.group, i.check, i.msg));
+        s.push_str(&format!("(not in the tree) [{}] {} / {}: {}\n", i.set.label(), i.group, i.check, i.msg));
     }
     s
 }

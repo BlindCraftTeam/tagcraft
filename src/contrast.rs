@@ -1,6 +1,4 @@
-//! WCAG 1.4.3 text contrast, following the original's TextContentHasValidContrast check
-//! (type CIUQSUCvV8SHH2AjCtZp.uPrSyUCvrXq2S6sAcIGS, methods DHPCvYm1aRW / hFSCvcKeBmB /
-//! rGKCvZAfctv, token 0x06003248-0x0600324a):
+//! WCAG 1.4.3 text contrast:
 //!
 //! * each page is rendered WITHOUT its text (TextRenderSettings.RenderText = false) at one pixel
 //!   per point (bitmap = page width x height in points), so the samples see the background;
@@ -13,7 +11,7 @@
 //!   (once per text object).
 //!
 //! Glyph boxes: this program measures whole text runs, so a run's box is split evenly among
-//! its characters (the original uses each glyph's own box).
+//! its characters.
 
 use crate::checks::contrast;
 use crate::content::Kind;

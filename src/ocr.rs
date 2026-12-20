@@ -4,7 +4,7 @@
 //! the words it reads back into the page as invisible text (text rendering mode 3, the way
 //! scanners make "searchable" PDFs) in Tesseract's GlyphLessFont. Each paragraph becomes a P
 //! tag; the picture itself becomes an artifact. Or the text becomes a Figure's alternative
-//! text. The original program has no OCR: this is a TagCraft addition.
+//! text.
 
 use crate::content::Kind;
 use crate::model::{InsertPos, Kid, PdfDoc};

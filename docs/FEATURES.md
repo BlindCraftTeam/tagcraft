@@ -1,125 +1,91 @@
-# TagCraft and the original: feature by feature
+# TagCraft's features
 
-This list goes through every command of the original's main window (its File menu, its
-five ribbon tabs with their groups, the Help button and its panels) and says where each one
-is in TagCraft. The tabs, groups, button names and their order are taken from the
-original's own window layout, so the ribbon looks and is arranged the same way.
-
-**Summary:** TagCraft has every command of the original except two: the **AI check** and
-**axesFlip – Apply Template**. Both depend on outside products, see the end of this page.
-
-✓ = in TagCraft, same place · ✗ = not in TagCraft
+Every command in TagCraft's window, where it is, and what else TagCraft can do. The manual
+([MANUAL.md](MANUAL.md)) explains each one step by step.
 
 ## File menu
 
-| Original | TagCraft |
-|---|---|
-| Open, Close, Save, Save as..., Product Information, License Information, Quit | ✓ (Ctrl+O, Ctrl+S) |
+Open, Close, Save, Save as..., Undo, Product Information, License Information, Quit
+(Ctrl+O, Ctrl+S, Ctrl+Z). Undo takes back up to 30 changes, each tool one change.
 
-## Logical Structure tab
+## Ribbon
 
-| Group | Original | TagCraft |
+| Tab | Group | Commands |
 |---|---|---|
-| Tags & Roles | Rename Tags, Fix Roles, Apply Standard Tags, Delete Empty Tags | ✓ |
-| Properties | Add Note IDs, Fix Placement | ✓ |
-| Advanced | Remove broken MCRs, Repair Parent Keys, Remove Corrupt Elements, Rebuild Structural Parent Tree, Remove Logical Structure | ✓ |
+| Logical Structure | Tags & Roles | Rename Tags, Fix Roles, Apply Standard Tags, Delete Empty Tags |
+| | Properties | Add Note IDs, Fix Placement |
+| | Advanced | Remove broken MCRs, Repair Parent Keys, Remove Corrupt Elements, Rebuild Structural Parent Tree, Remove Logical Structure |
+| Content | Content | Artifact non-tagged content, Remove Artifacts, Remove All Containers, Insert Spaces (four settings and a built-in space font), Flatten FormXObjects |
+| | Recognition | Tag Text Automatically, OCR Text in Images |
+| Font | Font | Fix CID to GID Mapping, Edit Unicode Mapping (each font's character codes with the text they read as, to correct) |
+| Extras | Metadata | Add PDF/UA identifier, Remove Suspect Flag, Flag as tagged |
+| | Annotations | Set Contents key of Link annotations, Delete Non-Referenced Link Annotations |
+| | Navigation | Add Bookmarks, Set Tab Order, Create Destinations, Reset Zooms, Add Links to Table of Content |
+| | Accessibility Support Properties | Remove Language Assignments, Remove Alternate Descriptions, Remove Replacement Text, Remove Expansion Text |
+| Viewer | Navigation | Previous, page number, Next (also Page Up / Page Down) |
+| | Zoom | Zoom Out, Zoom In, Zoom (10–500 %, Fit Page, Fit Page Width), Page Width; 100 % shows one screen pixel per point of the page |
+| | Tools | Tag Selection (draw a box: everything it touches), Table, Show tags on page |
 
-## Content tab
-
-| Group | Original | TagCraft |
-|---|---|---|
-| Content | Artifact non-tagged content, Remove Artifacts, Remove All Containers, Insert Spaces, Flatten FormXObjects | ✓ Insert Spaces has the original's four settings and its "Force use of built-in space font" option, with the same defaults and results |
-
-## Font tab
-
-| Group | Original | TagCraft |
-|---|---|---|
-| Font | Fix CID to GID Mapping, Edit Unicode Mapping | ✓ Edit Unicode Mapping lists each font's character codes with the text they read as, and lets you correct them |
-
-## Extras tab
-
-| Group | Original | TagCraft |
-|---|---|---|
-| Metadata | Add PDF/UA identifier, Remove Suspect Flag, Flag as tagged | ✓ |
-| Annotations | Set Contents key of Link annotations, Delete Non-Referenced Link Annotations | ✓ |
-| Navigation | Add Bookmarks, Set Tab Order, Create Destinations, Reset Zooms, Add Links to Table of Content | ✓ |
-| Accessibility Support Properties | Remove Language Assignments, Remove Alternate Descriptions, Remove Replacement Text, Remove Expansion Text | ✓ |
-
-## Viewer tab
-
-| Group | Original | TagCraft |
-|---|---|---|
-| Navigation | Previous, page number, Next | ✓ (also Page Up / Page Down) |
-| Zoom | Zoom Out, Zoom In, Zoom (10–500 %, Fit Page, Fit Page Width), Page Width | ✓ 100 % shows one screen pixel per point of the page, as the original does |
-| Tools | Tag Selection, Table | ✓ Tag Selection takes everything the drawn box touches, as the original's does |
-
-## Help (? button)
-
-| Original | TagCraft |
-|---|---|
-| Help | ✓ the User Manual, Product Information and Open sample document |
+**?** opens Help: the User Manual, Product Information and the sample document.
 
 ## Panels
 
-| Original | TagCraft |
-|---|---|
-| Logical Structure Tree: search, insert, delete, move, indent/outdent, enclose, drag and drop, right-click menu | ✓ laid out as the original's: framed icons, tag types, "Marked Content (…)" rows with the page objects inside (quoted text, Path, Image), annotation rows, Search Tag at the bottom; TagCraft adds a row of editing buttons |
-| Right panel with tabs on its edge: Properties, Settings, Checker, Rolemap, Destinations | ✓ same tabs, same order |
-| Properties: type, title, ID, language, alternative / actual / expansion text, placement, writing mode, bounding box, table attributes | ✓ |
-| Checker: results tree PDF/UA, WCAG, Quality with counts; PDF/UA, Quality, WCAG, With/Without Contrast, AI boxes; Refresh | ✓ the same rules, messages and counts (see below); AI ✗ |
-| Preview (reading order) at the bottom | ✓ |
+- **Logical Structure Tree** (left): every tag with a framed icon and its type, "Marked
+  Content (…)" rows with the page objects inside (quoted text, Path, Image), annotation rows;
+  editing buttons (Insert, Delete, Up, Down, Indent, Outdent, Enclose), drag and drop, a
+  right-click menu, and Search Tag at the bottom.
+- **Properties**: type, title, ID, language, alternative, actual and expansion text,
+  placement, writing mode, bounding box, table attributes, and problems with the tag in words.
+- **Content**: every page's content as a list, to read, tag and make forms accessible from
+  the keyboard (see below).
+- **Settings**: title, language, and viewer options.
+- **Checker**: PDF/UA, WCAG and Quality results as a tree with counts; PDF/UA, Quality, WCAG
+  and With/Without Contrast; Refresh. Enter on a problem goes to the tag (or form field) it
+  is about. The AI checks aren't included: they would send pages to an online service.
+- **Rolemap** and **Destinations**.
+- **Preview** (bottom): the document's text in the order a screen reader reads it.
 
-## Same results as the original
+## The Content list
 
-The original was installed and run under Wine on this computer, and 62 test PDFs were
-opened in both programs. For every file, the original's whole checker tree (every branch,
-count and message) is the same as TagCraft's, and for the 16 files that test a tool, the
-file the original saved after the tool is the same as TagCraft's. The details are in
-`MECHANICS.md` and `mechanics-vs-original.json`.
+- Each page's text (a line at a time, or a tagged paragraph at a time), pictures, form
+  fields and drawn shapes, read with what they are, how they are tagged, how they look and
+  where they are.
+- Tag from the keyboard: 1 to 6 for headings, P, L (lists), F (figures, with alternative text
+  asked for), A (artifacts), or any tag type with Enter. New tags go where they belong in
+  reading order; content that runs onto the next page becomes one tag.
+- Suggestions for untagged content (S accepts one), running headers and footers marked as
+  artifacts on every page at once (Shift+A), OCR of pictures of text and unreadable text (O).
+- Reading order as the file draws it, or top to bottom column by column.
 
-## Not in TagCraft
+## Forms
 
-- **AI check.** The original sends page images through a built-in image-recognition model to
-  suggest tags. That model and the service around it aren't part of TagCraft, so the **AI**
-  box under the checker is grey.
-- **axesFlip – Apply Template.** This hands the document to axesFlip, a separate product. The
-  original has a ribbon tab for it in its layout, but didn't show that tab when it ran here.
-- Licence activation, trial watermark and sign-in: TagCraft needs none of them. TagCraft is
-  open source under the Apache License 2.0 (see [LICENSE](../LICENSE)).
+- Form fields in the Content list after the text that labels them: N names a field from what
+  the form offers (a hybrid form's XFA part) or its label, and puts it in a Form tag; Name
+  every field does a whole form; radio groups are named with their question.
+- Forms made for printing: their blanks (underscores, lines, boxes, box characters) become
+  fillable fields, or fields of a printed form, named from their labels.
+- XFA forms are said plainly; a hybrid form can keep only its regular form.
 
-## Also in TagCraft
+## Accessibility
 
-- **Undo** (File → Undo or Ctrl+Z), up to 30 steps, each tool one step.
-- **Show tags on page** (Viewer tab), which draws a labelled box around every tagged item.
-- **Tag Text Automatically** (Content tab, Recognition group): for PDFs with real text but no
-  tags, tags every untagged text as paragraphs and headings (by text size), keeps form field
-  lines apart and makes blank writing lines artifacts.
-- **OCR Text in Images** (Content tab, Recognition group): reads scanned pages and pictures of
-  text with the Tesseract OCR engine built into TagCraft (English included) and writes the text as invisible tagged text over the
-  picture (one P tag per paragraph, the picture becomes an artifact), or as a Figure's
-  alternative text. Other languages can be downloaded from the dialog.
-- Works with the Orca screen reader and fully from the keyboard.
-- `tagcraft --check file.pdf` prints the checker's results in a terminal, for many files at once.
-- The User Manual inside the app.
-- An MCP server (`tagcraft --mcp`), so AI assistants such as Claude can check and fix PDFs
-  with TagCraft's tools: see [MCP.md](MCP.md).
+TagCraft itself works with Orca on Linux and NVDA on Windows and fully from the keyboard, and
+follows the system's high contrast, dark mode, text size and font. See
+[ACCESSIBILITY.md](../ACCESSIBILITY.md).
 
-## Files, look and feel
+## Other ways to work
 
-- **Files:** both open PDF files and save PDF files; TagCraft writes the same kinds of changes
-  into the PDF (tags, properties, role map, metadata, bookmarks, annotations, fonts).
-- **Layout:** the same as the original, seen running under Wine: the File menu and the five
-  ribbon tabs with the same groups and buttons in the same order, each button a large
-  picture above a one- or two-line name, the group's name under its buttons; the tag tree
-  on the left, the page in the middle, the right panel with its tabs on the edge, and
-  Preview at the bottom.
-- **Pictures:** TagCraft's ribbon pictures are its own: a symbol for what a command works on
-  (a tag, a link, a flag, a page…) with a small coloured mark for what it does (green plus
-  to add, red cross to remove, wrench to fix, pencil to edit), drawn with the Phosphor icon
-  set (MIT licence). The original's logo and artwork are not copied.
-- **Not pixel-identical:** the original is a Windows program drawn with a commercial
-  interface toolkit. TagCraft's colours, fonts and the shapes of controls are its own.
-- **Page view:** TagCraft draws pages with its own PDF renderer, so fonts on the page can
-  look slightly different from other viewers. After a tool changes page content (for
-  example Insert Spaces or Flatten FormXObjects) the page picture updates straight away.
-- **Dialogs:** the same options as the original's, laid out in TagCraft's own way.
+- `tagcraft --check file.pdf` prints the checker's results in a terminal, for many files at
+  once; `tagcraft --content file.pdf` prints the Content list.
+- `tagcraft --mcp` is an MCP server, so AI assistants can check and fix PDFs with TagCraft's
+  tools: see [MCP.md](MCP.md).
+- The User Manual is inside the app (? → User Manual).
+
+## Files and pages
+
+- TagCraft opens and saves PDF files, writing tags, properties, the role map, metadata,
+  bookmarks, annotations, form fields and fonts into them.
+- Pages are drawn with TagCraft's own PDF renderer, so fonts on the page can look slightly
+  different from other viewers. After a tool changes page content, the page updates straight
+  away.
+- TagCraft is open source under the Apache License 2.0 (see [LICENSE](../LICENSE)); it needs no
+  licence key or sign-in.

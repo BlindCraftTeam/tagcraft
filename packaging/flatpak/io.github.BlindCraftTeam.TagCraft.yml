@@ -44,7 +44,7 @@ modules:
         skip:
           - target
           - .toolchain
-          - .original-run
+          - .local-runs
           - shots
           - .git
           - build-flatpak

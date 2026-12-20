@@ -135,7 +135,7 @@ fn remove_elem(d: &mut PdfDoc, id: ObjectId, keep_children: bool) {
     }
 }
 
-/// Remove All Containers (tool A3JdeHJUtN7MvicWcrO, exMdVgTH6aj 0x06000462 / nnZJKscLBP 0x06000463):
+/// Remove All Containers:
 /// walks every page's content and unwraps every marked-content container (BMC/BDC ... EMC),
 /// keeping what is inside. The logical structure is left as it is. (Graphics-state groups q/Q are
 /// kept here: in this program's operator-level model unwrapping them would change the drawing.)
@@ -405,7 +405,7 @@ fn is_text_show(op: &str) -> bool {
     matches!(op, "Tj" | "TJ" | "'" | "\"")
 }
 
-/// Artifact non-tagged content (tool QCrlqvEPrRY76mgPaCI, eT5EdK2cB5 0x06000428 / hdOENGDJ0Y):
+/// Artifact non-tagged content:
 /// each run of consecutive content objects that sit outside any marked content goes into ONE
 /// /Artifact container; graphics groups (q ... Q) and text objects (BT ... ET) that hold marked
 /// content are entered and handled the same way inside, and so are form XObjects that hold
@@ -819,10 +819,10 @@ pub struct DestKinds {
     pub tables: bool,
 }
 
-/// Reset Zooms (barButtonItemResetZoom, tool rk9pUx1DW7AEaGtHSPl): every Link annotation's
+/// Reset Zooms: every Link annotation's
 /// destination, from its GoTo action's D or else its Dest, explicit or named (Names > Dests), gets
-/// a zoom of 0 (keep the reader's zoom) when it is an XYZ destination. The original also writes
-/// index 4 of named destinations of other kinds (the right edge of a FitR); TagCraft leaves those.
+/// a zoom of 0 (keep the reader's zoom) when it is an XYZ destination. Named destinations of
+/// other kinds are left as they are.
 pub fn reset_zooms(d: &mut PdfDoc) -> String {
     // where each destination array lives: an object of its own, or a key of a dictionary object
     let mut objs: Vec<ObjectId> = vec![];
@@ -1120,7 +1120,7 @@ pub fn add_note_ids(d: &mut PdfDoc) -> String {
     format!("{n} notes got an ID.")
 }
 
-/// Fix Placement (tool uvLxeFEsINfOAQupcdC, RXZEot2YFB 0x06000452 / EEWEI295nm 0x06000453): walks
+/// Fix Placement: walks
 /// the structure tree; a Figure, Formula, Form or Note whose parent is a grouping element
 /// (Document, Part, Art, Sect, Div, BlockQuote, Caption, Index, NonStruct, Private) and that has
 /// no Placement yet gets Placement = Block. The walk doesn't go inside those four types.

@@ -310,7 +310,7 @@ pub struct Palette {
     pub green: Color32,
     pub red: Color32,
     pub blue: Color32,
-    /// Frames of the tag tree's icons: tags and page content (as the original tells them apart).
+    /// Frames of the tag tree's icons: tags and page content.
     pub frame_tag: Color32,
     pub frame_content: Color32,
     /// Code blocks in the manual viewer.

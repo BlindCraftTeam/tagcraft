@@ -72,7 +72,7 @@ pub struct Options {
     pub pdfua: bool,
     pub wcag: bool,
     pub quality: bool,
-    /// WCAG "With Contrast" (the original's drop-down): run the text contrast check.
+    /// WCAG "With Contrast": run the text contrast check.
     pub contrast: bool,
 }
 
@@ -85,20 +85,21 @@ impl Default for Options {
 #[derive(Clone)]
 pub struct Report {
     pub issues: Vec<Issue>,
-    /// Every check that ran: (set, group, check caption).
+    /// Every check that ran: (set, group, check caption). Read by the behaviour checks.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub ran: Vec<(CheckSet, String, &'static str)>,
     pub summary: Summary,
 }
 
 /// Share of the page height at the top and bottom treated as header/footer area by the
-/// artifacted-body-text check (ldc.r8 0.15 in zNR9YACLbRgaavnk9MZl::OnPageStart).
+/// artifacted-body-text check.
 pub const ARTIFACT_MARGIN: f64 = 0.15;
 
 /// Parents that make most elements invalid (tag set S8wNNoVUqaF, read by MRLdncY9v3x).
 const CONTAINER: &[&str] = &["TOC", "Table", "TR", "THead", "TBody", "TFoot", "L", "Ruby", "Warichu"];
 /// Parents that make an element possibly inappropriate (tag set H36NNIb7vMT, eMpdnZa69KL).
 const HEADING_OR_P: &[&str] = &["H", "H1", "H2", "H3", "H4", "H5", "H6", "P"];
-/// Tags checked by the inline-type rule class (LDft8Ad1bHduKxQXyAxq subclasses).
+/// Tags checked by the inline-type rule class.
 const INLINE_TYPES: &[&str] = &["Span", "Link", "Quote", "Code", "Note", "Reference", "BibEntry", "Annot", "Ruby", "Warichu", "Figure", "Formula", "Form"];
 /// Grouping parents (tag set LjiNN2kw7S3, luxdnrGKKwo).
 pub const GROUPING_TYPES: &[&str] = &["Document", "Part", "Art", "Sect", "Div", "BlockQuote", "Caption", "Index", "NonStruct", "Private"];
@@ -225,9 +226,9 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
         c.ua(g, "DisplayDocTitle", Sev::Fail, "\"DisplayDocTitle\" entry is not set", None, None);
     }
     c.ran(CheckSet::PdfUa, g, "Document language");
-    // ValidLanguageCheck (uR9TvBdjUlwlwZoBcjTw::OnDocumentStart)
+    // Document language
     match d.lang() {
-        // no Lang entry, or an empty one: the original reports it as a syntax error (seen under Wine)
+        // no Lang entry, or an empty one: reported as a syntax error
         None => c.ua(g, "Document language", Sev::Fail, "Document language metadata contains a syntax error", None, None),
         Some(l) if l.trim().is_empty() => c.ua(g, "Document language", Sev::Fail, "Document language metadata contains a syntax error", None, None),
         Some(l) => {
@@ -294,7 +295,7 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
     let has_tree = tree.root.is_some();
     let g = "Structure tree";
     c.ran(CheckSet::PdfUa, g, "Structure tree present");
-    // the original files a missing tree under its tagging checks, not here
+    // a missing tree is filed under the tagging checks, not here
     let _ = has_tree;
     c.ran(CheckSet::PdfUa, g, "Corrupt structure elements");
     c.ran(CheckSet::PdfUa, g, "Parent keys");
@@ -455,7 +456,7 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
         }
     }
 
-    // Nesting: the original's per-tag rule classes (see MECHANICS.md, "Structure element rules").
+    // Nesting: a rule for each structure type.
     let g = "Structure Elements";
     c.ran(CheckSet::PdfUa, g, "Nesting of structure elements");
     let nest = "Nesting of structure elements";
@@ -465,13 +466,12 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
         let parent_t = n.parent.map(|p| role(&p));
         let pt = parent_t.as_deref();
         let art = if t.starts_with(['A', 'E', 'I', 'O', 'U', 'H', 'L', 'R']) { "an" } else { "a" };
-        // the original's own wording for each structure type, else the same pattern
+        // the wording for each structure type, else the same pattern
         let msg = |kind: &str, fallback: String| crate::check_captions::nesting_message(kind, &t).map(str::to_string).unwrap_or(fallback);
         let invalid = msg("invalid", format!("Invalid use of {art} \"{t}\" structure element"));
         let inappropriate = msg("inappropriate", format!("Possibly inappropriate use of {art} \"{t}\" structure element"));
         let as_root = msg("root", format!("\"{t}\" structure element used as root element"));
-        // Placement enum in the original: Block=1, Inline=2, Start=3, End=4, Before=5
-        // (Kq6H1GCr5yjaZbgfLor::ukIdK7XFEe 0x060000E4); the rules test for Block.
+        // Placement values: Block, Inline, Start, End, Before; the rules test for Block
         let placement_block = d.attr(*id, "Layout", b"Placement").and_then(|o| name_of(&o)).as_deref() == Some("Block");
         match t.as_str() {
             "Document" => {} // DocumentTag: reported with the root checks
@@ -519,8 +519,8 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
                 Some(p) if CONTAINER.contains(&p) => c.ua(g, nest, Sev::Fail, invalid.clone(), Some(*id), None),
                 _ => {}
             },
-            "NonStruct" => {} // no rule class in the original
-            // inline-type rule (base LDft8Ad1bHduKxQXyAxq::EXndw2cCbHs): Span, Link, Quote, Code, Note,
+            "NonStruct" => {} // no rule
+            // inline-type rule: Span, Link, Quote, Code, Note,
             // Reference, BibEntry, Annot, Ruby, Warichu, Figure, Formula, Form
             _ if INLINE_TYPES.contains(&t.as_str()) => match pt {
                 None => c.ua(g, nest, Sev::Warn, as_root.clone(), Some(*id), None),
@@ -534,8 +534,8 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
                 Some(p) if INLINE.contains(&p) && placement_block => c.ua(g, nest, Sev::Warn, inappropriate.clone(), Some(*id), None),
                 _ => {}
             },
-            // block and grouping rule (base lnJrsJd1PvNAJdZ5vnFv for Table, H, H1-H6, Index, L;
-            // own classes for P, TOC, Caption; base EAqCtKdJXA1T1DaGaBmN for Sect, Div, Art, BlockQuote)
+            // block and grouping rules (Table, H, H1-H6, Index, L; P, TOC, Caption; and the grouping
+            // types Sect, Div, Art, BlockQuote)
             _ if crate::model::is_standard(&t) => match pt {
                 None => c.ua(g, nest, Sev::Warn, as_root.clone(), Some(*id), None),
                 Some(p) if CONTAINER.contains(&p) => {
@@ -553,7 +553,7 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
                     }
                 }
                 Some(p) if HEADING_OR_P.contains(&p) => c.ua(g, nest, Sev::Warn, inappropriate.clone(), Some(*id), None),
-                // measured in the original: Placement Block doesn't make it acceptable (files 030, 041)
+                // Placement Block doesn't make it acceptable
                 Some(p) if INLINE.contains(&p) && !(t == "P" && p == "Note") => {
                     c.ua(g, nest, Sev::Warn, inappropriate.clone(), Some(*id), None)
                 }
@@ -613,7 +613,7 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
         let rows = table_rows(d, *id);
         let mut has_th = false;
         let mut has_td = false;
-        // TablesAreRegular (VycwAmdJaGhrTf64lxKc::EXndw2cCbHs): each TH/TD adds its ColSpan to
+        // Regular tables: each TH/TD adds its ColSpan to
         // the width of its own row and of the RowSpan-1 rows below it; every row is compared
         // with the FIRST row's width; when no row differs, widths left over below the last
         // row (a RowSpan reaching past it) make one warning on the table
@@ -694,7 +694,7 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
         }
     }
 
-    // THHasAssociatedCells (UUGNmXd19LVQGttfW5TW): each TH of a table needs a Scope, or an ID that
+    // Header cells with their data cells: each TH of a table needs a Scope, or an ID that
     // another cell of the same table (not of a nested one) lists in its Headers
     c.ran(CheckSet::PdfUa, "Tables", "Table header cells");
     for id in &tree.order {
@@ -751,7 +751,7 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
             false
         };
         // one finding per string shown (a TJ can show several), artifacts and untagged text
-        // included, as the original counts text objects (sample: 19 = every string)
+        // included: text objects are counted by string (sample: 19 = every string)
         for (pi, pc) in d.content.iter().enumerate() {
             for it in &pc.items {
                 if it.kind != Kind::Text || it.lang.is_some() {
@@ -791,7 +791,7 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
     c.ran(CheckSet::PdfUa, g, "Content tagged or artifacted");
     c.ran(CheckSet::PdfUa, g, "Artifacts and tagged content");
     for (pi, pc) in d.content.iter().enumerate() {
-        // one finding per untagged object, as the original lists them (a TJ string counts once)
+        // one finding per untagged object (a TJ string counts once)
         for it in &pc.items {
             if it.mcid.is_none() && !it.in_artifact {
                 let (msg, n) = match it.kind {
@@ -931,8 +931,7 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
         }
     }
 
-    // FigureHasBBox (qBgMJIdCk8xfpZ0NrShs): content on one page and no Layout BBox; the original
-    // files this under PDF/UA: Logical Structure > Structure Elements > Figures > Bounding boxes
+    // Figure bounding boxes: content on one page and no Layout BBox; filed under PDF/UA: Logical Structure > Structure Elements > Figures > Bounding boxes
     c.ran(CheckSet::PdfUa, "Figures", "Figure bounding boxes");
     for id in &tree.order {
         if tree.nodes[id].role() == "Figure" && d.bbox_attr(*id).is_none() && d.element_boxes(*id).len() == 1 {
@@ -943,12 +942,12 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
     // ---------- Quality ----------
     if opt.quality {
         let g = "Quality";
-        // OutlineIsPresent (WJ107ACokVBawrYYmeNA): a heading anywhere and no outline dictionary
+        // Bookmarks: a heading anywhere and no outline dictionary
         c.ran(CheckSet::Quality, g, "Bookmarks");
         if !heads.is_empty() && get(doc, &cat, b"Outlines").is_none() {
             c.q(g, "Bookmarks", Sev::Fail, "Headings are present without bookmarks (document outline)", None, None);
         }
-        // CompleteTables (UJoXj1CLkGX3ybK2x2nG): a Table whose own cells (not those of nested
+        // Complete tables: a Table whose own cells (not those of nested
         // tables) don't include both a TH and a TD
         c.ran(CheckSet::Quality, g, "Table completeness");
         for id in &tree.order {
@@ -975,7 +974,7 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
         for ch in ["First heading level", "Generated alternative text", "Generated title", "Artifacted body text", "Whitespace-only tags", "Text with alternative text", "Captions", "Table of contents", "Notes", "Bookmark destinations"] {
             c.ran(CheckSet::Quality, g, ch);
         }
-        // FirstHeadingIsH1 (wDxMfndCgF2GbGlaDQsN::OnStructureElementStart): only the first numbered heading counts
+        // First heading: only the first numbered heading counts
         if let Some((id, t)) = heads.iter().find(|(_, t)| t != "H") {
             if t != "H1" {
                 c.q(g, "First heading level", Sev::Fail, format!("First heading is not on the first level ({t})"), Some(*id), None);
@@ -987,7 +986,7 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
         for id in &tree.order {
             let n = &tree.nodes[id];
             if let Some(a) = &n.alt {
-                // AltTextsAreNotGenerated (RTAkReCLCY2AFHpyLFsA): trimmed Alt matches a path or file-name pattern
+                // Generated alternative text: trimmed Alt matches a path or file-name pattern
                 if looks_generated(a) {
                     c.q(g, "Generated alternative text", Sev::Warn, "Alternative text may have been automatically generated (path or file name)", Some(*id), None);
                 }
@@ -1027,15 +1026,15 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
                 }
             }
         }
-        // DocumentTitleIsNotGenerated (DyseO5CLyt8YpKPWFeT7::OnDocumentStart): same two patterns on the title
+        // Generated document title: same two patterns on the title
         if let Some(t) = &title {
             if looks_generated(t) {
                 c.q(g, "Generated title", Sev::Warn, "Document metadata title may have been automatically generated (path or file name)", None, None);
             }
         }
-        // ArtifactedBodyParagraphs (zNR9YACLbRgaavnk9MZl): artifact text inside the page body,
+        // Artifacts in the body: artifact text inside the page body,
         // i.e. away from the top and bottom ARTIFACT_MARGIN of the page height
-        // as the original: one warning per artifact text object that holds a letter and touches
+        // one warning per artifact text object that holds a letter and touches
         // the body band, unless it also touches the bounding box of a Figure on the same page
         let mut figures: Vec<(usize, [f64; 4])> = vec![];
         for id in &tree.order {
@@ -1090,10 +1089,10 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
                 ran.push((CheckSet::Wcag, crit, ch));
             }
         }
-        // 1.4.3 contrast: TextContentHasValidContrast (uPrSyUCvrXq2S6sAcIGS), see contrast.rs
+        // 1.4.3 contrast: text contrast, see contrast.rs
         let crit = "1.4.3 Contrast (Minimum)".to_string();
         ran.push((CheckSet::Wcag, crit.clone(), "Text contrast"));
-        // one finding per text object, as the original lists them
+        // one finding per text object
         let mut nth = 0u32;
         for (pi, low) in if opt.contrast { crate::contrast::low_contrast(d) } else { vec![] } {
             for _ in 0..low {
@@ -1115,7 +1114,7 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
     }
 
     // one finding per element and message: two rules that report the same thing (the root check
-    // and the nesting check both see a non-Document root) count once, as in the original
+    // and the nesting check both see a non-Document root) count once
     let mut seen = HashSet::new();
     issues.retain(|i| seen.insert((i.set, i.msg.clone(), i.elem, i.page, i.nth)));
 
@@ -1133,7 +1132,7 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
     Report { issues, ran, summary }
 }
 
-/// AnnotationHasAltText as the original checks it: an element with Alt passes; Link, Movie,
+/// Alternative text for annotations: an element with Alt passes; Link, Movie,
 /// Screen, Watermark and 3D annotations whose Contents and element text are both empty or blank
 /// get the whitespace warning; any other with neither gets the missing error.
 fn annot_alt(c: &mut Ctx, ad: &Dictionary, sub: &str, owner_e: Option<ObjectId>, pi: usize) {
@@ -1236,7 +1235,7 @@ fn check_font(c: &mut Ctx, fd: &Dictionary, name: &str, pi: usize) {
 }
 
 /// The fonts a content stream actually uses (selected with Tf), following the form XObjects
-/// it paints; like the original, fonts that are only listed in resources aren't checked.
+/// it paints; fonts that are only listed in resources aren't checked.
 fn collect_fonts_in(d: &PdfDoc, data: &[u8], res: &Dictionary, out: &mut Vec<(Option<ObjectId>, Dictionary)>, depth: usize) {
     let doc = &d.doc;
     let Ok(content) = lopdf::content::Content::decode(data) else { return };
@@ -1311,8 +1310,7 @@ fn count_desc(d: &PdfDoc, id: ObjectId, t: &str) -> usize {
     n
 }
 
-/// The original's two regular expressions (RTAkReCLCY2AFHpyLFsA / DyseO5CLyt8YpKPWFeT7 .cctor),
-/// applied to the trimmed text:
+/// Two regular expressions, applied to the trimmed text:
 ///   (?<DriveLetter>^[a-zA-Z]:\\)|(?<FileProtocol>^file:/+)|^(?<Computername>(?![-–—_])[a-zA-Z0-9-–—_]{1,15}(?<![-–—_]))\\\\
 ///   ^(?<AnythingButSpace>[^\s]*)\.(?<Extension>[a-zA-Z0-9]{3,4}$)
 pub fn looks_generated(a: &str) -> bool {

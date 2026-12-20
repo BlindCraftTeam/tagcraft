@@ -1,7 +1,6 @@
-//! The original's Font tools and its "Add Links to Table of Content" tool:
+//! The Font tools and the "Add Links to Table of Content" tool:
 //! Fix CID to GID Mapping, Flatten FormXObjects, Insert Spaces, Edit Unicode Mapping and
-//! linking TOCI entries to their headings. Written from the PDF and PDF/UA specifications;
-//! what the original's tool classes were seen to do is noted on each function.
+//! linking TOCI entries to their headings. Written from the PDF and PDF/UA specifications.
 
 use crate::content::{font_info, page_resources, win_ansi, FontInfo};
 use crate::model::PdfDoc;
@@ -10,8 +9,7 @@ use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Object, ObjectId, Stream};
 use std::collections::BTreeMap;
 
-/// Characters the original treats as a word break already (Insert Spaces, rQkkFIEz73t3sJYcaQP
-/// .cctor): spaces of every width, the soft hyphen and the hyphen-minus.
+/// Characters Insert Spaces treats as a word break already: spaces of every width, the soft hyphen and the hyphen-minus.
 pub fn is_break(c: char) -> bool {
     matches!(c, '\u{20}' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200b}' | '\u{202f}' | '\u{3000}' | '\u{ad}' | '-')
 }
@@ -65,8 +63,7 @@ fn decode(f: &FontInfo, bytes: &[u8]) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Fix CID to GID Mapping (tool tW0LPwEOE3O0aJjpKm8: walks every font, and for Type 2 CID fonts
-// sets the mapping). PDF/UA-1 7.21.3.2: an embedded Type 2 CIDFont needs a CIDToGIDMap that is
+// Fix CID to GID Mapping: walks every font, and for Type 2 CID fonts sets the mapping. PDF/UA-1 7.21.3.2: an embedded Type 2 CIDFont needs a CIDToGIDMap that is
 // a stream or the name Identity.
 
 fn cid_needs_map(doc: &lopdf::Document, cid: &Dictionary) -> bool {
@@ -131,7 +128,7 @@ pub fn fix_cid_to_gid(d: &mut PdfDoc) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Flatten FormXObjects (tool rOaOZ4DNF3kUcKaXRC2): the drawing of each form a page paints is
+// Flatten FormXObjects: the drawing of each form a page paints is
 // put into the page's own content, with the form's matrix and clip, and its resources copied to
 // the page under new names. Forms holding tagged content (MCIDs) or transparency groups are left
 // as they are, so the tag tree and the look stay right.
@@ -416,8 +413,8 @@ pub fn set_unicode(d: &mut PdfDoc, font: ObjectId, edits: &[(u32, String)]) -> S
 }
 
 // ---------------------------------------------------------------------------------------------
-// Add Links to Table of Content (tool nxgBuID8QuasKgQex1Y collects every TOCI inside TOC
-// elements, then dialog vVglBimh2tI0aRFWbLc pairs each with its target). Each TOCI gets a Link
+// Add Links to Table of Content: every TOCI inside TOC elements is paired with its target
+// heading. Each TOCI gets a Link
 // element as its immediate child holding its content and a link annotation that jumps to the
 // heading: what the checker's "Table of contents" rules ask for.
 
@@ -454,7 +451,7 @@ pub fn toc_rows(d: &PdfDoc) -> (Vec<TocRow>, Vec<(ObjectId, String)>) {
     let mut rows = vec![];
     for id in &d.tree.order {
         let n = &d.tree.nodes[id];
-        // like the original: only TOCI entries inside a TOC (TOCs inside TOCs included)
+        // only TOCI entries inside a TOC (TOCs inside TOCs included)
         let mut in_toc = false;
         let mut cur = n.parent;
         while let Some(p) = cur {

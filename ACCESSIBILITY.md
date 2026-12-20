@@ -73,7 +73,7 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 - TagCraft's window is used with Orca on Linux and NVDA on Windows, and what they say is checked against what each control should say, also with real key presses. Controls TagCraft draws itself (the ribbon buttons, menu items, tabs, the tag tree and the checker's results) are given their spoken name, role and state in the code.
 - An audit against Section 508 and WCAG 2.2 AA, and what has been fixed since, is in [docs/accessibility-audit-2026-12-18.md](docs/accessibility-audit-2026-12-18.md).
 - TagCraft's tests check the contrast of every colour in light, dark and high contrast.
-- TagCraft's checker gives the same results as the original program on all 65 test PDFs, and its repair tools give the same results on all 16 tool tests (see [MECHANICS.md](MECHANICS.md)), so its findings can be trusted.
+- TagCraft's tests check the checker and the repair tools against small PDFs made for each rule, just below and just above each limit, so their findings can be trusted.
 - The manual's automated tests check that every link in its table of contents leads to a heading and that every screenshot it names exists.
 - Every installer of TagCraft (Flatpak, `.deb`, `.rpm`, Arch package, Windows setup and zip, and macOS disk image) is installed, started and removed on GitHub's test machines, and each installed copy has to read a scanned page with OCR.
 

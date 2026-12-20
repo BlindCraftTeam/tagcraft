@@ -1,7 +1,6 @@
 //! TagCraft's toolbar icons: a symbol from the Phosphor icon font (MIT, assets/icons) with, where
 //! it helps, a small coloured badge saying what the command does to it (add, remove, fix, edit).
-//! The pairings are TagCraft's own; the ribbon draws them large above a caption, as the original's
-//! ribbon does.
+//! The ribbon draws them large above a caption.
 
 use crate::look::pal;
 use egui::{Color32, FontFamily, FontId, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
@@ -77,7 +76,7 @@ pub const GRADIENT: &str = "\u{EB42}";
 pub const BROKEN: &str = "\u{E4F6}";
 
 /// A small framed icon for the tag tree, centred on `c`. `frame` is the palette's `frame_tag`
-/// (tags) or `frame_content` (page content), as the original tells them apart.
+/// (tags) or `frame_content` (page content), to tell them apart.
 pub fn framed(p: &egui::Painter, c: Pos2, glyph: &str, frame: Color32) {
     let r = Rect::from_center_size(c, Vec2::splat(17.0));
     let pal = pal();

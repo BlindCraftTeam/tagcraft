@@ -203,7 +203,7 @@ fn nesting_rules() {
     assert!(msg.contains("on 2 elements"), "{msg}");
     let r = checks::run(&d, Default::default());
     assert_eq!(at(&r, span_in_link), vec![checks::Sev::Warn]);
-    // the original reports a block element in an inline parent even with Placement Block
+    // a block element in an inline parent is reported even with Placement Block
     assert_eq!(at(&r, p_in_link), vec![checks::Sev::Warn]);
     assert!(at(&r, fig_in_sect).is_empty());
 }

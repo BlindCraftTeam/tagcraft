@@ -39,7 +39,7 @@ A new **Content** tab on the right, next to Properties *(my call: the tag tree a
 - **Text with no readable letters** (fonts without a character map) reads "Text that can't be read". This leads into OCR in step 3.
 
 **Found while building:**
-- Words that were run together in some PDFs ("networksareeasiertooptimize"): TagCraft now counts a gap of more than 0.16 em as a word space (it was 0.25 em). This also helps the checker, the tag tree and the MCP server. The original app's measured behaviour still matches.
+- Words that were run together in some PDFs ("networksareeasiertooptimize"): TagCraft now counts a gap of more than 0.16 em as a word space (it was 0.25 em). This also helps the checker, the tag tree and the MCP server, and TagCraft's behaviour tests still pass.
 - The checker counted artifacts that carry an MCID number as untagged content (183 false findings on the IRS W-9 alone). Fixed.
 
 **Done when:** every item on the test PDFs can be reached and heard with Orca and NVDA, at 100% and 200% text size, in light, dark and high contrast.

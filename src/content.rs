@@ -30,7 +30,7 @@ pub struct Item {
     pub bold: bool,
     /// Operator index range (first, last) in the page content stream; None inside forms.
     pub ops: Option<(usize, usize)>,
-    /// Strings a text item shows (a TJ can show several): the original counts text objects so.
+    /// Strings a text item shows (a TJ can show several): the checker counts text objects so.
     pub strings: usize,
     /// Text rendering mode (Tr): 0 fill, 1 stroke, 2 fill and stroke, 3 invisible, 4-7 clip.
     pub render_mode: u8,

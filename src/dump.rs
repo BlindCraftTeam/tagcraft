@@ -175,7 +175,7 @@ pub fn text(d: &PdfDoc) -> String {
     }
     // the exact strings of each marked-content sequence (page 1): what Insert Spaces changes
     s.push_str("== strings by mcid\n");
-    for (m, v) in crate::measure::strings_by_mcid(d) {
+    for (m, v) in strings_by_mcid(d) {
         s.push_str(&format!("  mcid {m}: {:?}\n", v.concat()));
     }
     // the fonts the text uses (with the CID font below a Type 0 font)
@@ -196,4 +196,35 @@ pub fn text(d: &PdfDoc) -> String {
         }
     }
     s
+}
+
+/// The strings written in each marked-content sequence of page 1, by MCID (exact bytes: no spaces
+/// added for display).
+pub(crate) fn strings_by_mcid(d: &PdfDoc) -> std::collections::BTreeMap<i64, Vec<String>> {
+    let mut out: std::collections::BTreeMap<i64, Vec<String>> = Default::default();
+    let mut stack: Vec<Option<i64>> = vec![];
+    for op in Content::decode(&d.doc.get_page_content(d.pages[0])).map(|c| c.operations).unwrap_or_default() {
+        match op.operator.as_str() {
+            "BDC" => stack.push(match op.operands.get(1) {
+                Some(Object::Dictionary(p)) => p.get(b"MCID").ok().and_then(num_of).map(|v| v as i64),
+                _ => None,
+            }),
+            "BMC" => stack.push(None),
+            "EMC" => {
+                stack.pop();
+            }
+            "Tj" | "'" | "\"" | "TJ" => {
+                if let Some(Some(m)) = stack.last() {
+                    let parts: Vec<Object> = if op.operator == "TJ" { op.operands.first().map(|a| as_list(&d.doc, a)).unwrap_or_default() } else { op.operands.last().cloned().into_iter().collect() };
+                    for p in parts {
+                        if let Object::String(b, _) = p {
+                            out.entry(*m).or_default().push(String::from_utf8_lossy(&b).into_owned());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }

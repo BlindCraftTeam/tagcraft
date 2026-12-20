@@ -1,5 +1,4 @@
-//! Generated from the original program's check classes and resources: which caption of its
-//! checker tree each finding message belongs to (a check, or a WCAG success criterion that
+//! Which caption of the checker tree each finding message belongs to (a check, or a WCAG success criterion that
 //! reports findings itself). Messages with {0}-style placeholders match any text there. A
 //! message listed under several captions belongs to all of them.
 pub const MESSAGE_CAPTIONS: &[(&str, &str)] = &[
@@ -223,14 +222,14 @@ pub const MESSAGE_CAPTIONS: &[(&str, &str)] = &[
     ("Type of structure element is not \"StructElem\"", "Logical structure syntax"),
     ("XMP metadata missing in document", "XMP Metadata"),
     ("Private use subtags are not allowed for document language metadata", "3.1.1 Language of Page"),
-    // WCAG 3.1.1 lists the document-language findings itself (seen in the original)
+    // WCAG 3.1.1 lists the document-language findings itself
     ("Document language metadata contains a syntax error", "3.1.1 Language of Page"),
     ("Document language metadata primary subtag is unknown", "3.1.1 Language of Page"),
     ("IANA-defined registrations are not recommended for document language metadata", "3.1.1 Language of Page"),
 ];
 
-/// The original's nesting messages by kind and structure type, from its resources (the articles
-/// it uses aren't regular: "a \"Link\"", "an \"LBody\"", "a \"L\"").
+/// The nesting messages by kind and structure type (the articles
+/// aren't regular: "a \"Link\"", "an \"LBody\"", "a \"L\"").
 pub fn nesting_message(kind: &str, t: &str) -> Option<&'static str> {
     Some(match (kind, t) {
         ("invalid", "Annot") => "Invalid use of an \"Annot\" structure element",

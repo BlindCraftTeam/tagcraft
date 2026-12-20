@@ -8,10 +8,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// How many changes Undo can take back (estimated; see mechanics.json).
+/// How many changes Undo can take back.
 pub const UNDO_DEPTH: usize = 30;
 
-/// Standard structure types of ISO 32000-1 (PDF 1.7), as offered by the original's type lists.
+/// Standard structure types of ISO 32000-1 (PDF 1.7).
 pub const STANDARD_TYPES: &[&str] = &[
     "Document", "Part", "Art", "Sect", "Div", "BlockQuote", "Caption", "TOC", "TOCI", "Index",
     "NonStruct", "Private", "H", "H1", "H2", "H3", "H4", "H5", "H6", "P", "L", "LI", "Lbl",
@@ -900,8 +900,7 @@ impl PdfDoc {
     /// the rectangle is marked as an artifact instead. Returns the new element and a count.
     pub fn tag_region(&mut self, page: usize, r: [f64; 4], s: &str, artifact: bool, target: Option<ObjectId>, pos: InsertPos) -> Result<(Option<ObjectId>, usize), String> {
         let pc = self.content.get(page).ok_or("No such page")?;
-        // as the original's Tag Selection (GetSelectionByFrame in its intersect mode): every
-        // object whose bounds touch the box, even partly
+        // every object whose bounds touch the box, even partly
         let inside = |b: &[f64; 4]| b[0] <= r[2] && b[2] >= r[0] && b[1] <= r[3] && b[3] >= r[1];
         let items: Vec<usize> = pc.items.iter().enumerate().filter(|(_, it)| inside(&it.bbox)).map(|(i, _)| i).collect();
         self.tag_items(page, &items, s, artifact, target, pos).map_err(|e| if e == NOTHING_TO_TAG { "Nothing that can be tagged was found in the selected area.".to_string() } else { e })

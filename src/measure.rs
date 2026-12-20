@@ -1,16 +1,14 @@
-//! `tagcraft --measure-mechanics [out.json]`: measures this build's behaviour against every
-//! value in mechanics.json. For each value it makes a small PDF just below and just above the
-//! value (or with and without the condition), runs the checker or tool on it, and records what
-//! happened. Craft Anything doesn't run these measurements itself yet, so they are written to
-//! mechanics-measured.json beside the sheet.
+//! Small PDFs built for tests, and behaviour checks of the checker and the repair tools: each
+//! check makes a small PDF just below and just above a limit (or with and without a condition),
+//! runs the checker or tool on it, and says whether TagCraft behaves as it should.
 
 use crate::checks::{self, CheckSet, Report};
 use crate::model::{InsertPos, PdfDoc};
 use crate::util::*;
 use crate::{extra, tools};
+use crate::dump::strings_by_mcid;
 use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
-use serde_json::{json, Value};
 
 // ----- building small test PDFs -----
 
@@ -20,25 +18,20 @@ pub struct E {
     mcid: Option<(usize, i64)>,
     kids: Vec<E>,
     block: bool,
-    place: Option<&'static str>,
     alt: Option<&'static str>,
     /// Table attributes (RowSpan, ColSpan)
     span: Option<(i64, i64)>,
 }
 
 pub(crate) fn el(s: &'static str, kids: Vec<E>) -> E {
-    E { s, mcid: None, kids, block: false, place: None, alt: None, span: None }
+    E { s, mcid: None, kids, block: false, alt: None, span: None }
 }
 pub(crate) fn mc(s: &'static str, page: usize, mcid: i64) -> E {
-    E { s, mcid: Some((page, mcid)), kids: vec![], block: false, place: None, alt: None, span: None }
+    E { s, mcid: Some((page, mcid)), kids: vec![], block: false, alt: None, span: None }
 }
 impl E {
     fn block(mut self) -> E {
         self.block = true;
-        self
-    }
-    fn placement(mut self, p: &'static str) -> E {
-        self.place = Some(p);
         self
     }
     fn span(mut self, rows: i64, cols: i64) -> E {
@@ -70,8 +63,8 @@ fn add_elem(doc: &mut Document, e: &E, parent: ObjectId, pages: &[ObjectId]) -> 
         d.set("K", Object::Array(kids));
     }
     let mut attrs = vec![];
-    if e.block || e.place.is_some() {
-        attrs.push(Object::Dictionary(dict(vec![("O", name_obj("Layout")), ("Placement", name_obj(e.place.unwrap_or("Block")))])));
+    if e.block {
+        attrs.push(Object::Dictionary(dict(vec![("O", name_obj("Layout")), ("Placement", name_obj("Block"))])));
     }
     if let Some((rs, cs)) = e.span {
         attrs.push(Object::Dictionary(dict(vec![("O", name_obj("Table")), ("RowSpan", Object::Integer(rs)), ("ColSpan", Object::Integer(cs))])));
@@ -88,49 +81,20 @@ fn add_elem(doc: &mut Document, e: &E, parent: ObjectId, pages: &[ObjectId]) -> 
     id
 }
 
-/// When set, every test PDF the measurements make is also saved here (folder, current value's
-/// name, running number), so the same files can be opened in the original program.
-static EXPORT: std::sync::Mutex<Option<(std::path::PathBuf, String, usize)>> = std::sync::Mutex::new(None);
+/// Every behaviour check (see `probe`).
+pub const CHECKS: [&str; 37] = [
+    "contrast ratio normal text", "contrast ratio large text", "large text size", "large text size bold", "artifacted body margin",
+    "generated text pattern 1", "generated text pattern 2", "tagged to artifacted ratio check", "lowercase start check", "language syntax",
+    "language primary subtag lists", "invalid parent set", "inappropriate parent set", "inline parent set", "document not root severity",
+    "heading skip rule", "bookmarks without headings reported", "zoom steps", "pixels per point at 100 %", "tag selection rule", "undo depth",
+    "placement enum Block", "block element in inline parent allowed when", "inline element in grouping parent allowed when",
+    "remove all containers scope", "remove artifacts keeps content", "artifact non-tagged grouping", "fix placement targets",
+    "insert spaces word-break characters", "insert spaces option range", "insert spaces defaults", "insert spaces without a font space",
+    "fix cid to gid target", "toc links source elements", "insert spaces scope", "insert spaces decision", "contrast text rendering modes",
+];
 
-fn export(bytes: &[u8]) {
-    if let Ok(mut g) = EXPORT.lock() {
-        if let Some((dir, name, n)) = g.as_mut() {
-            *n += 1;
-            let file: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-            let _ = std::fs::write(dir.join(format!("{:03}-{file}.pdf", n)), bytes);
-        }
-    }
-}
-
-/// Comparison files that belong to no single value of the sheet.
-const EXTRA_FILES: [&str; 6] = ["placement inline variants", "sample document", "insert spaces cases", "reset zooms targets", "table regularity cases", "text rendering modes contrast"];
-
-/// Saves every test PDF of the measurements into `dir` (it is created), named by the value it
-/// measures, with an index.md saying what each file is and what TagCraft found.
-pub fn export_pdfs(sheet_path: &std::path::Path, dir: &std::path::Path) -> Result<String, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
-    let sheet: Value = serde_json::from_str(&std::fs::read_to_string(sheet_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let mut index = String::from("# Test PDFs of the mechanics measurements\n\nEach file was made for one value of mechanics.json. Open them in the original to compare.\n\n| File(s) | Value | What the files are | What TagCraft found |\n|---|---|---|---|\n");
-    let mut total = 0;
-    // the values of the sheet, then extra files used only for comparing with the original
-    let mut names: Vec<String> = sheet["values"].as_array().cloned().unwrap_or_default().iter().map(|v| v["name"].as_str().unwrap_or("").to_string()).collect();
-    names.extend(EXTRA_FILES.iter().map(|s| s.to_string()));
-    for name in names {
-        let before = total;
-        *EXPORT.lock().unwrap() = Some((dir.to_path_buf(), name.clone(), total));
-        let r = std::panic::catch_unwind(|| probe(&name));
-        total = EXPORT.lock().unwrap().take().map(|x| x.2).unwrap_or(total);
-        if total > before {
-            let (how, seen) = match r {
-                Ok(Ok((h, s, _))) => (h, s),
-                _ => (String::new(), String::new()),
-            };
-            index.push_str(&format!("| {:03}–{:03} | {} | {} | {} |\n", before + 1, total, name, how.replace('|', "/"), seen.replace('|', "/")));
-        }
-    }
-    std::fs::write(dir.join("index.md"), index).map_err(|e| e.to_string())?;
-    Ok(format!("{total} test PDFs written to {} (see index.md there).", dir.display()))
-}
+/// Checks on files with several cases on one page or across pages.
+const FILE_CHECKS: [&str; 3] = ["reset zooms targets", "table regularity cases", "text rendering modes contrast"];
 
 /// A document from page contents (fonts F1 Helvetica, F2 Helvetica-Bold, F3 Helvetica with no
 /// space in its width table), an optional tag tree and an optional language.
@@ -213,10 +177,7 @@ pub fn build_with(pages: &[&str], tree: Option<Vec<E>>, lang: Option<&str>, with
         // a tagged test file gets its structural parent tree, like any real tagged PDF
         d.rebuild_parent_tree();
         let bytes = d.to_bytes().expect("saves");
-        export(&bytes);
         d = PdfDoc::load(bytes, None).expect("reloads");
-    } else {
-        export(&buf);
     }
     d
 }
@@ -274,45 +235,15 @@ fn page_text(d: &PdfDoc) -> Vec<String> {
     d.content[0].items.iter().filter(|i| i.kind == crate::content::Kind::Text).map(|i| i.text.clone()).collect()
 }
 
-/// The strings written in each marked-content sequence of page 1, by MCID (exact bytes: no spaces
-/// added for display).
-pub(crate) fn strings_by_mcid(d: &PdfDoc) -> std::collections::BTreeMap<i64, Vec<String>> {
-    let mut out: std::collections::BTreeMap<i64, Vec<String>> = Default::default();
-    let mut stack: Vec<Option<i64>> = vec![];
-    for op in page_ops(d) {
-        match op.operator.as_str() {
-            "BDC" => stack.push(match op.operands.get(1) {
-                Some(Object::Dictionary(p)) => p.get(b"MCID").ok().and_then(num_of).map(|v| v as i64),
-                _ => None,
-            }),
-            "BMC" => stack.push(None),
-            "EMC" => {
-                stack.pop();
-            }
-            "Tj" | "'" | "\"" | "TJ" => {
-                if let Some(Some(m)) = stack.last() {
-                    let parts: Vec<Object> = if op.operator == "TJ" { op.operands.first().map(|a| as_list(&d.doc, a)).unwrap_or_default() } else { op.operands.last().cloned().into_iter().collect() };
-                    for p in parts {
-                        if let Object::String(b, _) = p {
-                            out.entry(*m).or_default().push(String::from_utf8_lossy(&b).into_owned());
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
 
 fn page_ops(d: &PdfDoc) -> Vec<lopdf::content::Operation> {
     Content::decode(&d.doc.get_page_content(d.pages[0])).map(|c| c.operations).unwrap_or_default()
 }
 
-// ----- the measurements -----
+// ----- the checks -----
 
-/// (what was done, what was seen, does it match the sheet) or None when it can't be measured
-/// at run time, with the reason.
+/// (what was done, what was seen, whether TagCraft behaves as it should), or why the check
+/// can't run.
 type Probe = Result<(String, String, bool), String>;
 
 fn probe(name: &str) -> Probe {
@@ -323,17 +254,14 @@ fn probe(name: &str) -> Probe {
             ("12 pt grey text on white at contrast 4.4:1 and 4.6:1".into(), format!("4.4: {}, 4.6: {}", yes(a), yes(b)), a && !b)
         }
         "contrast text rendering modes" => {
-            // the sheet's measurement saves no file; the comparison file is "text rendering modes contrast"
-            let saved = EXPORT.lock().unwrap().take();
             let got = render_mode_contrast();
-            *EXPORT.lock().unwrap() = saved;
             ("12 pt grey text at 2:1 drawn filled (Tr 0), invisible (Tr 3), outlined grey over a black fill (Tr 1) and as a clip (Tr 7)".into(), format!("reported: {got:?}"), got == vec![true, false, true, false])
         }
         "text rendering modes contrast" => {
             let c: String = render_mode_lines().concat();
             let d = build(&[&c], Some(vec![el("Document", vec![mc("P", 0, 0), mc("P", 0, 1), mc("P", 0, 2), mc("P", 0, 3)])]), Some("en-US"));
             let found: Vec<String> = report(&d).issues.iter().filter(|i| i.set == CheckSet::Wcag && i.check == "Text contrast").map(|i| i.msg.clone()).collect();
-            ("the same four lines on one page, for comparing with the original".into(), found.join("; "), found.len() == 2)
+            ("the same four lines on one page".into(), found.join("; "), found.len() == 2)
         }
         "contrast ratio large text" => {
             let (a, b) = (low_contrast(2.9, 20, false), low_contrast(3.1, 20, false));
@@ -346,9 +274,6 @@ fn probe(name: &str) -> Probe {
         "large text size bold" => {
             let (a, b) = (low_contrast(3.2, 13, true), low_contrast(3.2, 14, true));
             ("bold text at 3.2:1, 13 pt and 14 pt".into(), format!("13 pt: {}, 14 pt: {}", yes(a), yes(b)), a && !b)
-        }
-        "contrast sample coverage minimum" | "contrast sample grid" | "contrast page bitmap resolution" => {
-            return Err("an internal step of the contrast check; covered by the four contrast measurements above, not measurable on its own".into())
         }
         "artifacted body margin" => {
             let at = |y: i32| {
@@ -420,51 +345,15 @@ fn probe(name: &str) -> Probe {
             let bad = build(&[p], Some(vec![el("Document", vec![el("Span", vec![mc("P", 0, 0)])])]), Some("en-US"));
             let ok = build(&[p], Some(vec![el("Document", vec![el("Span", vec![mc("P", 0, 0).block()])])]), Some("en-US"));
             let (a, b) = (has(&bad, CheckSet::PdfUa, "Nesting of structure elements", "\"P\""), has(&ok, CheckSet::PdfUa, "Nesting of structure elements", "\"P\""));
-            // the original reports a block element in an inline parent even with Placement Block
+            // a block element in an inline parent is reported even with Placement Block
             let ok = if name == "inline parent set" { a } else { a && b };
             ("a P tag inside a Span, without and with Placement Block".into(), format!("without: {}, with Block: {}", yes(a), yes(b)), ok)
-        }
-        "insert spaces cases" => {
-            // "Good" is 29.352 pt wide in Helvetica 12 pt; a space is 3.336 pt. Each case is one
-            // P tag: two pieces of text with a gap of the given number of space widths.
-            let sw = 3.336;
-            let good = 29.352;
-            let mut c = String::new();
-            let mut kids = vec![];
-            let mut mcid = 0;
-            for (k, gap) in [0.5f64, 0.8, 1.5, 5.0, 7.0].iter().enumerate() {
-                let y = 760 - 30 * k as i32;
-                c.push_str(&format!("/P <</MCID {mcid}>> BDC BT /F1 12 Tf 50 {y} Td (Good) Tj ET BT /F1 12 Tf {:.3} {y} Td (Morning) Tj ET EMC\n", 50.0 + good + gap * sw));
-                kids.push(mc("P", 0, mcid));
-                mcid += 1;
-            }
-            // a line break inside one tag (no space at the end of the first line)
-            c.push_str(&format!("/P <</MCID {mcid}>> BDC BT /F1 12 Tf 50 600 Td (Good) Tj 0 -14 Td (Morning) Tj ET EMC\n"));
-            kids.push(mc("P", 0, mcid));
-            mcid += 1;
-            // two tags side by side on one line, 1.5 spaces apart
-            c.push_str(&format!("/P <</MCID {mcid}>> BDC BT /F1 12 Tf 50 560 Td (Good) Tj ET EMC /P <</MCID {}>> BDC BT /F1 12 Tf {:.3} 560 Td (Morning) Tj ET EMC\n", mcid + 1, 50.0 + good + 1.5 * sw));
-            kids.push(mc("P", 0, mcid));
-            kids.push(mc("P", 0, mcid + 1));
-            mcid += 2;
-            // a gap inside one TJ array (1.5 spaces)
-            c.push_str(&format!("/P <</MCID {mcid}>> BDC BT /F1 12 Tf 50 530 Td [(Good) -417 (Morning)] TJ ET EMC\n"));
-            kids.push(mc("P", 0, mcid));
-            mcid += 1;
-            // a font without a space glyph, 1.5 spaces apart (25 % of the height: 3 pt)
-            c.push_str(&format!("/P <</MCID {mcid}>> BDC BT /F3 12 Tf 50 500 Td (Good) Tj ET BT /F3 12 Tf {:.3} 500 Td (Morning) Tj ET EMC\n", 50.0 + 4.0 * 7.2 + 4.5));
-            kids.push(mc("P", 0, mcid));
-            let d = build(&[&c], Some(vec![el("Document", kids)]), Some("en-US"));
-            let _ = d;
-            ("Insert Spaces cases (file for comparing with the original)".into(), String::new(), true)
         }
         "reset zooms targets" => {
             // links on page 1 to page 2: an explicit XYZ Dest, a GoTo action with an XYZ D, a
             // named XYZ destination, a named FitH destination and an explicit Fit destination
-            let saved = EXPORT.lock().unwrap().take();
             let p = "BT /F1 12 Tf 50 700 Td (Links) Tj ET";
             let mut d = build(&[p, p], None, Some("en-US"));
-            *EXPORT.lock().unwrap() = saved;
             let p2 = Object::Reference(d.pages[1]);
             let xyz = |top: i64, z: f32| Object::Array(vec![p2.clone(), name_obj("XYZ"), 0.into(), top.into(), Object::Real(z)]);
             let rect = |k: i64| Object::Array(vec![50.into(), (600 - 30 * k).into(), 150.into(), (620 - 30 * k).into()]);
@@ -485,7 +374,6 @@ fn probe(name: &str) -> Probe {
                 pd.set("Annots", Object::Array(ids));
             }
             let bytes = d.to_bytes().expect("saves");
-            export(&bytes);
             let mut d = PdfDoc::load(bytes, None).expect("loads");
             let msg = crate::tools::reset_zooms(&mut d);
             ("five links: explicit XYZ, GoTo XYZ, named XYZ, named FitH and explicit Fit destinations".into(), msg.clone(), msg.contains("on 3 link"))
@@ -509,19 +397,6 @@ fn probe(name: &str) -> Probe {
             let r = report(&d);
             let rows: Vec<String> = r.issues.iter().filter(|i| i.set == CheckSet::PdfUa && i.msg == "Irregular table row").map(|i| d.tree.nodes.get(&i.elem.unwrap()).map(|n| n.role().to_string()).unwrap_or_default()).collect();
             ("tables: narrow first row, wide first row, a fitting RowSpan, a RowSpan past the end".into(), format!("irregular on: {rows:?}"), rows == vec!["TR", "TR", "Table"])
-        }
-        "sample document" => {
-            // TagCraft's two-page sample (headings, list, table, figure, link, role map)
-            export(&crate::sample::sample_pdf());
-            ("TagCraft's built-in sample document".into(), String::new(), true)
-        }
-        "placement inline variants" => {
-            let p = "/P <</MCID 0>> BDC BT /F1 12 Tf 50 700 Td (Text) Tj ET EMC";
-            let s1 = "/Span <</MCID 0>> BDC BT /F1 12 Tf 50 700 Td (Text) Tj ET EMC";
-            let a = build(&[p], Some(vec![el("Document", vec![el("Span", vec![mc("P", 0, 0).placement("Inline")])])]), Some("en-US"));
-            let b = build(&[s1], Some(vec![el("Document", vec![el("Sect", vec![mc("Span", 0, 0).placement("Inline")])])]), Some("en-US"));
-            let (x, y) = (has(&a, CheckSet::PdfUa, "Nesting of structure elements", "\"P\""), has(&b, CheckSet::PdfUa, "Nesting of structure elements", "\"Span\""));
-            ("P in Span and Span in Sect, both with Placement Inline (files for comparing with the original)".into(), format!("P in Span: {}, Span in Sect: {}", yes(x), yes(y)), true)
         }
         "inline element in grouping parent allowed when" => {
             let p = "/Span <</MCID 0>> BDC BT /F1 12 Tf 50 700 Td (Text) Tj ET EMC";
@@ -589,7 +464,7 @@ fn probe(name: &str) -> Probe {
             tools::fix_placement(&mut d);
             let f = *d.tree.order.iter().find(|i| d.tree.nodes[i].role() == "Figure").unwrap();
             let v = d.attr(f, "Layout", b"Placement").and_then(|o| name_of(&o)).unwrap_or_default();
-            ("Fix Placement on a Figure in a Sect; read the Placement it wrote".into(), format!("/{v} (the original's enum value 1 is Block)"), v == "Block")
+            ("Fix Placement on a Figure in a Sect; read the Placement it wrote".into(), format!("/{v}"), v == "Block")
         }
         "fix placement targets" => {
             let c = "/Figure <</MCID 0>> BDC 50 600 100 100 re f EMC /Figure <</MCID 1>> BDC 50 400 100 100 re f EMC";
@@ -716,75 +591,20 @@ fn probe(name: &str) -> Probe {
             let texts: Vec<String> = rows.iter().map(|r| r.text.clone()).collect();
             ("a TOCI inside a TOC inside a TOC, and a TOCI in a Div".into(), format!("found: {texts:?}"), texts == vec!["Intro 2".to_string()])
         }
-        _ => return Err("no measurement written for this value yet".into()),
+        _ => return Err("no such check".into()),
     })
-}
-
-/// Measures every value in the sheet; returns the report and whether any value differs.
-pub fn measure(sheet: &Value) -> (Value, usize, usize, usize) {
-    let mut results = vec![];
-    let (mut matches, mut differs, mut not) = (0, 0, 0);
-    for v in sheet["values"].as_array().cloned().unwrap_or_default() {
-        let name = v["name"].as_str().unwrap_or("");
-        let r = std::panic::catch_unwind(|| probe(name)).unwrap_or_else(|_| Err("the measurement itself failed".into()));
-        let row = match r {
-            Ok((how, seen, ok)) => {
-                if ok {
-                    matches += 1;
-                } else {
-                    differs += 1;
-                }
-                json!({"name": name, "group": v["group"], "sheet_value": v["value"], "estimated": v.get("estimated").cloned().unwrap_or(json!(false)), "how": how, "measured": seen, "result": if ok { "matches" } else { "differs" }})
-            }
-            Err(why) => {
-                not += 1;
-                json!({"name": name, "group": v["group"], "sheet_value": v["value"], "result": "not measured", "why": why})
-            }
-        };
-        results.push(row);
-    }
-    let out = json!({
-        "version": 1,
-        "measured_by": format!("tagcraft {} --measure-mechanics", env!("CARGO_PKG_VERSION")),
-        "what": "This build's behaviour measured against each value in mechanics.json, on small PDFs made for each value. It measures TagCraft only: the original Windows program was not run.",
-        "summary": {"matches": matches, "differs": differs, "not_measured": not},
-        "results": results,
-    });
-    (out, matches, differs, not)
-}
-
-pub fn run(sheet_path: &std::path::Path, out: &std::path::Path) -> Result<String, String> {
-    let sheet: Value = serde_json::from_str(&std::fs::read_to_string(sheet_path).map_err(|e| format!("Couldn't read {}: {e}", sheet_path.display()))?).map_err(|e| format!("{} isn't valid JSON: {e}", sheet_path.display()))?;
-    let (report, m, d, n) = measure(&sheet);
-    std::fs::write(out, serde_json::to_string_pretty(&report).unwrap() + "\n").map_err(|e| format!("Couldn't write {}: {e}", out.display()))?;
-    let mut s = format!("{m} values match, {d} differ, {n} not measured. Written to {}.", out.display());
-    for r in report["results"].as_array().unwrap() {
-        if r["result"] == "differs" {
-            s.push_str(&format!("\n  differs: {} — sheet {} — measured {}", r["name"], r["sheet_value"], r["measured"]));
-        }
-    }
-    Ok(s)
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn every_measurable_value_matches_the_sheet() {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("mechanics.json");
-        let sheet: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        let (report, m, d, n) = super::measure(&sheet);
-        let bad: Vec<String> = report["results"].as_array().unwrap().iter().filter(|r| r["result"] != "matches").map(|r| format!("{} -> {} {}", r["name"], r["measured"], r["why"])).collect();
-        assert_eq!(d, 0, "{bad:#?}");
-        assert!(m >= 30, "{m} measured, {n} not: {bad:#?}");
-    }
-
-    /// The comparison files that belong to no sheet value check themselves too: each holds the
-    /// behaviour the original showed for the same file (see mechanics-vs-original.json).
-    #[test]
-    fn comparison_files_behave_as_the_original_did() {
-        for name in super::EXTRA_FILES {
-            let (how, seen, ok) = super::probe(name).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert!(ok, "{name}: {how} -> {seen}");
-        }
+    fn every_behaviour_check_passes() {
+        let failed: Vec<String> = super::CHECKS.iter().chain(super::FILE_CHECKS.iter()).filter_map(|name| match std::panic::catch_unwind(|| super::probe(name)) {
+            Ok(Ok((_, _, true))) => None,
+            Ok(Ok((how, seen, false))) => Some(format!("{name}: {how} -> {seen}")),
+            Ok(Err(why)) => Some(format!("{name}: {why}")),
+            Err(_) => Some(format!("{name}: the check failed")),
+        }).collect();
+        assert!(failed.is_empty(), "{failed:#?}");
     }
 }

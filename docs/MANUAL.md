@@ -155,7 +155,7 @@ drag a PDF file from your file manager onto the window.
 | Area | What it does |
 |---|---|
 | **Ribbon** (top) | **File** opens the file menu; the tabs **Logical Structure**, **Content**, **Font**, **Extras** and **Viewer** each show a row of buttons, sorted into named groups. Every button has a picture above its name. **?** at the far right opens the Help menu. If a tab has more buttons than fit, scroll it sideways. |
-| **Logical Structure Tree** (left) | Every tag in the document, in reading order, laid out as in the original program: each tag with a green-framed icon and its type (H1, P, Figure, Table…), and inside it its page content. Editing buttons at the top, **Search Tag** at the bottom. |
+| **Logical Structure Tree** (left) | Every tag in the document, in reading order: each tag with a green-framed icon and its type (H1, P, Figure, Table…), and inside it its page content. Editing buttons at the top, **Search Tag** at the bottom. |
 | **Page view** (middle) | The PDF page. Click something on the page to select its tag in the tree. |
 | **Side panel** (right) | Six tabs on its right edge: **Properties** of the selected tag, the page **Content** as a list, document **Settings**, the **Checker** results, the **Rolemap**, and named **Destinations**. |
 | **Preview** (bottom) | Click it to see how a screen reader will read the document. |
@@ -173,8 +173,8 @@ Information, Quit. **License Information** shows TagCraft's licence (see
 **Viewer tab:** **Previous** / page number / **Next** (Navigation) · **Zoom Out**,
 **Zoom In**, **Zoom** (a menu of 10 % to 500 %, Fit Page and Fit Page Width) and
 **Page Width** (Zoom) · **Tag Selection**, **Table** and **Show tags on page**, which draws
-a labelled box around every tagged item (Tools). At 100 % a page is shown at the same size
-as in the original program: one screen pixel for each point of the page.
+a labelled box around every tagged item (Tools). At 100 % a page is shown with one
+screen pixel for each point of the page.
 
 ![Viewer ribbon tab](images/viewer.png)
 
@@ -215,9 +215,6 @@ machine-generated (for example a file name like `image001.png`), a Caption in th
 place, or text tagged as an artifact in the middle of the page:
 
 ![Quality results](images/quality.png)
-
-The checker's rules, messages and counts are the original program's: all 62 test files
-TagCraft was measured with give the same results in both programs (see `MECHANICS.md`).
 
 **Tip:** work through PDF/UA first. Most WCAG findings disappear with it.
 
@@ -288,8 +285,7 @@ artifact instead (see [Workflow E](#7-workflow-e--tag-content-by-drawing-a-box))
 
 ## 6. Workflow D – Edit the tag tree
 
-The tree is where you give the document its structure. It looks like the original
-program's tree. Click the ▸ arrow to open a tag and see what it holds:
+The tree is where you give the document its structure. Click the ▸ arrow to open a tag and see what it holds:
 
 - **tags** have a green-framed icon and their type, for example *H1* or *P*; point at one to
   see its text (and its role, for a custom tag);
@@ -344,8 +340,7 @@ Right-click a tag for more options:
 - **Expand all below** / **Collapse**.
 
 **Undo:** every change can be undone with **File → Undo** or **Ctrl+Z**, up to the last
-30 changes. Each tool counts as one change, however much it changed. (The original
-program has no Undo; this is a TagCraft addition.)
+30 changes. Each tool counts as one change, however much it changed.
 
 ---
 
@@ -360,8 +355,7 @@ keyboard, use the **Content** tab instead: see
 
    ![Tag Selection tool switched on](images/tagtool.png)
 
-2. On the page, **drag a box** over the content you want to tag. As in the original
-   program, everything the box **touches** counts, even if the box covers only part of it.
+2. On the page, **drag a box** over the content you want to tag. Everything the box **touches** counts, even if the box covers only part of it.
 3. A dialog asks what to do with that content:
 
    ![Tag Selection dialog](images/tagregion.png)
@@ -508,8 +502,7 @@ for example *Volunteer days → H4*.
 
 ## 9. Workflow G – Clean-up and repair tools
 
-The ribbon has the same tabs, groups and buttons as the original program. Buttons that
-need more information first open a dialog.
+Buttons that need more information first open a dialog.
 
 ### Logical Structure tab
 
@@ -546,7 +539,7 @@ carry alternative or actual text:
 | **OCR Text in Images** | Reads the text in scanned pages and pictures of text and tags it (see below). A TagCraft addition. |
 | **Tag Text Automatically** | Tags all the untagged text in one go (see below). A TagCraft addition. |
 
-**Insert Spaces** works like the original's and has the same four settings, in percent:
+**Insert Spaces** has four settings, in percent:
 
 ![Insert Spaces dialog](images/spaces.png)
 
@@ -567,8 +560,7 @@ there.
 Scanned pages, and text that was turned into a picture, carry no real text: a screen reader
 finds nothing to read. **OCR Text in Images** (Content tab, *Recognition* group) reads that
 text with the free **Tesseract** OCR engine, which is built into TagCraft (nothing else to
-install), and puts it into the document. It is a TagCraft
-addition; the original program has no OCR.
+install), and puts it into the document.
 
 ![OCR Text in Images dialog](images/ocr.png)
 
@@ -832,8 +824,8 @@ is for finding and selecting content; small font differences don't affect the ta
 
 **Greyed-out buttons** – most buttons need an open document; some need a selected tag
 (for example Delete, Up, Down, and **Table** on the Viewer tab, which needs a Table tag or a
-tag inside one). The **AI** box under the checker stays grey: the original sends pages to
-an online AI service, and TagCraft doesn't (see the feature list, `docs/FEATURES.md`).
+tag inside one). The **AI** box under the checker stays grey: those checks would send pages
+to an online AI service, and TagCraft doesn't.
 
 ---
 

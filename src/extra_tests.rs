@@ -69,7 +69,7 @@ fn insert_spaces_follows_the_original() {
     let mut d = tagged(&[c], Some(vec![el("Document", vec![mc("P", 0, 0), mc("P", 0, 1), mc("P", 0, 2)])]), Some("en-US"));
     let msg = crate::spaces::insert_spaces(&mut d, crate::spaces::SpaceOptions::default());
     let d = reload(&mut d);
-    let by = crate::measure::strings_by_mcid(&d);
+    let by = crate::dump::strings_by_mcid(&d);
     let by_mcid: Vec<String> = (0..3).map(|k| by.get(&k).cloned().unwrap_or_default().concat()).collect();
     // 1.5 spaces inside the TJ: a space; a line break after "World" and after "Morning": a space;
     // 1.7 spaces between "Good" and "Morning": a space; 0.36 spaces in "close ly": none (under 70 %)
@@ -96,7 +96,7 @@ fn insert_spaces_with_the_built_in_space_font() {
     let opt = crate::spaces::SpaceOptions { force_font: true, ..Default::default() };
     assert_eq!(crate::spaces::insert_spaces(&mut d, opt), "1 spaces inserted on 1 pages.");
     let d = reload(&mut d);
-    assert_eq!(crate::measure::strings_by_mcid(&d).get(&0).cloned().unwrap_or_default(), vec!["Good", " ", "Morning"], "the space is its own string, in the space font");
+    assert_eq!(crate::dump::strings_by_mcid(&d).get(&0).cloned().unwrap_or_default(), vec!["Good", " ", "Morning"], "the space is its own string, in the space font");
     assert_eq!(d.content[0].text_of((None, 0)), "Good Morning");
     let ops = Content::decode(&d.doc.get_page_content(d.pages[0])).unwrap().operations;
     assert!(ops.iter().any(|o| o.operator == "Tf" && o.operands.first() == Some(&Object::Name(b"TCSpace".to_vec()))));

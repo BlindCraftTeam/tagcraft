@@ -12,10 +12,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Zoom steps offered in the Zoom menu (percent), from the original's zoom list.
+/// Zoom steps offered in the Zoom menu (percent).
 pub const ZOOM_STEPS: &[f32] = &[10.0, 25.0, 50.0, 75.0, 100.0, 125.0, 150.0, 200.0, 400.0, 500.0];
 /// Screen pixels per PDF point at 100 % (96 dpi / 72 pt per inch).
-/// Screen pixels per PDF point at 100 % zoom: 1, as the original draws pages (a 595 pt wide
+/// Screen pixels per PDF point at 100 % zoom: 1 (a 595 pt wide
 /// page is 595 px wide at 100 %, before the display's own scaling).
 pub(crate) const PX_PER_PT: f32 = 1.0;
 
@@ -161,7 +161,7 @@ struct SettingsBuf {
 }
 
 #[derive(Clone)]
-/// One row of the Logical Structure Tree, laid out as the original's: tags, their "Marked
+/// One row of the Logical Structure Tree: tags, their "Marked
 /// Content (…)" sections, and the page objects inside those.
 enum Row {
     Elem(ObjectId, usize),
@@ -968,7 +968,7 @@ impl App {
         use crate::icons::{self as ic, icon, with, Badge};
         egui::Panel::top("ribbon").frame(egui::Frame::NONE.fill(pal().ribbon).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 2 })).show(ui, |ui| {
             ui.horizontal(|ui| {
-                // File opens a menu, as in the original; the other tabs switch the ribbon
+                // File opens a menu; the other tabs switch the ribbon
                 let file = ui.add(egui::Button::new(RichText::new("File").color(pal().on_accent)).fill(pal().accent).min_size(Vec2::new(54.0, 22.0)));
                 menu_button_info(ui, &file, self.file_menu);
                 if file.clicked() {
@@ -1531,7 +1531,7 @@ impl App {
                 ui.label("No document open.");
                 return;
             };
-            // Search Tag at the bottom of the panel, as in the original; placed now, filled after
+            // Search Tag at the bottom of the panel; placed now, filled after
             // the tree, so Tab reaches it after the tree
             let search_rect = reserve(ui, egui::Panel::bottom("treesearch").exact_size(self.search_h + 12.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4))));
             let sel = self.primary();
@@ -1806,7 +1806,7 @@ impl App {
                     let open = self.expanded.contains(id);
                     painter.text(tri.center(), Align2::CENTER_CENTER, if open { "▾" } else { "▸" }, FontId::proportional(13.0), row_ink(pal.ink));
                 }
-                // a framed icon and the tag type, as the original shows it; the text is in the
+                // a framed icon and the tag type; the text is in the
                 // tooltip and in what a screen reader says
                 crate::icons::framed(&painter, Pos2::new(x0 + 25.0, rect.center().y), tag_glyph(n.role()), pal.frame_tag);
                 let mut text = n.t.clone().or_else(|| n.alt.clone().map(|a| format!("Alt: {a}"))).unwrap_or_default();
@@ -1972,7 +1972,7 @@ impl App {
                 let open = self.expanded_mc.contains(&(*parent, *idx));
                 let (glyph, text): (&str, String) = match (row, k) {
                     (Row::Marked(..), Kid::Mcr { mcid, pg, stm, .. }) => {
-                        // named after the tag written in the page content, as the original does
+                        // named after the tag written in the page content
                         let pi = d.page_of_mcr(n, *pg);
                         let tag = pi.and_then(|p| d.content[p].sections.iter().find(|s| s.mcid == Some(*mcid)).map(|s| s.tag.clone())).unwrap_or_else(|| n.s.clone());
                         can_open = pi.map(|p| d.content[p].by_mcid.get(&(*stm, *mcid)).map(|v| !v.is_empty()).unwrap_or(false)).unwrap_or(false);
@@ -2112,7 +2112,7 @@ impl App {
 
     // ---------- right panel ----------
 
-    /// The original's tab strip down the right edge of the window: Properties, Settings,
+    /// The tab strip down the right edge of the window: Properties, Settings,
     /// Checker, Rolemap, Destinations, written sideways.
     fn right_tabs(&mut self, ui: &mut egui::Ui) {
         egui::Panel::right("righttabs").resizable(false).exact_size(28.0).frame(egui::Frame::NONE.fill(pal().ribbon)).show(ui, |ui| {
@@ -2143,7 +2143,7 @@ impl App {
                     let (ring, kind) = if sel { (rect.shrink(1.0), StrokeKind::Outside) } else { (rect.shrink(1.0), StrokeKind::Inside) };
                     ui.painter().rect_stroke(ring, CornerRadius::same(3), Stroke::new(1.5, pal().focus), kind);
                 }
-                // text turned a quarter clockwise, reading top to bottom like the original's tabs
+                // text turned a quarter clockwise, reading top to bottom
                 let pos = Pos2::new(rect.center().x + galley.size().y / 2.0, rect.min.y + 8.0);
                 ui.painter().add(egui::epaint::TextShape::new(pos, galley, color).with_angle(std::f32::consts::FRAC_PI_2));
                 if resp.clicked() {
@@ -3782,7 +3782,7 @@ impl App {
         self.preview_h = height;
     }
 
-    // ---------- the checker, laid out like the original's ----------
+    // ---------- the checker ----------
 
     fn checker(&mut self, ui: &mut egui::Ui) {
         let controls_h = 92.0;
@@ -4034,7 +4034,7 @@ impl App {
         self.checker_controls(ui);
     }
 
-    /// The check boxes and Refresh button under the checker tree, as in the original.
+    /// The check boxes and Refresh button under the checker tree.
     fn checker_controls(&mut self, ui: &mut egui::Ui) {
         ui.separator();
         ui.horizontal(|ui| {
@@ -4627,10 +4627,10 @@ impl App {
                     ui.label("Add a space character between pieces of tagged text that are separated only by a gap or a line break, so screen readers and copying see separate words.");
                     egui::Grid::new("spaceopts").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                         let rows: [(&str, &mut f64, f64, &str); 4] = [
-                            ("Missing space width (% of height)", &mut opt.missing_width, 100.0, "The width of a space for fonts that have none"),
-                            ("Acceptable base line displacement (% of height)", &mut opt.baseline, 100.0, "Text further above or below than this is on a new line: a space is added"),
-                            ("Max. truncation of space (% of space width)", &mut opt.truncation, 100.0, "A gap narrower than a space still counts when it is at least this wide"),
-                            ("Max. extent of space (% of space width)", &mut opt.extent, 1000.0, "A gap wider than a space counts up to a space plus this much"),
+                            ("Missing space width (% of height)", &mut opt.missing_width, crate::spaces::LIMITS[0], "The width of a space for fonts that have none"),
+                            ("Acceptable base line displacement (% of height)", &mut opt.baseline, crate::spaces::LIMITS[1], "Text further above or below than this is on a new line: a space is added"),
+                            ("Max. truncation of space (% of space width)", &mut opt.truncation, crate::spaces::LIMITS[2], "A gap narrower than a space still counts when it is at least this wide"),
+                            ("Max. extent of space (% of space width)", &mut opt.extent, crate::spaces::LIMITS[3], "A gap wider than a space counts up to a space plus this much"),
                         ];
                         for (label, v, max, tip) in rows {
                             let l = caption(ui, label).on_hover_text(tip);
@@ -5408,7 +5408,7 @@ pub(crate) fn step_zoom(cur: f32, dir: i32) -> f32 {
 }
 
 fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
-    // as the original's ribbon groups: the commands, the group's name centred under them, and a
+    // ribbon groups: the commands, the group's name centred under them, and a
     // thin divider before the next group
     // a named group for screen readers ("Tags & Roles, grouping"); the name under it isn't a
     // Tab stop of its own
