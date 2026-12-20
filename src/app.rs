@@ -1583,13 +1583,17 @@ impl App {
             // the first row in view. The arrow keys, Home and End move inside it.
             let stop_pref = self.tree_stop.filter(|s| ids.contains(s)).or_else(|| self.selected.first().map(|s| tree_row_id(*s)).filter(|s| ids.contains(s)));
             let ends = (ids.first().copied(), ids.last().copied());
+            let parents = tree_parents(&rows.iter().map(row_depth).collect::<Vec<_>>());
             ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::Tree).accessibility_label("Logical Structure Tree"), |ui| {
                 sa.show_rows(ui, row_h, rows.len(), |ui, range| {
                     let stop = stop_pref.filter(|s| ids[range.clone()].contains(s)).or_else(|| ids.get(range.start).copied());
+                    // rows scrolled out of view above, that the rows in view sit inside
+                    tree_stand_ins(ui, range.start, |k| parents[k], |k| (ids[k], row_depth(&rows[k]), self.doc.as_ref().and_then(|d| match &rows[k] { Row::Elem(e, _) => d.tree.nodes.get(e).map(|n| format!("{} tag", n.s)), _ => None }).unwrap_or_else(|| "Marked content".into())));
                     for i in range {
                         let prev = if i > 0 { Some(ids[i - 1]) } else { None };
                         let next = ids.get(i + 1).copied();
-                        self.tree_row(ui, &rows[i], row_h, &mut actions, (prev, next), ends, stop == Some(ids[i]));
+                        let parent = parents[i].map(|p| ids[p]);
+                        tree_row_under(ui, parent, |ui| self.tree_row(ui, &rows[i], row_h, &mut actions, (prev, next), ends, stop == Some(ids[i])));
                     }
                 });
             });
@@ -2816,210 +2820,215 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::Tree).accessibility_label("Page content"), |ui| {
             sa.show_rows(ui, row_h, rows.len(), |ui, range| {
                 let stop = stop_pref.filter(|s| ids[range.clone()].contains(s)).or_else(|| ids.get(range.start).copied());
+                // rows scrolled out of view above, that the rows in view sit inside
+                tree_stand_ins(ui, range.start, |k| rows[k].parent.and_then(|p| ids.iter().position(|x| *x == p)), |k| (ids[k], rows[k].depth, match rows[k].entry { None => format!("Page {}", rows[k].page + 1), Some(e) => c.pages[rows[k].page][e].text.clone() }));
                 for j in range {
-                    let row = &rows[j];
-                    let width = ui.available_width();
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
-                    let sense = if Some(row.id) == stop || pending_focus == Some(row.id) { Sense::click() } else { Sense::CLICK };
-                    let resp = ui.interact(rect, row.id, sense);
-                    if pending_focus == Some(row.id) {
-                        resp.request_focus();
-                        resp.scroll_to_me(None);
-                    }
-                    let entry = row.entry.map(|i| &c.pages[row.page][i]);
-                    let rk = row_key(row);
-                    let selected = row.part.is_none() && rk.is_some_and(|k| chosen.contains(&k));
-                    // what it says
-                    let label = match (entry, &row.part) {
-                        (None, _) => {
-                            let es = &c.pages[row.page];
-                            let untagged = es.iter().filter(|e| e.state.untagged()).count();
-                            let items = if es.len() == 1 { "1 item".to_string() } else { format!("{} items", es.len()) };
-                            let un = if es.is_empty() { String::new() } else if untagged == 0 { ", none untagged".to_string() } else { format!(", {untagged} untagged") };
-                            format!("Page {} of {n}: {items}{un}", row.page + 1)
+                    let parent = rows[j].parent;
+                    tree_row_under(ui, parent, |ui| {
+                        let row = &rows[j];
+                        let width = ui.available_width();
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
+                        let sense = if Some(row.id) == stop || pending_focus == Some(row.id) { Sense::click() } else { Sense::CLICK };
+                        let resp = ui.interact(rect, row.id, sense);
+                        if pending_focus == Some(row.id) {
+                            resp.request_focus();
+                            resp.scroll_to_me(None);
                         }
-                        (Some(e), None) => cl::label(d, e, c.body, &c.boxes[row.page]),
-                        (Some(_), Some(part)) => cl::items_text(d, row.page, part),
-                    };
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &label));
-                    let (level, expandable, open) = (row.depth, row.expandable, row.open);
-                    ui.ctx().accesskit_node_builder(resp.id, |node| {
-                        node.set_level(level);
-                        if expandable {
-                            node.set_expanded(open);
-                        }
-                        // only chosen entries say so, so the others don't all say "not selected"
-                        if selected {
-                            node.set_selected(true);
-                        }
-                    });
-                    if resp.gained_focus() {
-                        acts.push(Act::Focused(row.page, entry.map(|e| match &row.part {
-                            Some(part) => part.iter().fold(None, |r, i| Some(crate::content::union(r, d.content[row.page].items[*i].bbox))).unwrap_or(e.bbox),
-                            None => e.bbox,
-                        })));
-                    }
-                    // Enter and Space on a focused row also count as a click: the keys below do
-                    // their work, so such a click is left alone
-                    let mut key_used = false;
-                    if resp.has_focus() {
-                        use egui::{Key, Modifiers};
-                        new_stop = Some(row.id);
-                        crate::keys::claim_arrows(ui, row.id);
-                        let none = Modifiers::NONE;
-                        // with modifiers first: a key asked for with none also matches it with Shift
-                        let (shift_up, shift_down, ctrl_space, up, down, home, end, right, left, enter, space) = ui.input_mut(|i| (
-                            i.consume_key(Modifiers::SHIFT, Key::ArrowUp),
-                            i.consume_key(Modifiers::SHIFT, Key::ArrowDown),
-                            i.consume_key(Modifiers::COMMAND, Key::Space),
-                            i.consume_key(none, Key::ArrowUp),
-                            i.consume_key(none, Key::ArrowDown),
-                            i.consume_key(none, Key::Home),
-                            i.consume_key(none, Key::End),
-                            i.consume_key(none, Key::ArrowRight),
-                            i.consume_key(none, Key::ArrowLeft),
-                            i.consume_key(none, Key::Enter),
-                            i.consume_key(none, Key::Space),
-                        ));
-                        key_used = enter || space || ctrl_space;
-                        let quick = ui.input_mut(|i| {
-                            let keys = [(Key::Num1, QuickTag::Role("H1")), (Key::Num2, QuickTag::Role("H2")), (Key::Num3, QuickTag::Role("H3")), (Key::Num4, QuickTag::Role("H4")), (Key::Num5, QuickTag::Role("H5")), (Key::Num6, QuickTag::Role("H6")), (Key::P, QuickTag::Role("P")), (Key::F, QuickTag::Role("Figure")), (Key::L, QuickTag::List), (Key::A, QuickTag::Artifact)];
-                            keys.into_iter().find(|(k, _)| i.consume_key(none, *k)).map(|(_, q)| q)
-                        });
-                        let at = |k: usize| ids.get(k).copied();
-                        if up && j > 0 {
-                            new_focus = at(j - 1);
-                        }
-                        if down {
-                            new_focus = at(j + 1);
-                        }
-                        if home {
-                            new_focus = at(0);
-                        }
-                        if end {
-                            new_focus = at(ids.len().saturating_sub(1));
-                        }
-                        let toggle = |acts: &mut Vec<Act>| match rk {
-                            None => acts.push(Act::Toggle(row.page)),
-                            Some(k) => acts.push(Act::TogglePart(k)),
+                        let entry = row.entry.map(|i| &c.pages[row.page][i]);
+                        let rk = row_key(row);
+                        let selected = row.part.is_none() && rk.is_some_and(|k| chosen.contains(&k));
+                        // what it says
+                        let label = match (entry, &row.part) {
+                            (None, _) => {
+                                let es = &c.pages[row.page];
+                                let untagged = es.iter().filter(|e| e.state.untagged()).count();
+                                let items = if es.len() == 1 { "1 item".to_string() } else { format!("{} items", es.len()) };
+                                let un = if es.is_empty() { String::new() } else if untagged == 0 { ", none untagged".to_string() } else { format!(", {untagged} untagged") };
+                                format!("Page {} of {n}: {items}{un}", row.page + 1)
+                            }
+                            (Some(e), None) => cl::label(d, e, c.body, &c.boxes[row.page]),
+                            (Some(_), Some(part)) => cl::items_text(d, row.page, part),
                         };
-                        if right && row.expandable {
-                            if row.open {
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &label));
+                        let (level, expandable, open) = (row.depth, row.expandable, row.open);
+                        ui.ctx().accesskit_node_builder(resp.id, |node| {
+                            node.set_level(level);
+                            if expandable {
+                                node.set_expanded(open);
+                            }
+                            // only chosen entries say so, so the others don't all say "not selected"
+                            if selected {
+                                node.set_selected(true);
+                            }
+                        });
+                        if resp.gained_focus() {
+                            acts.push(Act::Focused(row.page, entry.map(|e| match &row.part {
+                                Some(part) => part.iter().fold(None, |r, i| Some(crate::content::union(r, d.content[row.page].items[*i].bbox))).unwrap_or(e.bbox),
+                                None => e.bbox,
+                            })));
+                        }
+                        // Enter and Space on a focused row also count as a click: the keys below do
+                        // their work, so such a click is left alone
+                        let mut key_used = false;
+                        if resp.has_focus() {
+                            use egui::{Key, Modifiers};
+                            new_stop = Some(row.id);
+                            crate::keys::claim_arrows(ui, row.id);
+                            let none = Modifiers::NONE;
+                            // with modifiers first: a key asked for with none also matches it with Shift
+                            let (shift_up, shift_down, ctrl_space, up, down, home, end, right, left, enter, space) = ui.input_mut(|i| (
+                                i.consume_key(Modifiers::SHIFT, Key::ArrowUp),
+                                i.consume_key(Modifiers::SHIFT, Key::ArrowDown),
+                                i.consume_key(Modifiers::COMMAND, Key::Space),
+                                i.consume_key(none, Key::ArrowUp),
+                                i.consume_key(none, Key::ArrowDown),
+                                i.consume_key(none, Key::Home),
+                                i.consume_key(none, Key::End),
+                                i.consume_key(none, Key::ArrowRight),
+                                i.consume_key(none, Key::ArrowLeft),
+                                i.consume_key(none, Key::Enter),
+                                i.consume_key(none, Key::Space),
+                            ));
+                            key_used = enter || space || ctrl_space;
+                            let quick = ui.input_mut(|i| {
+                                let keys = [(Key::Num1, QuickTag::Role("H1")), (Key::Num2, QuickTag::Role("H2")), (Key::Num3, QuickTag::Role("H3")), (Key::Num4, QuickTag::Role("H4")), (Key::Num5, QuickTag::Role("H5")), (Key::Num6, QuickTag::Role("H6")), (Key::P, QuickTag::Role("P")), (Key::F, QuickTag::Role("Figure")), (Key::L, QuickTag::List), (Key::A, QuickTag::Artifact)];
+                                keys.into_iter().find(|(k, _)| i.consume_key(none, *k)).map(|(_, q)| q)
+                            });
+                            let at = |k: usize| ids.get(k).copied();
+                            if up && j > 0 {
+                                new_focus = at(j - 1);
+                            }
+                            if down {
                                 new_focus = at(j + 1);
-                            } else {
-                                toggle(&mut acts);
                             }
-                        }
-                        if left {
-                            if row.expandable && row.open {
-                                toggle(&mut acts);
-                            } else if let Some(p) = row.parent {
-                                new_focus = Some(p);
+                            if home {
+                                new_focus = at(0);
                             }
-                        }
-                        // Shift+Up/Down: choose the entries from here to the next one up or down
-                        let step = if shift_down { Some(true) } else if shift_up { Some(false) } else { None };
-                        if let Some(dn) = step {
-                            let mut k = j;
-                            loop {
-                                k = if dn { k + 1 } else { match k.checked_sub(1) { Some(x) => x, None => break } };
-                                match rows.get(k) {
-                                    Some(r) if r.entry.is_some() && r.part.is_none() => {
-                                        new_focus = Some(r.id);
-                                        acts.push(Act::ChooseRun(j, k));
-                                        break;
-                                    }
-                                    Some(_) => continue,
-                                    None => break,
+                            if end {
+                                new_focus = at(ids.len().saturating_sub(1));
+                            }
+                            let toggle = |acts: &mut Vec<Act>| match rk {
+                                None => acts.push(Act::Toggle(row.page)),
+                                Some(k) => acts.push(Act::TogglePart(k)),
+                            };
+                            if right && row.expandable {
+                                if row.open {
+                                    new_focus = at(j + 1);
+                                } else {
+                                    toggle(&mut acts);
                                 }
                             }
-                        }
-                        if let Some(k) = rk {
-                            if space {
-                                acts.push(Act::Choose(k));
+                            if left {
+                                if row.expandable && row.open {
+                                    toggle(&mut acts);
+                                } else if let Some(p) = row.parent {
+                                    new_focus = Some(p);
+                                }
                             }
-                            if ctrl_space {
-                                acts.push(Act::ChooseToggle(k));
-                            }
-                            if let Some(q) = quick {
-                                acts.push(Act::Quick(targets(Some(k)), q));
-                            }
-                        }
-                        if enter {
-                            match (entry.map(|e| e.state), chosen.is_empty()) {
-                                (None, _) => acts.push(Act::Toggle(row.page)),
-                                (Some(State::Tagged(t)), true) => acts.push(Act::SelectTag(t)),
-                                _ => acts.push(Act::TagAs(targets(rk))),
-                            }
-                        }
-                    }
-                    if resp.clicked() && !key_used {
-                        resp.request_focus();
-                        match rk {
-                            None => acts.push(Act::Toggle(row.page)),
-                            Some(k) => {
-                                let m = ui.input(|i| i.modifiers);
-                                if m.command {
-                                    acts.push(Act::ChooseToggle(k));
-                                } else if m.shift {
-                                    if let Some(a) = self.clist.anchor.and_then(|a| rows.iter().position(|r| row_key(r) == Some(a) && r.part.is_none())) {
-                                        acts.push(Act::ChooseRun(a, j));
+                            // Shift+Up/Down: choose the entries from here to the next one up or down
+                            let step = if shift_down { Some(true) } else if shift_up { Some(false) } else { None };
+                            if let Some(dn) = step {
+                                let mut k = j;
+                                loop {
+                                    k = if dn { k + 1 } else { match k.checked_sub(1) { Some(x) => x, None => break } };
+                                    match rows.get(k) {
+                                        Some(r) if r.entry.is_some() && r.part.is_none() => {
+                                            new_focus = Some(r.id);
+                                            acts.push(Act::ChooseRun(j, k));
+                                            break;
+                                        }
+                                        Some(_) => continue,
+                                        None => break,
                                     }
-                                } else {
+                                }
+                            }
+                            if let Some(k) = rk {
+                                if space {
                                     acts.push(Act::Choose(k));
                                 }
+                                if ctrl_space {
+                                    acts.push(Act::ChooseToggle(k));
+                                }
+                                if let Some(q) = quick {
+                                    acts.push(Act::Quick(targets(Some(k)), q));
+                                }
+                            }
+                            if enter {
+                                match (entry.map(|e| e.state), chosen.is_empty()) {
+                                    (None, _) => acts.push(Act::Toggle(row.page)),
+                                    (Some(State::Tagged(t)), true) => acts.push(Act::SelectTag(t)),
+                                    _ => acts.push(Act::TagAs(targets(rk))),
+                                }
                             }
                         }
-                    }
-                    if resp.double_clicked() {
-                        if let Some(k) = rk {
-                            acts.push(Act::TagAs(targets(Some(k))));
-                        }
-                    }
-                    // drawing
-                    let pl = pal();
-                    let p = ui.painter_at(rect);
-                    if selected {
-                        p.rect_filled(rect, CornerRadius::same(2), pl.sel_bg);
-                    } else if resp.hovered() || resp.has_focus() {
-                        p.rect_filled(rect, CornerRadius::same(2), pl.hover_bg);
-                    }
-                    if resp.has_focus() {
-                        p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(2.0, if selected { pl.sel_focus } else { pl.focus }), StrokeKind::Inside);
-                    }
-                    let ink = |col: Color32| if selected { pl.sel_ink } else { col };
-                    let x0 = rect.min.x + 4.0 + row.depth as f32 * 14.0;
-                    if row.expandable {
-                        p.text(Pos2::new(x0 + 5.0, rect.center().y), Align2::CENTER_CENTER, if row.open { "▾" } else { "▸" }, FontId::proportional(13.0), ink(pl.ink));
-                    }
-                    let mut x = x0 + 16.0;
-                    let text = match (entry, &row.part) {
-                        (None, _) => RichText::new(label.clone()).strong(),
-                        (Some(e), None) => {
-                            let (badge, col) = match e.state {
-                                State::Tagged(t) => {
-                                    let n = &d.tree.nodes[&t];
-                                    (n.s.clone(), type_color(n.role()))
+                        if resp.clicked() && !key_used {
+                            resp.request_focus();
+                            match rk {
+                                None => acts.push(Act::Toggle(row.page)),
+                                Some(k) => {
+                                    let m = ui.input(|i| i.modifiers);
+                                    if m.command {
+                                        acts.push(Act::ChooseToggle(k));
+                                    } else if m.shift {
+                                        if let Some(a) = self.clist.anchor.and_then(|a| rows.iter().position(|r| row_key(r) == Some(a) && r.part.is_none())) {
+                                            acts.push(Act::ChooseRun(a, j));
+                                        }
+                                    } else {
+                                        acts.push(Act::Choose(k));
+                                    }
                                 }
-                                State::Artifact => ("⊘".to_string(), pl.soft),
-                                _ => ("○".to_string(), pl.warn),
-                            };
-                            let col = if selected && pl.high_contrast { pl.sel_ink } else { col };
-                            let g = p.layout_no_wrap(badge, FontId::proportional(12.0), col);
-                            p.galley(Pos2::new(x, rect.center().y - g.size().y / 2.0), g.clone(), col);
-                            x += g.size().x + 6.0;
-                            let words = match e.what {
-                                What::Text if e.unreadable => "(text that can't be read)".to_string(),
-                                What::Text => e.text.clone(),
-                                What::Picture => "Picture".to_string(),
-                                What::Shapes(k) => if k == 1 { "1 line or shape".to_string() } else { format!("{k} lines and shapes") },
-                            };
-                            if e.what == What::Text { RichText::new(words) } else { RichText::new(words).italics() }
+                            }
                         }
-                        (Some(_), Some(part)) => RichText::new(cl::items_text(d, row.page, part)),
-                    };
-                    let galley = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Truncate), (rect.max.x - x - 4.0).max(10.0), egui::TextStyle::Body);
-                    p.galley(Pos2::new(x, rect.center().y - galley.size().y / 2.0), galley, ink(ui.visuals().text_color()));
+                        if resp.double_clicked() {
+                            if let Some(k) = rk {
+                                acts.push(Act::TagAs(targets(Some(k))));
+                            }
+                        }
+                        // drawing
+                        let pl = pal();
+                        let p = ui.painter_at(rect);
+                        if selected {
+                            p.rect_filled(rect, CornerRadius::same(2), pl.sel_bg);
+                        } else if resp.hovered() || resp.has_focus() {
+                            p.rect_filled(rect, CornerRadius::same(2), pl.hover_bg);
+                        }
+                        if resp.has_focus() {
+                            p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(2.0, if selected { pl.sel_focus } else { pl.focus }), StrokeKind::Inside);
+                        }
+                        let ink = |col: Color32| if selected { pl.sel_ink } else { col };
+                        let x0 = rect.min.x + 4.0 + row.depth as f32 * 14.0;
+                        if row.expandable {
+                            p.text(Pos2::new(x0 + 5.0, rect.center().y), Align2::CENTER_CENTER, if row.open { "▾" } else { "▸" }, FontId::proportional(13.0), ink(pl.ink));
+                        }
+                        let mut x = x0 + 16.0;
+                        let text = match (entry, &row.part) {
+                            (None, _) => RichText::new(label.clone()).strong(),
+                            (Some(e), None) => {
+                                let (badge, col) = match e.state {
+                                    State::Tagged(t) => {
+                                        let n = &d.tree.nodes[&t];
+                                        (n.s.clone(), type_color(n.role()))
+                                    }
+                                    State::Artifact => ("⊘".to_string(), pl.soft),
+                                    _ => ("○".to_string(), pl.warn),
+                                };
+                                let col = if selected && pl.high_contrast { pl.sel_ink } else { col };
+                                let g = p.layout_no_wrap(badge, FontId::proportional(12.0), col);
+                                p.galley(Pos2::new(x, rect.center().y - g.size().y / 2.0), g.clone(), col);
+                                x += g.size().x + 6.0;
+                                let words = match e.what {
+                                    What::Text if e.unreadable => "(text that can't be read)".to_string(),
+                                    What::Text => e.text.clone(),
+                                    What::Picture => "Picture".to_string(),
+                                    What::Shapes(k) => if k == 1 { "1 line or shape".to_string() } else { format!("{k} lines and shapes") },
+                                };
+                                if e.what == What::Text { RichText::new(words) } else { RichText::new(words).italics() }
+                            }
+                            (Some(_), Some(part)) => RichText::new(cl::items_text(d, row.page, part)),
+                        };
+                        let galley = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Truncate), (rect.max.x - x - 4.0).max(10.0), egui::TextStyle::Body);
+                        p.galley(Pos2::new(x, rect.center().y - galley.size().y / 2.0), galley, ink(ui.visuals().text_color()));
+                    });
                 }
             });
         });
@@ -3318,135 +3327,137 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::Tree).accessibility_label("Checker results"), |ui| {
         egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]).id_salt("checkscroll").show(ui, |ui| {
             for (j, sh) in shown.iter().enumerate() {
-                let row = &rows[sh.row];
-                let width = width_of(ui);
-                let h = if sh.finding.is_some() { 20.0 } else { 22.0 };
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
-                let sense = if Some(sh.id) == stop || self.check_focus == Some(sh.id) { Sense::click() } else { Sense::CLICK };
-                let resp = ui.interact(rect, sh.id, sense);
-                if self.check_focus == Some(sh.id) {
-                    resp.request_focus();
-                    resp.scroll_to_me(None);
-                    self.check_focus = None;
-                }
-                // keyboard: Up/Down move, Home/End to the first and last row, Right opens a
-                // group (or goes into an open one), Left closes it (or goes to its group),
-                // Enter or Space opens and closes a group and shows a problem
-                let mut activate = false;
-                if resp.has_focus() {
-                    use egui::Key;
-                    self.check_stop = Some(sh.id);
-                    crate::keys::claim_arrows(ui, sh.id);
-                    let none = egui::Modifiers::NONE;
-                    let (up, down, home, end, right, left, enter) = ui.input_mut(|i| (
-                        i.consume_key(none, Key::ArrowUp),
-                        i.consume_key(none, Key::ArrowDown),
-                        i.consume_key(none, Key::Home),
-                        i.consume_key(none, Key::End),
-                        i.consume_key(none, Key::ArrowRight),
-                        i.consume_key(none, Key::ArrowLeft),
-                        i.consume_key(none, Key::Enter) || i.consume_key(none, Key::Space),
-                    ));
-                    let at = |k: usize| shown.get(k).map(|r| r.id);
-                    if up && j > 0 {
-                        self.check_focus = at(j - 1);
+                tree_row_under(ui, sh.parent, |ui| {
+                    let row = &rows[sh.row];
+                    let width = width_of(ui);
+                    let h = if sh.finding.is_some() { 20.0 } else { 22.0 };
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
+                    let sense = if Some(sh.id) == stop || self.check_focus == Some(sh.id) { Sense::click() } else { Sense::CLICK };
+                    let resp = ui.interact(rect, sh.id, sense);
+                    if self.check_focus == Some(sh.id) {
+                        resp.request_focus();
+                        resp.scroll_to_me(None);
+                        self.check_focus = None;
                     }
-                    if down {
-                        self.check_focus = at(j + 1).or(self.check_focus);
-                    }
-                    if home {
-                        self.check_focus = at(0);
-                    }
-                    if end {
-                        self.check_focus = at(shown.len().saturating_sub(1));
-                    }
-                    if right && sh.expandable {
-                        if sh.open {
-                            self.check_focus = at(j + 1);
-                        } else {
-                            toggle = Some(sh.key.clone());
+                    // keyboard: Up/Down move, Home/End to the first and last row, Right opens a
+                    // group (or goes into an open one), Left closes it (or goes to its group),
+                    // Enter or Space opens and closes a group and shows a problem
+                    let mut activate = false;
+                    if resp.has_focus() {
+                        use egui::Key;
+                        self.check_stop = Some(sh.id);
+                        crate::keys::claim_arrows(ui, sh.id);
+                        let none = egui::Modifiers::NONE;
+                        let (up, down, home, end, right, left, enter) = ui.input_mut(|i| (
+                            i.consume_key(none, Key::ArrowUp),
+                            i.consume_key(none, Key::ArrowDown),
+                            i.consume_key(none, Key::Home),
+                            i.consume_key(none, Key::End),
+                            i.consume_key(none, Key::ArrowRight),
+                            i.consume_key(none, Key::ArrowLeft),
+                            i.consume_key(none, Key::Enter) || i.consume_key(none, Key::Space),
+                        ));
+                        let at = |k: usize| shown.get(k).map(|r| r.id);
+                        if up && j > 0 {
+                            self.check_focus = at(j - 1);
                         }
-                    }
-                    if left {
-                        if sh.expandable && sh.open {
-                            toggle = Some(sh.key.clone());
-                        } else if let Some(p) = sh.parent {
-                            self.check_focus = Some(p);
+                        if down {
+                            self.check_focus = at(j + 1).or(self.check_focus);
                         }
-                    }
-                    activate = enter;
-                }
-                match sh.finding {
-                    None => {
-                        let (icon, col) = match worst[sh.row] {
-                            2 => ("✖", pal().fail),
-                            1 => ("⚠", pal().warn),
-                            _ => ("✔", pal().pass),
-                        };
-                        let verdict = match (worst[sh.row], row.count) {
-                            (0, _) => "passed".to_string(),
-                            (2, 1) => "1 error".to_string(),
-                            (2, n) => format!("{n} errors"),
-                            (_, 1) => "1 warning".to_string(),
-                            (_, n) => format!("{n} warnings"),
-                        };
-                        let label = format!("{}: {verdict}", row.caption);
-                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &label));
-                        let (level, expandable, open) = (sh.depth, sh.expandable, sh.open);
-                        ui.ctx().accesskit_node_builder(resp.id, |node| {
-                            node.set_level(level);
-                            if expandable {
-                                node.set_expanded(open);
+                        if home {
+                            self.check_focus = at(0);
+                        }
+                        if end {
+                            self.check_focus = at(shown.len().saturating_sub(1));
+                        }
+                        if right && sh.expandable {
+                            if sh.open {
+                                self.check_focus = at(j + 1);
+                            } else {
+                                toggle = Some(sh.key.clone());
                             }
-                        });
-                        let p = ui.painter_at(rect);
-                        if resp.hovered() || resp.has_focus() {
-                            p.rect_filled(rect, CornerRadius::same(2), pal().hover_bg);
                         }
-                        if resp.has_focus() {
-                            p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(2.0, pal().focus), StrokeKind::Inside);
+                        if left {
+                            if sh.expandable && sh.open {
+                                toggle = Some(sh.key.clone());
+                            } else if let Some(p) = sh.parent {
+                                self.check_focus = Some(p);
+                            }
                         }
-                        let x0 = rect.min.x + 4.0 + sh.depth as f32 * 14.0;
-                        if sh.expandable {
-                            p.text(Pos2::new(x0 + 5.0, rect.center().y), Align2::CENTER_CENTER, if sh.open { "▾" } else { "▸" }, FontId::proportional(13.0), pal().ink);
+                        activate = enter;
+                    }
+                    match sh.finding {
+                        None => {
+                            let (icon, col) = match worst[sh.row] {
+                                2 => ("✖", pal().fail),
+                                1 => ("⚠", pal().warn),
+                                _ => ("✔", pal().pass),
+                            };
+                            let verdict = match (worst[sh.row], row.count) {
+                                (0, _) => "passed".to_string(),
+                                (2, 1) => "1 error".to_string(),
+                                (2, n) => format!("{n} errors"),
+                                (_, 1) => "1 warning".to_string(),
+                                (_, n) => format!("{n} warnings"),
+                            };
+                            let label = format!("{}: {verdict}", row.caption);
+                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &label));
+                            let (level, expandable, open) = (sh.depth, sh.expandable, sh.open);
+                            ui.ctx().accesskit_node_builder(resp.id, |node| {
+                                node.set_level(level);
+                                if expandable {
+                                    node.set_expanded(open);
+                                }
+                            });
+                            let p = ui.painter_at(rect);
+                            if resp.hovered() || resp.has_focus() {
+                                p.rect_filled(rect, CornerRadius::same(2), pal().hover_bg);
+                            }
+                            if resp.has_focus() {
+                                p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(2.0, pal().focus), StrokeKind::Inside);
+                            }
+                            let x0 = rect.min.x + 4.0 + sh.depth as f32 * 14.0;
+                            if sh.expandable {
+                                p.text(Pos2::new(x0 + 5.0, rect.center().y), Align2::CENTER_CENTER, if sh.open { "▾" } else { "▸" }, FontId::proportional(13.0), pal().ink);
+                            }
+                            p.text(Pos2::new(x0 + 18.0, rect.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(13.0), col);
+                            let txt = if sh.depth == 0 { RichText::new(&row.caption).strong() } else { RichText::new(&row.caption) };
+                            let galley = egui::WidgetText::from(txt).into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.max.x - x0 - 70.0, egui::TextStyle::Body);
+                            p.galley(Pos2::new(x0 + 34.0, rect.center().y - galley.size().y / 2.0), galley, ui.visuals().text_color());
+                            p.text(Pos2::new(rect.max.x - 8.0, rect.center().y), Align2::RIGHT_CENTER, row.count.to_string(), FontId::proportional(13.0), ui.visuals().text_color());
+                            if (resp.clicked() || activate) && sh.expandable {
+                                toggle = Some(sh.key.clone());
+                            }
                         }
-                        p.text(Pos2::new(x0 + 18.0, rect.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(13.0), col);
-                        let txt = if sh.depth == 0 { RichText::new(&row.caption).strong() } else { RichText::new(&row.caption) };
-                        let galley = egui::WidgetText::from(txt).into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.max.x - x0 - 70.0, egui::TextStyle::Body);
-                        p.galley(Pos2::new(x0 + 34.0, rect.center().y - galley.size().y / 2.0), galley, ui.visuals().text_color());
-                        p.text(Pos2::new(rect.max.x - 8.0, rect.center().y), Align2::RIGHT_CENTER, row.count.to_string(), FontId::proportional(13.0), ui.visuals().text_color());
-                        if (resp.clicked() || activate) && sh.expandable {
-                            toggle = Some(sh.key.clone());
+                        Some(n) => {
+                            // a check's findings: click one to show where it is
+                            let f = &row.findings[n];
+                            let iss = &r.issues[f.issue];
+                            let (ic, fc) = if iss.sev == Sev::Fail { ("✖", pal().fail) } else { ("⚠", pal().warn) };
+                            let resp = resp.on_hover_text("Click to show where");
+                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &f.msg));
+                            let level = sh.depth;
+                            ui.ctx().accesskit_node_builder(resp.id, |node| {
+                                node.set_level(level);
+                                node.set_description("Enter shows where");
+                            });
+                            let fp = ui.painter_at(rect);
+                            if resp.hovered() || resp.has_focus() {
+                                fp.rect_filled(rect, CornerRadius::same(2), pal().hover_bg);
+                            }
+                            if resp.has_focus() {
+                                fp.rect_stroke(rect, CornerRadius::same(2), Stroke::new(2.0, pal().focus), StrokeKind::Inside);
+                            }
+                            let fx = rect.min.x + 4.0 + (sh.depth - 1) as f32 * 14.0 + 32.0;
+                            fp.text(Pos2::new(fx, rect.center().y), Align2::LEFT_CENTER, ic, FontId::proportional(12.0), fc);
+                            let g = egui::WidgetText::from(RichText::new(&f.msg).color(fc)).into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.max.x - fx - 20.0, egui::TextStyle::Body);
+                            fp.galley(Pos2::new(fx + 16.0, rect.center().y - g.size().y / 2.0), g, fc);
+                            if resp.clicked() || activate {
+                                jump = Some((sh.key.clone(), row.findings.iter().map(|x| x.issue).collect(), n));
+                            }
                         }
                     }
-                    Some(n) => {
-                        // a check's findings: click one to show where it is
-                        let f = &row.findings[n];
-                        let iss = &r.issues[f.issue];
-                        let (ic, fc) = if iss.sev == Sev::Fail { ("✖", pal().fail) } else { ("⚠", pal().warn) };
-                        let resp = resp.on_hover_text("Click to show where");
-                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &f.msg));
-                        let level = sh.depth;
-                        ui.ctx().accesskit_node_builder(resp.id, |node| {
-                            node.set_level(level);
-                            node.set_description("Enter shows where");
-                        });
-                        let fp = ui.painter_at(rect);
-                        if resp.hovered() || resp.has_focus() {
-                            fp.rect_filled(rect, CornerRadius::same(2), pal().hover_bg);
-                        }
-                        if resp.has_focus() {
-                            fp.rect_stroke(rect, CornerRadius::same(2), Stroke::new(2.0, pal().focus), StrokeKind::Inside);
-                        }
-                        let fx = rect.min.x + 4.0 + (sh.depth - 1) as f32 * 14.0 + 32.0;
-                        fp.text(Pos2::new(fx, rect.center().y), Align2::LEFT_CENTER, ic, FontId::proportional(12.0), fc);
-                        let g = egui::WidgetText::from(RichText::new(&f.msg).color(fc)).into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.max.x - fx - 20.0, egui::TextStyle::Body);
-                        fp.galley(Pos2::new(fx + 16.0, rect.center().y - g.size().y / 2.0), g, fc);
-                        if resp.clicked() || activate {
-                            jump = Some((sh.key.clone(), row.findings.iter().map(|x| x.issue).collect(), n));
-                        }
-                    }
-                }
+                });
             }
         });
         });
@@ -4665,6 +4676,65 @@ fn tree_row_id(id: ObjectId) -> egui::Id {
 }
 
 #[allow(deprecated)]
+fn row_depth(r: &Row) -> usize {
+    match r {
+        Row::Elem(_, d) | Row::Content(_, _, d) | Row::Marked(_, _, d) | Row::Item(_, _, _, d) => *d,
+    }
+}
+
+/// Which row each row of a tree sits inside: the nearest row before it that is less deep.
+fn tree_parents(depths: &[usize]) -> Vec<Option<usize>> {
+    let mut stack: Vec<usize> = vec![];
+    depths.iter().enumerate().map(|(i, d)| {
+        while stack.last().is_some_and(|&p| depths[p] >= *d) {
+            stack.pop();
+        }
+        let parent = stack.last().copied();
+        stack.push(i);
+        parent
+    }).collect()
+}
+
+/// Makes a tree row inside its parent row for screen readers. NVDA works out a tree item's
+/// level from how many tree items it sits inside (it ignores the level property), while the
+/// rows are drawn as a flat list; so each row is made in a Ui whose accessibility parent is the
+/// row it belongs under.
+fn tree_row_under<R>(ui: &mut egui::Ui, parent: Option<egui::Id>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    match parent {
+        Some(p) => ui.scope_builder(egui::UiBuilder::new().accessibility_parent(p), add).inner,
+        None => add(ui),
+    }
+}
+
+/// A scrolled tree draws only the rows in view, so the rows above that the first row in view
+/// sits inside get a node with no size each (outermost first): the rows in view still have
+/// their parents, and their levels. `parent_of` gives a row's parent row, `info` its id, depth
+/// and name.
+fn tree_stand_ins(ui: &mut egui::Ui, first: usize, parent_of: impl Fn(usize) -> Option<usize>, info: impl Fn(usize) -> (egui::Id, usize, String)) {
+    let mut chain = vec![];
+    let mut cur = parent_of(first);
+    while let Some(p) = cur {
+        chain.push(p);
+        cur = parent_of(p);
+        if chain.len() > 400 {
+            break;
+        }
+    }
+    let at = Rect::from_min_size(ui.cursor().min, Vec2::ZERO);
+    for p in chain.into_iter().rev() {
+        let (id, depth, name) = info(p);
+        let parent = parent_of(p).map(|q| info(q).0);
+        tree_row_under(ui, parent, |ui| {
+            let r = ui.interact(at, id, Sense::hover());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &name));
+            ui.ctx().accesskit_node_builder(id, |node| {
+                node.set_level(depth);
+                node.set_expanded(true);
+            });
+        });
+    }
+}
+
 fn row_id(r: &Row) -> egui::Id {
     match r {
         Row::Elem(id, _) => tree_row_id(*id),

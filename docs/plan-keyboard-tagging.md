@@ -130,7 +130,7 @@ A new **Content** tab on the right, next to Properties *(my call: the tag tree a
 
 ## Open items found along the way
 
-- **NVDA says "level 1" for every tree row on Windows** (Content list; probably the tag tree and the checker too), where Orca says 1, 2, 3. AccessKit does give UI Automation a Level. Needs a look at what NVDA reads.
+- **NVDA said "level 1" for every tree row on Windows** (tag tree, checker and Content list): NVDA ignores UI Automation's Level for tree items and counts the tree items a row sits inside, and the rows were a flat list. Fixed: each row now sits inside its parent row for screen readers (with stand-ins for parent rows scrolled out of view). NVDA says level 1, 2, 3.
 - **At 200% text** the window doesn't fit: the page view is squeezed out, and Search Tag overlaps the tag panel (known since 0.2.0).
 - **Orca, after Enter on a tagged entry**, also reads the tag tree's newly selected row. Orca moves its attention to a tree's selection even when that tree doesn't have focus, so this is how Orca behaves, not a TagCraft bug.
 
