@@ -413,9 +413,12 @@ screen reader, and shows what is tagged and what isn't.
    | **L** | List: one list item for each line; a bullet or number becomes its label |
    | **F** | Figure |
    | **A** | Artifact (decoration, page numbers, running headers and footers) |
+   | **S** | What the entry's suggestion says |
+   | **Shift+A** | A running header or footer as an artifact on every page it repeats on |
+   | **O** | Read it with OCR (a picture of text, or text that can't be read) |
 
    Or press **Enter** (or the **Tag as…** button under the list) to choose any tag type,
-   or where the tag goes, in the Tag Selection dialog.
+   or where the tag goes, in the Tag Selection dialog. It starts with the suggestion.
 3. The new tag goes **where it belongs in reading order**: right after the tag that holds
    the content just before it. The tag tree stays in order without you having to place
    anything.
@@ -423,14 +426,24 @@ screen reader, and shows what is tagged and what isn't.
    left on this page."* The list moves on to the next untagged entry, so you can keep
    going. **Ctrl+Z** takes a tag back.
 
-Content that is already tagged moves into the new tag. To tag an artifact, take the
-artifact off first with **Remove Artifacts** (Content tab of the ribbon). Tag one page at
-a time: a paragraph that runs onto the next page is tagged as one paragraph on each page.
+Content that is already tagged moves into the new tag, and an artifact stops being one
+(anything else in the same artifact stays an artifact). Entries chosen on two pages become
+one tag: a paragraph that runs onto the next page is one paragraph. Tagging a picture as a
+**Figure** asks for its alternative text right away.
 - **Show** chooses **All content**, **Untagged content** or **Artifacts**.
+- **Order** chooses **As the file draws it** (the reading order most programs write) or
+  **Top to bottom, column by column**, for files that draw their content in another order.
+  A page drawn out of reading order says so: *"Page 3 of 8: 40 items, 40 untagged, drawn out
+  of reading order"*.
 - Drawn lines and shapes are summed up in one entry per page (*"14 lines and shapes"*).
   **List lines and shapes** shows them where they come.
-- Text in a font with no character map reads *"Text that can't be read"*: use **OCR
-  Text in Images** for it.
+- **Suggestions:** an untagged entry says what it looks like, as Tag Text Automatically
+  sees it: *"Looks like heading 1 (larger text)"*, *"Looks like a list item (it starts with
+  a bullet or number)"*, *"Looks like an artifact (a page number)"*. Text repeated at the top
+  or bottom of many pages (a running header or footer) says *"it repeats on 12 pages"*.
+- Text in a font with no character map reads *"Text that can't be read"*. **O** reads it
+  with OCR, and so it does for a picture of text: the OCR dialog opens with the chosen
+  entries as what to read.
 
 ---
 
@@ -697,6 +710,7 @@ the tree have spoken names, for example *"H1 tag: Spring at the Garden, collapse
 | In the Content list: **Right / Left** | Open / close a page or an entry's lines |
 | In the Content list: **Space**, **Ctrl+Space**, **Shift+Up / Down** | Choose an entry, add or take one out, choose a run |
 | In the Content list: **1**–**6**, **P**, **L**, **F**, **A** | Tag the chosen entries as a heading, paragraph, list, figure or artifact |
+| In the Content list: **S**, **Shift+A**, **O** | Tag as suggested; a repeated header or footer as an artifact on every page; read with OCR |
 | In the Content list: **Enter** | Tag as… (any tag type); on a tagged entry with nothing chosen, select its tag |
 | **Enter** in a text field | Apply the value |
 | **Escape** | Close a menu or a dialog |

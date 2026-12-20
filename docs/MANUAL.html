@@ -375,9 +375,12 @@ you are on.</p>
 <tr><td><strong>L</strong></td><td>List: one list item for each line; a bullet or number becomes its label</td></tr>
 <tr><td><strong>F</strong></td><td>Figure</td></tr>
 <tr><td><strong>A</strong></td><td>Artifact (decoration, page numbers, running headers and footers)</td></tr>
+<tr><td><strong>S</strong></td><td>What the entry's suggestion says</td></tr>
+<tr><td><strong>Shift+A</strong></td><td>A running header or footer as an artifact on every page it repeats on</td></tr>
+<tr><td><strong>O</strong></td><td>Read it with OCR (a picture of text, or text that can't be read)</td></tr>
 </tbody></table>
 <p>Or press <strong>Enter</strong> (or the <strong>Tag as…</strong> button under the list) to choose any tag type,
-or where the tag goes, in the Tag Selection dialog.</p>
+or where the tag goes, in the Tag Selection dialog. It starts with the suggestion.</p>
 </li>
 <li>
 <p>The new tag goes <strong>where it belongs in reading order</strong>: right after the tag that holds
@@ -390,15 +393,25 @@ left on this page."</em> The list moves on to the next untagged entry, so you ca
 going. <strong>Ctrl+Z</strong> takes a tag back.</p>
 </li>
 </ol>
-<p>Content that is already tagged moves into the new tag. To tag an artifact, take the
-artifact off first with <strong>Remove Artifacts</strong> (Content tab of the ribbon). Tag one page at
-a time: a paragraph that runs onto the next page is tagged as one paragraph on each page.</p>
+<p>Content that is already tagged moves into the new tag, and an artifact stops being one
+(anything else in the same artifact stays an artifact). Entries chosen on two pages become
+one tag: a paragraph that runs onto the next page is one paragraph. Tagging a picture as a
+<strong>Figure</strong> asks for its alternative text right away.</p>
 <ul>
 <li><strong>Show</strong> chooses <strong>All content</strong>, <strong>Untagged content</strong> or <strong>Artifacts</strong>.</li>
+<li><strong>Order</strong> chooses <strong>As the file draws it</strong> (the reading order most programs write) or
+<strong>Top to bottom, column by column</strong>, for files that draw their content in another order.
+A page drawn out of reading order says so: <em>"Page 3 of 8: 40 items, 40 untagged, drawn out
+of reading order"</em>.</li>
 <li>Drawn lines and shapes are summed up in one entry per page (<em>"14 lines and shapes"</em>).
 <strong>List lines and shapes</strong> shows them where they come.</li>
-<li>Text in a font with no character map reads <em>"Text that can't be read"</em>: use <strong>OCR
-Text in Images</strong> for it.</li>
+<li><strong>Suggestions:</strong> an untagged entry says what it looks like, as Tag Text Automatically
+sees it: <em>"Looks like heading 1 (larger text)"</em>, <em>"Looks like a list item (it starts with
+a bullet or number)"</em>, <em>"Looks like an artifact (a page number)"</em>. Text repeated at the top
+or bottom of many pages (a running header or footer) says <em>"it repeats on 12 pages"</em>.</li>
+<li>Text in a font with no character map reads <em>"Text that can't be read"</em>. <strong>O</strong> reads it
+with OCR, and so it does for a picture of text: the OCR dialog opens with the chosen
+entries as what to read.</li>
 </ul>
 <hr />
 <h2 id="8-workflow-f--custom-tags-and-the-role-map">8. Workflow F – Custom tags and the role map</h2>
@@ -627,6 +640,7 @@ the tree have spoken names, for example <em>"H1 tag: Spring at the Garden, colla
 <tr><td>In the Content list: <strong>Right / Left</strong></td><td>Open / close a page or an entry's lines</td></tr>
 <tr><td>In the Content list: <strong>Space</strong>, <strong>Ctrl+Space</strong>, <strong>Shift+Up / Down</strong></td><td>Choose an entry, add or take one out, choose a run</td></tr>
 <tr><td>In the Content list: <strong>1</strong>–<strong>6</strong>, <strong>P</strong>, <strong>L</strong>, <strong>F</strong>, <strong>A</strong></td><td>Tag the chosen entries as a heading, paragraph, list, figure or artifact</td></tr>
+<tr><td>In the Content list: <strong>S</strong>, <strong>Shift+A</strong>, <strong>O</strong></td><td>Tag as suggested; a repeated header or footer as an artifact on every page; read with OCR</td></tr>
 <tr><td>In the Content list: <strong>Enter</strong></td><td>Tag as… (any tag type); on a tagged entry with nothing chosen, select its tag</td></tr>
 <tr><td><strong>Enter</strong> in a text field</td><td>Apply the value</td></tr>
 <tr><td><strong>Escape</strong></td><td>Close a menu or a dialog</td></tr>

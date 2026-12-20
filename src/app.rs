@@ -59,6 +59,10 @@ struct OcrJob {
     rx: std::sync::mpsc::Receiver<Result<(Vec<Vec<crate::ocr::Para>>, usize), String>>,
     /// the document's revision when it started: a changed document isn't written to
     rev: u64,
+    /// where focus goes back to when it is done (the progress window takes it), and the
+    /// Content list entry it was started from (page, first item), if any
+    back: Option<egui::Id>,
+    from_list: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -249,6 +253,8 @@ pub struct App {
     /// The Content tab's list, and a spot on the page to scroll into view next frame.
     clist: ClistState,
     page_scroll_to: Option<[f64; 4]>,
+    /// Areas for OCR from the entries chosen in the Content list (OCR's fourth "Read" choice).
+    ocr_areas: Vec<crate::ocr::Region>,
 }
 
 /// Which entries the Content list shows.
@@ -266,6 +272,9 @@ struct ClistCache {
     shapes: bool,
     hints: crate::contentlist::Hints,
     pages: Vec<Vec<crate::contentlist::Entry>>,
+    /// each page's entries top to bottom by column, and whether the file draws it out of order
+    visual: Vec<Vec<usize>>,
+    scrambled: Vec<bool>,
     boxes: Vec<[f64; 4]>,
 }
 
@@ -280,6 +289,8 @@ struct ClistState {
     parts: HashSet<(usize, usize)>,
     filter: ClistFilter,
     shapes: bool,
+    /// Top to bottom, column by column, instead of the file's order.
+    by_columns: bool,
     stop: Option<egui::Id>,
     focus: Option<egui::Id>,
     mark: Option<(usize, [f64; 4])>,
@@ -291,6 +302,10 @@ struct ClistState {
     after_tag: Option<(usize, usize)>,
     /// The height of what is under the list, measured when it was last drawn.
     footer_h: f32,
+    /// OCR started from the list: the entry it was started on (page, first item), and once OCR
+    /// is done, where to look for the text it found.
+    ocr_from: Option<(usize, usize)>,
+    after_ocr: Option<(usize, usize)>,
 }
 
 /// What a quick key in the Content list tags its entries as.
@@ -471,6 +486,7 @@ impl App {
             dividers: vec![],
             clist: ClistState { open: [0].into(), ..Default::default() },
             page_scroll_to: None,
+            ocr_areas: vec![],
         };
         match open {
             Some(p) => app.open_path(p),
@@ -1302,6 +1318,7 @@ impl App {
     // ---------- OCR (a TagCraft addition) ----------
 
     fn open_ocr(&mut self) {
+        self.ocr_areas.clear();
         let Some(d) = &self.doc else { return };
         let langs = crate::ocr::installed();
         let want = crate::ocr::language_for(d.lang().as_deref()).to_string();
@@ -1317,8 +1334,9 @@ impl App {
             1 => crate::ocr::Target::Page(self.page),
             _ => crate::ocr::Target::AllPages,
         };
+        let areas = std::mem::take(&mut self.ocr_areas);
         let Some(d) = self.doc.as_mut() else { return };
-        let (regions, notes) = crate::ocr::plan(d, &target, redo);
+        let (regions, notes) = if scope == 3 { (areas, vec![]) } else { crate::ocr::plan(d, &target, redo) };
         if regions.is_empty() {
             // real text, no picture: what such a file needs is tags, not OCR
             let pages: Vec<usize> = match scope {
@@ -1362,7 +1380,8 @@ impl App {
             let _ = tx.send(crate::ocr::recognize(bytes, &boxes, &r2, &lang, &dir, &d2, &c2));
         });
         self.set_status(format!("Reading text in {} pictures…", regions.len()));
-        self.ocr_job = Some(OcrJob { total: regions.len(), regions, notes, mode, done, cancel, rx, rev: self.rev });
+        let from_list = if scope == 3 { self.clist.ocr_from.take() } else { None };
+        self.ocr_job = Some(OcrJob { total: regions.len(), regions, notes, mode, done, cancel, rx, rev: self.rev, back: self.dialog_back.or(self.last_focus), from_list });
     }
 
     /// Follows a running OCR job and language download: progress window, then the result.
@@ -1405,6 +1424,10 @@ impl App {
                             let msg = d.one_step(|d| crate::ocr::apply(d, &job.regions, &results, job.mode, &notes));
                             self.changed(msg);
                         }
+                        // focus back where OCR was started (the progress window had it); from
+                        // the Content list, on to the text OCR found
+                        self.focus_back = job.back.map(|b| (b, 2));
+                        self.clist.after_ocr = job.from_list;
                     }
                 }
             }
@@ -2698,7 +2721,9 @@ impl App {
             let pages: Vec<Vec<cl::Entry>> = (0..d.pages.len()).map(|p| cl::page_entries(d, p, &o, self.clist.shapes)).collect();
             let boxes: Vec<[f64; 4]> = (0..d.pages.len()).map(|p| cl::page_box(d, p)).collect();
             let hints = cl::hints(&pages, &boxes, cl::body_size(d));
-            self.clist.cache = Some(ClistCache { rev: self.rev, shapes: self.clist.shapes, hints, pages, boxes });
+            let visual = pages.iter().zip(&boxes).map(|(es, b)| cl::visual_order(es, b)).collect();
+            let scrambled = pages.iter().zip(&boxes).map(|(es, b)| cl::out_of_order(es, b) > 0.25).collect();
+            self.clist.cache = Some(ClistCache { rev: self.rev, shapes: self.clist.shapes, hints, pages, boxes, visual, scrambled });
         }
         let names = ["All content", "Untagged content", "Artifacts"];
         ui.horizontal(|ui| {
@@ -2711,6 +2736,17 @@ impl App {
             });
             name_widget(ui, &cb.response, "Show");
             self.clist.filter = f;
+        });
+        ui.horizontal(|ui| {
+            caption(ui, "Order");
+            let orders = ["As the file draws it", "Top to bottom, column by column"];
+            let mut b = usize::from(self.clist.by_columns);
+            let cb = egui::ComboBox::from_id_salt("clist-order").selected_text(orders[b]).show_ui(ui, |ui| {
+                ui.selectable_value(&mut b, 0, orders[0]);
+                ui.selectable_value(&mut b, 1, orders[1]);
+            });
+            name_widget(ui, &cb.response, "Order");
+            self.clist.by_columns = b == 1;
         });
         ui.checkbox(&mut self.clist.shapes, "List lines and shapes").on_hover_text("Show drawn lines and shapes where they come, instead of as one entry per page");
         ui.separator();
@@ -2741,7 +2777,12 @@ impl App {
         let entry_id = |k: (usize, usize)| egui::Id::unique(("clist-entry", k));
         // after tagging: on to the next untagged entry (or the tagged one, when none is left)
         if let Some((p, it)) = self.clist.after_tag.take() {
-            let next = (p..n).find_map(|q| c.pages[q].iter().find(|e| keep(e) && e.state.untagged() && (q > p || e.items[0] > it)).map(key));
+            let by_columns = self.clist.by_columns;
+            let order_of = |q: usize| -> Vec<usize> { if by_columns { c.visual[q].clone() } else { (0..c.pages[q].len()).collect() } };
+            // where the tagged content sits in the order shown, then what comes after it
+            let at = order_of(p).iter().position(|i| c.pages[p][*i].items.contains(&it)).unwrap_or(0);
+            let next = order_of(p).into_iter().skip(at + 1).map(|i| &c.pages[p][i]).find(|e| keep(e) && e.state.untagged()).map(key)
+                .or_else(|| (p + 1..n).find_map(|q| order_of(q).into_iter().map(|i| &c.pages[q][i]).find(|e| keep(e) && e.state.untagged()).map(key)));
             let here = c.pages.get(p).and_then(|es| es.iter().find(|e| e.items.contains(&it)).map(key));
             if let Some(k) = next.or(here) {
                 self.clist.open.insert(k.0);
@@ -2753,6 +2794,18 @@ impl App {
                     self.clist.focus = Some(entry_id(k));
                 }
                 // a dialog that closed gives focus back to where it was opened: here instead
+                if self.focus_back.is_some() {
+                    self.focus_back = Some((entry_id(k), 2));
+                }
+            }
+        }
+        // after OCR from the list: on to the first text it found (added after what it read)
+        if let Some((p, it)) = self.clist.after_ocr.take() {
+            let found = c.pages.get(p).and_then(|es| es.iter().find(|e| e.items[0] > it && matches!(e.state, State::Tagged(_))).or_else(|| es.iter().find(|e| e.items.contains(&it))).map(key));
+            if let Some(k) = found {
+                self.clist.open.insert(k.0);
+                self.clist.stop = Some(entry_id(k));
+                self.clist.focus = Some(entry_id(k));
                 if self.focus_back.is_some() {
                     self.focus_back = Some((entry_id(k), 2));
                 }
@@ -2800,7 +2853,8 @@ impl App {
             if !open {
                 continue;
             }
-            for (i, e) in c.pages[p].iter().enumerate().filter(|(_, e)| keep(e)) {
+            let order: Vec<usize> = if self.clist.by_columns { c.visual[p].clone() } else { (0..c.pages[p].len()).collect() };
+            for (i, e) in order.into_iter().map(|i| (i, &c.pages[p][i])).filter(|(_, e)| keep(e)) {
                 let parts = parts_of(e);
                 let eopen = !parts.is_empty() && self.clist.parts.contains(&key(e));
                 let eid = entry_id(key(e));
@@ -2838,6 +2892,7 @@ impl App {
             ChooseKeys(Vec<(usize, usize)>, Option<(usize, usize)>),
             TagAs(Vec<(usize, usize)>),
             Suggested(Vec<(usize, usize)>),
+            Ocr(Vec<(usize, usize)>),
             AllCopies(Vec<(usize, usize)>),
             Quick(Vec<(usize, usize)>, QuickTag),
         }
@@ -2876,7 +2931,8 @@ impl App {
                                 let untagged = es.iter().filter(|e| e.state.untagged()).count();
                                 let items = if es.len() == 1 { "1 item".to_string() } else { format!("{} items", es.len()) };
                                 let un = if es.is_empty() { String::new() } else if untagged == 0 { ", none untagged".to_string() } else { format!(", {untagged} untagged") };
-                                format!("Page {} of {n}: {items}{un}", row.page + 1)
+                                let warn = if c.scrambled[row.page] && !self.clist.by_columns { ", drawn out of reading order (Order can read it top to bottom)" } else { "" };
+                                format!("Page {} of {n}: {items}{un}{warn}", row.page + 1)
                             }
                             (Some(e), None) => cl::label(d, e, &c.hints, &c.boxes[row.page]),
                             (Some(_), Some(part)) => cl::items_text(d, row.page, part),
@@ -2930,6 +2986,7 @@ impl App {
                                 keys.into_iter().find(|(k, _)| i.consume_key(none, *k)).map(|(_, q)| q)
                             });
                             let suggested = ui.input_mut(|i| i.consume_key(none, Key::S));
+                            let ocr = ui.input_mut(|i| i.consume_key(none, Key::O));
                             let at = |k: usize| ids.get(k).copied();
                             if up && j > 0 {
                                 new_focus = at(j - 1);
@@ -2990,6 +3047,9 @@ impl App {
                                 }
                                 if suggested {
                                     acts.push(Act::Suggested(targets(Some(k))));
+                                }
+                                if ocr {
+                                    acts.push(Act::Ocr(targets(Some(k))));
                                 }
                                 if all_copies {
                                     acts.push(Act::AllCopies(targets(Some(k))));
@@ -3167,6 +3227,7 @@ impl App {
                 }
                 Act::TagAs(keys) => self.clist_tag_dialog(keys),
                 Act::Quick(keys, q) => self.clist_tag(keys, q),
+                Act::Ocr(keys) => self.clist_ocr(keys),
                 Act::Suggested(keys) => {
                     // the first chosen entry's suggestion, for all of them
                     let s = self.clist_entries(&keys).first().and_then(|e| self.clist.cache.as_ref().map(|c| c.hints.suggest(e, &c.boxes[e.page]).0));
@@ -3204,6 +3265,27 @@ impl App {
         }
     }
 
+    /// Where a new tag for the entry with this key belongs: among the entries in the order the
+    /// list shows them (column by column when chosen), else by the file's order.
+    fn clist_place(&self, k: (usize, usize)) -> (Option<ObjectId>, InsertPos) {
+        let (Some(d), Some(c)) = (&self.doc, &self.clist.cache) else { return (None, InsertPos::Inside) };
+        if !self.clist.by_columns {
+            return crate::contentlist::reading_order_place(d, k.0, k.1);
+        }
+        let mut states = vec![];
+        let mut at = 0;
+        for (p, order) in c.visual.iter().enumerate() {
+            for i in order {
+                let e = &c.pages[p][*i];
+                if (e.page, e.items[0]) == k {
+                    at = states.len();
+                }
+                states.push(e.state);
+            }
+        }
+        crate::contentlist::place_among(d, &states, at)
+    }
+
     /// The Content list's entries with these keys (page, first item), in list order.
     fn clist_entries(&self, keys: &[(usize, usize)]) -> Vec<crate::contentlist::Entry> {
         let Some(c) = &self.clist.cache else { return vec![] };
@@ -3231,6 +3313,48 @@ impl App {
             items.dedup();
         }
         Ok((parts, es))
+    }
+
+    /// OCR for the chosen entries: pictures, and text whose font has no character map. The
+    /// OCR dialog opens with them as what to read; the picture (or the unreadable text) becomes
+    /// an artifact under the text OCR finds, as OCR does for pictures.
+    fn clist_ocr(&mut self, keys: Vec<(usize, usize)>) {
+        use crate::contentlist::{State, What};
+        let es = self.clist_entries(&keys);
+        let Some(d) = &self.doc else { return };
+        let mut areas = vec![];
+        let mut skipped = 0;
+        for e in &es {
+            let pc = &d.content[e.page];
+            match (e.what, e.state) {
+                (What::Picture, State::Untagged) => {
+                    let it = &pc.items[e.items[0]];
+                    let inside = |b: &[f64; 4]| { let (x, y) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0); x >= e.bbox[0] && x <= e.bbox[2] && y >= e.bbox[1] && y <= e.bbox[3] };
+                    let old: Vec<usize> = pc.items.iter().filter(|t| t.kind == crate::content::Kind::Text && t.mcid.is_none() && !t.in_artifact && !t.text.trim().is_empty() && inside(&t.bbox)).filter_map(|t| t.ops.map(|o| o.0)).collect();
+                    areas.push(crate::ocr::Region { page: e.page, rect: e.bbox, owner: None, mcids: vec![], untagged_op: it.ops.map(|o| o.0), old_text: old });
+                }
+                (What::Picture, State::Tagged(t)) => {
+                    let mcids: Vec<i64> = e.items.iter().filter_map(|i| pc.items[*i].mcid.filter(|k| k.0.is_none()).map(|k| k.1)).collect();
+                    areas.push(crate::ocr::Region { page: e.page, rect: e.bbox, owner: Some(t), mcids, untagged_op: None, old_text: vec![] });
+                }
+                (What::Text, State::Untagged) if e.unreadable => {
+                    let b = e.bbox;
+                    let old: Vec<usize> = e.items.iter().filter_map(|i| pc.items[*i].ops.map(|o| o.0)).collect();
+                    areas.push(crate::ocr::Region { page: e.page, rect: [b[0] - 2.0, b[1] - 2.0, b[2] + 2.0, b[3] + 2.0], owner: None, mcids: vec![], untagged_op: None, old_text: old });
+                }
+                _ => skipped += 1,
+            }
+        }
+        if areas.is_empty() {
+            self.set_status(if skipped > 0 { "OCR reads pictures and untagged text that can't be read; this entry is neither." } else { "Choose an entry first." });
+            return;
+        }
+        self.open_ocr();
+        if let Some(Dialog::Ocr { scope, .. }) = &mut self.dialog {
+            *scope = 3;
+        }
+        self.ocr_areas = areas;
+        self.clist.ocr_from = es.first().map(|e| (e.page, e.items[0]));
     }
 
     fn clist_tag_dialog(&mut self, keys: Vec<(usize, usize)>) {
@@ -3261,8 +3385,9 @@ impl App {
         let (page, first) = (parts[0].0, parts[0].1[0]);
         let (last_page, last) = parts.last().map(|(p, v)| (*p, *v.last().unwrap())).unwrap();
         let shapes = self.clist.shapes;
+        let first_key = es.first().map(|e| (e.page, e.items[0])).unwrap_or((page, first));
+        let (target, pos) = self.clist_place(first_key);
         let Some(d) = self.doc.as_mut() else { return };
-        let (target, pos) = crate::contentlist::reading_order_place(d, page, first);
         let result = match how {
             QuickTag::Role(s) => d.tag_parts(&parts, s, false, target, pos),
             QuickTag::Artifact => d.tag_parts(&parts, "", true, None, InsertPos::Inside),
@@ -4206,7 +4331,11 @@ impl App {
                             section(ui, "Read");
                             let nsel = self.selected.len();
                             let page = self.page;
+                            let nareas = self.ocr_areas.len();
                             radio_group(ui, "Read", |ui| {
+                                if nareas > 0 {
+                                    ui.radio_value(scope, 3, format!("The entries chosen in the Content list ({nareas})"));
+                                }
                                 ui.add_enabled_ui(nsel > 0, |ui| {
                                     ui.radio_value(scope, 0, format!("The selected tags ({nsel}): the area their content covers"));
                                 });
@@ -4516,6 +4645,8 @@ impl App {
                         });
                         let (target, pos) = match (*place, sel) {
                             (Place::ReadingOrder, _) => match (self.doc.as_ref(), first) {
+                                // chosen in the Content list: in the order it shows
+                                (Some(_), Some(f)) if its.is_some() => self.clist_place((pg, f)),
                                 (Some(d), Some(f)) => crate::contentlist::reading_order_place(d, pg, f),
                                 _ => (None, InsertPos::Inside),
                             },

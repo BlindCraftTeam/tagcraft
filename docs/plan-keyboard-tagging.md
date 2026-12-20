@@ -67,7 +67,7 @@ A new **Content** tab on the right, next to Properties *(my call: the tag tree a
 
 **Done when:** a test document can be tagged from scratch with only the keyboard, the checker passes it, and the result reads in the right order in a PDF reader with NVDA.
 
-## Step 3: Make it smart
+## Step 3: Make it smart — built, 2026-12-19
 
 - **Suggestions:** each untagged item says what Tag Text Automatically would make it ("looks like a heading: larger and bold"). One key accepts the suggestion.
 - **Reading order:** spot two-column pages and read down each column in turn. Say when the file's stored order doesn't match what's on the page.
@@ -75,6 +75,20 @@ A new **Content** tab on the right, next to Properties *(my call: the tag tree a
 - **Pictures:** tagging a picture as a Figure asks for its alt text straight away.
 - **Text that can't be read, or pictures of text:** OCR just that item and use the result as its text (ActualText).
 - **Decoration:** one key marks every drawn line and shape on the page as an artifact.
+- **What was built:**
+  - suggestions (S accepts one; Tag as… starts with it);
+  - running headers and footers found on many pages (Shift+A marks every copy);
+  - an Order choice with a warning for pages drawn out of order (a gap down the page splits the columns);
+  - alt text asked for after tagging a Figure;
+  - O for OCR of chosen pictures and unreadable text, with focus back in the list afterwards;
+  - one tag across two pages;
+  - artifacts tagged straight from the list (the rest of the artifact stays one).
+  - Decoration was already covered: A on the "lines and shapes" entry marks them all as artifacts.
+- **Found while building:**
+  - the heading rule now follows "large" (1.15 times the body text) rather than Tag Text Automatically's 1.2, since sections in LaTeX papers sit right at 1.2;
+  - list items need their bullet or number as a separate piece;
+  - control characters from unmapped symbols are no longer read out;
+  - focus came back to nowhere after any OCR run; it now returns to where OCR was started.
 
 ## Step 4: Fix the form fields a PDF already has
 

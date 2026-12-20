@@ -328,7 +328,7 @@ fn base_label(d: &PdfDoc, e: &Entry, body: f64, page_box: &[f64; 4]) -> String {
             if e.bold {
                 look.push("bold");
             }
-            let text = if e.unreadable { "Text that can't be read (its font has no character map)".to_string() } else { e.text.clone() };
+            let text = if e.unreadable { "Text that can't be read (its font has no character map; O reads it with OCR)".to_string() } else { e.text.clone() };
             let look = if look.is_empty() { String::new() } else { format!("{}, ", look.join(", ")) };
             let stop = if text.ends_with(['.', '!', '?', ':']) { "" } else { "." };
             format!("{text}{stop} {}. {look}{place}.", cap(&state))
@@ -413,7 +413,7 @@ fn vertical(e: &Entry) -> bool {
 pub fn hints(pages: &[Vec<Entry>], boxes: &[[f64; 4]], body: f64) -> Hints {
     // heading sizes: clearly above the body text (what the list calls "large")
     let mut heads: Vec<f64> = pages.iter().flatten().filter(|e| e.what == What::Text && !vertical(e) && e.size >= body * 1.15).map(|e| (e.size * 2.0).round() / 2.0).collect();
-    heads.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    heads.sort_by(|a, b| b.total_cmp(a));
     heads.dedup();
     // text near the top or bottom of a page, by its shape and place, to the pages it is on
     let mut groups: HashMap<(String, bool, i64), Vec<(usize, usize)>> = HashMap::new();
@@ -539,6 +539,111 @@ pub fn reading_order_place(d: &PdfDoc, page: usize, item: usize) -> (Option<Obje
     (None, InsertPos::Inside)
 }
 
+/// A page's entries top to bottom, column by column: a gap running down the middle part of
+/// the page, crossed by no narrower entry, splits it into two columns; entries wider than a
+/// column (a title, a wide figure) start a new band, and inside a band the left column is read
+/// before the right. Drawn lines and shapes stay at the end. Returns indices into `es`.
+pub fn visual_order(es: &[Entry], page_box: &[f64; 4]) -> Vec<usize> {
+    let w = (page_box[2] - page_box[0]).max(1.0);
+    let (content, rest): (Vec<usize>, Vec<usize>) = (0..es.len()).partition(|i| !matches!(es[*i].what, What::Shapes(_)));
+    let narrow: Vec<usize> = content.iter().copied().filter(|i| es[*i].bbox[2] - es[*i].bbox[0] < 0.55 * w).collect();
+    // the gutter: the free x nearest the middle with narrow entries on both sides
+    let mut gutter: Option<f64> = None;
+    let mut best = f64::MAX;
+    let mut x = page_box[0] + 0.3 * w;
+    while x <= page_box[0] + 0.7 * w {
+        let crossed = narrow.iter().any(|i| es[*i].bbox[0] < x && es[*i].bbox[2] > x);
+        let left = narrow.iter().filter(|i| es[**i].bbox[2] <= x).count();
+        let right = narrow.iter().filter(|i| es[**i].bbox[0] >= x).count();
+        let off = (x - (page_box[0] + w / 2.0)).abs();
+        if !crossed && left >= 3 && right >= 3 && off < best {
+            best = off;
+            gutter = Some(x);
+        }
+        x += 2.0;
+    }
+    let top = |i: &usize| -es[*i].bbox[3];
+    let by_top = |v: &mut Vec<usize>| v.sort_by(|a, b| top(a).total_cmp(&top(b)).then(es[*a].bbox[0].total_cmp(&es[*b].bbox[0])));
+    let mut out: Vec<usize> = vec![];
+    match gutter {
+        None => {
+            // lines top to bottom (entries side by side form a line), left to right in a line;
+            // sorted in two steps, as "same line" isn't an order a sort can use
+            let mut v = content;
+            by_top(&mut v);
+            let mut lines: Vec<Vec<usize>> = vec![];
+            for i in v {
+                match lines.last_mut() {
+                    Some(l) if same_line(&es[l[0]].bbox, &es[i].bbox) => l.push(i),
+                    _ => lines.push(vec![i]),
+                }
+            }
+            for mut l in lines {
+                l.sort_by(|a, b| es[*a].bbox[0].total_cmp(&es[*b].bbox[0]));
+                out.extend(l);
+            }
+        }
+        Some(g) => {
+            let mut wide: Vec<usize> = content.iter().copied().filter(|i| es[*i].bbox[0] < g && es[*i].bbox[2] > g).collect();
+            by_top(&mut wide);
+            let mut placed = vec![false; es.len()];
+            let mut band_top = f64::MAX;
+            for wi in wide.iter().copied().map(Some).chain(std::iter::once(None)) {
+                // the band above this wide entry (or the rest of the page)
+                let floor = wi.map(|i| es[i].bbox[3]).unwrap_or(f64::MIN);
+                for side in [true, false] {
+                    let mut col: Vec<usize> = content.iter().copied().filter(|i| !placed[*i] && *i != wi.unwrap_or(usize::MAX) && (if side { es[*i].bbox[2] <= g } else { es[*i].bbox[0] >= g }) && es[*i].bbox[3] <= band_top && es[*i].bbox[3] > floor).collect();
+                    by_top(&mut col);
+                    for i in col {
+                        placed[i] = true;
+                        out.push(i);
+                    }
+                }
+                if let Some(i) = wi {
+                    placed[i] = true;
+                    out.push(i);
+                    band_top = es[i].bbox[1];
+                }
+            }
+            // anything left (in no band): in the file's order
+            out.extend(content.iter().copied().filter(|i| !placed[*i]));
+        }
+    }
+    out.extend(rest);
+    out
+}
+
+/// How far the file's order is from the order on the page: the share of neighbouring entries
+/// (in the file's order) that go backwards in `visual_order`. Above a quarter, the page is
+/// drawn out of reading order.
+pub fn out_of_order(es: &[Entry], page_box: &[f64; 4]) -> f64 {
+    let v = visual_order(es, page_box);
+    let mut rank = vec![0usize; es.len()];
+    for (r, i) in v.iter().enumerate() {
+        rank[*i] = r;
+    }
+    let content: Vec<usize> = (0..es.len()).filter(|i| !matches!(es[*i].what, What::Shapes(_))).collect();
+    if content.len() < 4 {
+        return 0.0;
+    }
+    let back = content.windows(2).filter(|w| rank[w[1]] < rank[w[0]]).count();
+    back as f64 / (content.len() - 1) as f64
+}
+
+/// Where a new tag belongs among entries in a given order (the whole document, as the list
+/// shows it): after the block of the nearest tagged entry before `at`, else before the block of
+/// the nearest tagged entry after it.
+pub fn place_among(d: &PdfDoc, states: &[State], at: usize) -> (Option<ObjectId>, crate::model::InsertPos) {
+    use crate::model::InsertPos;
+    if let Some(t) = states[..at.min(states.len())].iter().rev().find_map(|s| if let State::Tagged(t) = s { Some(*t) } else { None }) {
+        return (Some(block_of(d, t)), InsertPos::After);
+    }
+    if let Some(t) = states.iter().skip(at + 1).find_map(|s| if let State::Tagged(t) = s { Some(*t) } else { None }) {
+        return (Some(block_of(d, t)), InsertPos::Before);
+    }
+    (None, InsertPos::Inside)
+}
+
 /// The whole list as text, a page at a time (`tagcraft --content file.pdf`).
 pub fn text(d: &PdfDoc) -> String {
     let o = owners(d);
@@ -547,7 +652,8 @@ pub fn text(d: &PdfDoc) -> String {
     let h = hints(&pages, &boxes, body_size(d));
     let mut s = String::new();
     for (p, es) in pages.iter().enumerate() {
-        s.push_str(&format!("== page {}\n", p + 1));
+        let off = out_of_order(es, &boxes[p]);
+        s.push_str(&format!("== page {}{}\n", p + 1, if off > 0.25 { format!(" (drawn out of reading order: {:.0}% of steps go backwards)", off * 100.0) } else { String::new() }));
         for e in es {
             s.push_str(&format!("  {}\n", label(d, e, &h, &boxes[p])));
         }
@@ -650,6 +756,23 @@ mod tests {
         assert_eq!(h.repeats_of(es[0].iter().find(|e| e.text == "Annual Report 2026").unwrap()).len(), 3);
         assert!(page_number_like("Page 3 of 12") && page_number_like("iv") && page_number_like("- 7 -"));
         assert!(!page_number_like("2026 budget"));
+    }
+
+    #[test]
+    fn two_columns_drawn_out_of_order() {
+        // a title, then a two-column page drawn row by row (left, right, left, right…)
+        let mut c = String::from("BT /F1 20 Tf 100 740 Td (A Title Across the Page) Tj ET ");
+        for k in 0..4 {
+            let y = 680 - k * 20;
+            c.push_str(&format!("BT /F1 12 Tf 50 {y} Td (Left {k}) Tj ET BT /F1 12 Tf 320 {y} Td (Right {k}) Tj ET "));
+        }
+        let d = build(&[&c], None, None);
+        let o = owners(&d);
+        let es = page_entries(&d, 0, &o, false);
+        let pb = page_box(&d, 0);
+        let order: Vec<String> = visual_order(&es, &pb).into_iter().map(|i| es[i].text.clone()).collect();
+        assert_eq!(order, vec!["A Title Across the Page", "Left 0", "Left 1", "Left 2", "Left 3", "Right 0", "Right 1", "Right 2", "Right 3"]);
+        assert!(out_of_order(&es, &pb) > 0.25);
     }
 
     #[test]

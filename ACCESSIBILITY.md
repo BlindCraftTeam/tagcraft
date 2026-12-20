@@ -16,7 +16,7 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 - In the tag tree, Up and Down move between tags, Right and Left open and close a tag, Home and End go to the first and last, and Enter or Space selects it, so Properties shows it. Ctrl+Space adds a tag to the selection or takes it out, for Enclose.
 - Tags can be moved without dragging: the Up, Down, Indent and Outdent buttons above the tree move the selected tag.
 - In the checker's results, Enter or Space opens or closes a group of problems, and Enter on a problem selects the tag it points at.
-- The Content tab lists each page's content, tagged or not, so a PDF can be read and tagged without seeing it: Up and Down move between entries, Right and Left open and close a page or an entry's lines. Space, Ctrl+Space and Shift with Up or Down choose entries; 1 to 6, P, L, F and A tag them as a heading, paragraph, list, figure or artifact, and Enter opens Tag as… for any other tag. New tags go where they belong in reading order, and the list moves on to the next untagged entry. The entry you are on is outlined on the page.
+- The Content tab lists each page's content, tagged or not, so a PDF can be read and tagged without seeing it: Up and Down move between entries, Right and Left open and close a page or an entry's lines. Space, Ctrl+Space and Shift with Up or Down choose entries; 1 to 6, P, L, F and A tag them as a heading, paragraph, list, figure or artifact, S as the entry's suggestion ("Looks like heading 1"), and Enter opens Tag as… for any other tag. Shift+A marks a running header or footer as an artifact on every page, and O reads a picture of text, or text that can't be read, with OCR. New tags go where they belong in reading order, and the list moves on to the next untagged entry. Tagging a Figure asks for its alternative text. The list can follow the file's order or read the page top to bottom, column by column. The entry you are on is outlined on the page.
 - In a text field, Enter applies the value. Escape closes a menu or a dialog.
 - A dialog takes focus when it opens, keeps it until it closes, and gives it back to the control that opened it.
 - Ctrl and plus or minus make the whole window larger or smaller; Ctrl+0 goes back to the system's text size.
@@ -63,7 +63,6 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 
 - **Tables:** Rolemap and Destinations are read as rows of separate text, not as tables with column headers.
 - **Choices in the OCR dialog** (Read and Result) are each their own Tab stop instead of one group moved through with the arrow keys.
-- **Tagging from the Content list** works on one page at a time, and an artifact has to be taken off (Remove Artifacts) before its content can be tagged.
 - **Window size:** the size chosen with Ctrl and plus isn't kept for next time.
 - **Screen readers tested:** TagCraft has been used with Orca on Linux and NVDA on Windows. It hasn't yet been tested with Narrator or VoiceOver.
 
