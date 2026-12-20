@@ -925,59 +925,207 @@ impl PdfDoc {
 
     /// `tag_items` without an undo step of its own, for tools that make several elements at once.
     pub(crate) fn tag_items_inner(&mut self, page: usize, items: &[usize], s: &str, artifact: bool, target: Option<ObjectId>, pos: InsertPos) -> Result<(Option<ObjectId>, usize), String> {
+        self.tag_parts_inner(&[(page, items.to_vec())], s, artifact, target, pos)
+    }
+
+    /// Tags content on several pages as one element (a paragraph that runs onto the next page),
+    /// or marks it all as artifacts, as one undo step. `parts` are (page, items) in reading order.
+    pub fn tag_parts(&mut self, parts: &[(usize, Vec<usize>)], s: &str, artifact: bool, target: Option<ObjectId>, pos: InsertPos) -> Result<(Option<ObjectId>, usize), String> {
+        self.snapshot();
+        let r = self.tag_parts_inner(parts, s, artifact, target, pos);
+        if r.is_err() {
+            // anything half done goes back
+            self.undo();
+        }
+        r
+    }
+
+    pub(crate) fn tag_parts_inner(&mut self, parts: &[(usize, Vec<usize>)], s: &str, artifact: bool, target: Option<ObjectId>, pos: InsertPos) -> Result<(Option<ObjectId>, usize), String> {
+        let mut marked: Vec<(usize, Vec<(usize, i64)>)> = vec![];
+        let mut count = 0;
+        for (page, items) in parts {
+            match self.mark_page(*page, items, s, artifact) {
+                Ok((kids, n)) => {
+                    count += n;
+                    marked.push((*page, kids));
+                }
+                Err(e) if e == NOTHING_TO_TAG => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if count == 0 {
+            return Err(NOTHING_TO_TAG.into());
+        }
+        if artifact {
+            self.refresh_content();
+            self.dirty = true;
+            return Ok((None, count));
+        }
+        let tgt = match target {
+            Some(t) => Some(t),
+            None => self.document_root(),
+        };
+        let p = if target.is_none() { InsertPos::Inside } else { pos };
+        let id = self.insert_inner(tgt, p, s);
+        // the element's page is the first; content on other pages is pointed to with its page
+        let first = marked.iter().find(|(_, k)| !k.is_empty()).map(|(p, _)| *p).unwrap_or(parts[0].0);
+        let mut k: Vec<Object> = vec![];
+        for (page, kids) in &marked {
+            for (_, m) in kids {
+                if *page == first {
+                    k.push(Object::Integer(*m));
+                } else {
+                    let mut mcr = Dictionary::new();
+                    mcr.set("Type", name_obj("MCR"));
+                    mcr.set("Pg", Object::Reference(self.pages[*page]));
+                    mcr.set("MCID", Object::Integer(*m));
+                    k.push(Object::Dictionary(mcr));
+                }
+            }
+        }
+        let first_id = self.pages[first];
+        if let Ok(d) = self.doc.get_dictionary_mut(id) {
+            d.set("Pg", Object::Reference(first_id));
+            d.set("K", Object::Array(k));
+        }
+        self.refresh_content();
+        self.touched();
+        Ok((Some(id), count))
+    }
+
+    /// Gives page items marked content: untagged items a new MCID each (or, for `artifact`, an
+    /// Artifact sequence each), and takes items already tagged away from their owners. Chosen
+    /// items inside an artifact are taken out of it: the artifact sequence is opened up, and
+    /// whatever else was in it is marked as an artifact again on its own. Returns the MCIDs for
+    /// the new element (by item, in the file's order) and how many content objects it touched.
+    /// The caller reads the page content again.
+    fn mark_page(&mut self, page: usize, items: &[usize], s: &str, artifact: bool) -> Result<(Vec<(usize, i64)>, usize), String> {
         use lopdf::content::{Content, Operation};
         let pc = self.content.get(page).ok_or("No such page")?.clone();
-        let mut untagged: Vec<(usize, (usize, usize))> = vec![];
+        let page_id = self.pages[page];
+        let chosen: HashSet<usize> = items.iter().copied().collect();
+        let mut wrap: Vec<(usize, (usize, usize))> = vec![];
         let mut tagged: Vec<(usize, i64)> = vec![];
+        let mut from_artifact: Vec<usize> = vec![];
         for &i in items {
             let Some(it) = pc.items.get(i) else { continue };
             match (it.mcid, it.in_artifact, it.ops) {
-                (None, false, Some(o)) => untagged.push((i, o)),
+                (None, false, Some(o)) => wrap.push((i, o)),
                 (Some((None, m)), false, _) if !artifact => tagged.push((i, m)),
+                (_, true, Some(_)) if !artifact => from_artifact.push(i),
                 _ => {}
             }
         }
-        // one entry per operator range, no overlaps
-        untagged.sort_by_key(|(_, o)| o.0);
-        let mut ranges: Vec<(usize, (usize, usize))> = vec![];
-        for (i, o) in untagged {
-            if ranges.last().map(|(_, l)| o.0 <= l.1).unwrap_or(false) {
-                continue;
+        let mut ops: Option<Vec<Operation>> = None;
+        let mut deleted: HashSet<usize> = HashSet::new();
+        let mut rewrap: Vec<(usize, (usize, usize))> = vec![];
+        if !from_artifact.is_empty() {
+            let data = self.doc.get_page_content(page_id);
+            let o = Content::decode(&data).map_err(|e| format!("The page content can't be read: {e}"))?.operations;
+            // the page's artifact sequences: (opening, closing operator)
+            let is_artifact = |op: &Operation| matches!(op.operator.as_str(), "BMC" | "BDC") && op.operands.first() == Some(&name_obj("Artifact"));
+            let mut stack: Vec<usize> = vec![];
+            let mut pairs: Vec<(usize, usize)> = vec![];
+            for (k, op) in o.iter().enumerate() {
+                match op.operator.as_str() {
+                    "BMC" | "BDC" => stack.push(k),
+                    "EMC" => {
+                        if let Some(a) = stack.pop() {
+                            if is_artifact(&o[a]) {
+                                pairs.push((a, k));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
-            ranges.push((i, o));
+            let innermost = |x: usize| pairs.iter().filter(|(a, b)| *a < x && x < *b).min_by_key(|(a, b)| b - a).copied();
+            for &i in &from_artifact {
+                let r = pc.items[i].ops.unwrap();
+                let Some((a, b)) = innermost(r.0) else { continue };
+                if deleted.insert(a) {
+                    deleted.insert(b);
+                    // the rest of that artifact stays an artifact, a piece at a time
+                    for (j, it) in pc.items.iter().enumerate() {
+                        if let Some(rj) = it.ops {
+                            if rj.0 > a && rj.1 < b && !chosen.contains(&j) && it.mcid.is_none() && innermost(rj.0) == Some((a, b)) {
+                                rewrap.push((j, rj));
+                            }
+                        }
+                    }
+                }
+                wrap.push((i, r));
+            }
+            ops = Some(o);
         }
+        // one entry per operator range, no overlaps
+        let dedup = |v: &mut Vec<(usize, (usize, usize))>| {
+            v.sort_by_key(|(_, o)| o.0);
+            let mut out: Vec<(usize, (usize, usize))> = vec![];
+            for (i, o) in v.drain(..) {
+                if out.last().map(|(_, l)| o.0 <= l.1).unwrap_or(false) {
+                    continue;
+                }
+                out.push((i, o));
+            }
+            *v = out;
+        };
+        dedup(&mut wrap);
+        dedup(&mut rewrap);
         let mut moved: Vec<i64> = tagged.iter().map(|(_, m)| *m).collect();
         moved.sort();
         moved.dedup();
-        if ranges.is_empty() && moved.is_empty() {
+        if wrap.is_empty() && moved.is_empty() {
             return Err(NOTHING_TO_TAG.into());
         }
-        let page_id = self.pages[page];
         let mut next = pc.declared.iter().filter(|(st, _)| st.is_none()).map(|(_, m)| *m).max().map(|m| m + 1).unwrap_or(0);
         let mut new_mcids: Vec<(usize, i64)> = vec![];
-        if !ranges.is_empty() {
-            let data = self.doc.get_page_content(page_id);
-            let mut ops = Content::decode(&data).map_err(|e| format!("The page content can't be read: {e}"))?.operations;
-            let assigned: Vec<(usize, (usize, usize), i64)> = ranges.iter().map(|(i, o)| {
-                let m = next;
-                next += 1;
-                (*i, *o, m)
-            }).collect();
-            for (i, (a, b), m) in assigned.iter().rev() {
-                if *b + 1 > ops.len() || *a >= ops.len() {
+        if !wrap.is_empty() {
+            let ops = match ops {
+                Some(o) => o,
+                None => {
+                    let data = self.doc.get_page_content(page_id);
+                    Content::decode(&data).map_err(|e| format!("The page content can't be read: {e}"))?.operations
+                }
+            };
+            // what goes before and after which operator, built into a new list in one pass
+            let mut before: HashMap<usize, Vec<Operation>> = HashMap::new();
+            let mut after: HashMap<usize, Vec<Operation>> = HashMap::new();
+            for (i, (a, b)) in &wrap {
+                if *b >= ops.len() {
                     continue;
                 }
-                ops.insert(b + 1, Operation::new("EMC", vec![]));
                 if artifact {
-                    ops.insert(*a, Operation::new("BMC", vec![name_obj("Artifact")]));
+                    before.entry(*a).or_default().push(Operation::new("BMC", vec![name_obj("Artifact")]));
                 } else {
                     let mut props = Dictionary::new();
-                    props.set("MCID", Object::Integer(*m));
-                    ops.insert(*a, Operation::new("BDC", vec![name_obj(s), Object::Dictionary(props)]));
-                    new_mcids.push((*i, *m));
+                    props.set("MCID", Object::Integer(next));
+                    before.entry(*a).or_default().push(Operation::new("BDC", vec![name_obj(s), Object::Dictionary(props)]));
+                    new_mcids.push((*i, next));
+                    next += 1;
+                }
+                after.entry(*b).or_default().push(Operation::new("EMC", vec![]));
+            }
+            for (_, (a, b)) in &rewrap {
+                if *b >= ops.len() || wrap.iter().any(|(_, w)| w.0 <= *b && *a <= w.1) {
+                    continue;
+                }
+                before.entry(*a).or_default().push(Operation::new("BMC", vec![name_obj("Artifact")]));
+                after.entry(*b).or_default().push(Operation::new("EMC", vec![]));
+            }
+            let mut out: Vec<Operation> = Vec::with_capacity(ops.len() + 2 * wrap.len());
+            for (k, op) in ops.into_iter().enumerate() {
+                if let Some(v) = before.remove(&k) {
+                    out.extend(v);
+                }
+                if !deleted.contains(&k) {
+                    out.push(op);
+                }
+                if let Some(v) = after.remove(&k) {
+                    out.extend(v);
                 }
             }
-            let bytes = (Content { operations: ops }).encode().map_err(|e| e.to_string())?;
+            let bytes = (Content { operations: out }).encode().map_err(|e| e.to_string())?;
             let mut st = Stream::new(Dictionary::new(), bytes);
             let _ = st.compress();
             let sid = self.doc.add_object(Object::Stream(st));
@@ -987,12 +1135,7 @@ impl PdfDoc {
             self.content_changed = true;
             self.render_dirty = true;
         }
-        let count = ranges.len() + moved.len();
-        if artifact {
-            self.refresh_content();
-            self.dirty = true;
-            return Ok((None, count));
-        }
+        let count = wrap.len() + moved.len();
         // take already tagged content away from its current owners
         if !moved.is_empty() {
             let set: HashSet<i64> = moved.iter().copied().collect();
@@ -1012,32 +1155,31 @@ impl PdfDoc {
                 }
             }
         }
-        let tgt = match target {
-            Some(t) => Some(t),
-            None => self.document_root(),
-        };
-        let p = if target.is_none() { InsertPos::Inside } else { pos };
-        let id = self.insert_inner(tgt, p, s);
-        let mut kids: Vec<(usize, i64)> = tagged.clone();
+        let mut kids: Vec<(usize, i64)> = tagged;
         kids.extend(new_mcids);
         kids.sort();
         let mut seen = HashSet::new();
-        let k: Vec<Object> = kids.into_iter().filter(|(_, m)| seen.insert(*m)).map(|(_, m)| Object::Integer(m)).collect();
-        if let Ok(d) = self.doc.get_dictionary_mut(id) {
-            d.set("Pg", Object::Reference(page_id));
-            d.set("K", Object::Array(k));
-        }
-        self.refresh_content();
-        self.touched();
-        Ok((Some(id), count))
+        kids.retain(|(_, m)| seen.insert(*m));
+        Ok((kids, count))
     }
 
     /// Tags lines as a list: an L, with an LI for each line holding an LBody with the line's
     /// content; a bullet or number that is a piece of its own ("•", "1.", "a)") becomes the LI's
-    /// Lbl. One undo step. Returns the L and how many content objects were tagged.
-    pub fn tag_list(&mut self, page: usize, lines: &[Vec<usize>], target: Option<ObjectId>, pos: InsertPos) -> Result<(Option<ObjectId>, usize), String> {
-        let pc = self.content.get(page).ok_or("No such page")?.clone();
-        let lines: Vec<Vec<usize>> = lines.iter().map(|l| l.iter().copied().filter(|i| pc.items.get(*i).is_some_and(|it| !it.text.trim().is_empty())).collect::<Vec<_>>()).filter(|l| !l.is_empty()).collect();
+    /// Lbl. Lines are (page, items), so a list can run onto the next page. One undo step.
+    /// Returns the L and how many content objects were tagged.
+    pub fn tag_list(&mut self, lines: &[(usize, Vec<usize>)], target: Option<ObjectId>, pos: InsertPos) -> Result<(Option<ObjectId>, usize), String> {
+        // each line's bullet or number (when it is a piece of its own) and the rest, worked out
+        // first: tagging doesn't change which item is which
+        let text = |page: usize, i: usize| self.content.get(page).and_then(|pc| pc.items.get(i)).map(|it| it.text.clone()).unwrap_or_default();
+        let lines: Vec<(usize, Option<usize>, Vec<usize>)> = lines
+            .iter()
+            .map(|(p, l)| (*p, l.iter().copied().filter(|i| !text(*p, *i).trim().is_empty()).collect::<Vec<_>>()))
+            .filter(|(_, l)| !l.is_empty())
+            .map(|(p, l)| match l.split_first() {
+                Some((first, rest)) if !rest.is_empty() && is_list_label(&text(p, *first)) => (p, Some(*first), rest.to_vec()),
+                _ => (p, None, l),
+            })
+            .collect();
         if lines.is_empty() {
             return Err(NOTHING_TO_TAG.into());
         }
@@ -1049,16 +1191,12 @@ impl PdfDoc {
         let p = if target.is_none() { InsertPos::Inside } else { pos };
         let list = self.insert_inner(tgt, p, "L");
         let mut count = 0;
-        for line in &lines {
+        for (page, lbl, body) in &lines {
             let li = self.insert_inner(Some(list), InsertPos::Inside, "LI");
-            let (lbl, body) = match line.split_first() {
-                Some((first, rest)) if !rest.is_empty() && is_list_label(&pc.items[*first].text) => (Some(*first), rest.to_vec()),
-                _ => (None, line.clone()),
-            };
             if let Some(l) = lbl {
-                count += self.tag_items_inner(page, &[l], "Lbl", false, Some(li), InsertPos::Inside).map(|r| r.1).unwrap_or(0);
+                count += self.tag_items_inner(*page, &[*l], "Lbl", false, Some(li), InsertPos::Inside).map(|r| r.1).unwrap_or(0);
             }
-            count += self.tag_items_inner(page, &body, "LBody", false, Some(li), InsertPos::Inside).map(|r| r.1).unwrap_or(0);
+            count += self.tag_items_inner(*page, body, "LBody", false, Some(li), InsertPos::Inside).map(|r| r.1).unwrap_or(0);
         }
         self.refresh_content();
         self.touched();

@@ -106,7 +106,7 @@ enum Dialog {
     About,
     /// Tag Selection: the content inside a box drawn on the page, or (items) entries chosen in
     /// the Content list.
-    TagRegion { page: usize, rect: [f64; 4], s: String, artifact: bool, place: Place, items: Option<Vec<usize>> },
+    TagRegion { page: usize, rect: [f64; 4], s: String, artifact: bool, place: Place, items: Option<Vec<(usize, Vec<usize>)>> },
     InsertSpaces { opt: crate::spaces::SpaceOptions },
     /// OCR: what to read (0 selected tags, 1 this page, 2 all pages), language, result, installed
     /// languages, Tesseract's version or why it can't run, language to download
@@ -115,6 +115,8 @@ enum Dialog {
     /// TOCI, its text, chosen heading, already linked, include
     LinkToc { rows: Vec<(ObjectId, String, Option<ObjectId>, bool, bool)>, heads: Vec<(ObjectId, String)> },
     Unicode { fonts: Vec<crate::extra::FontCodes>, sel: usize, edits: BTreeMap<u32, String>, only_unmapped: bool },
+    /// Alternative text for a Figure just tagged.
+    AltText { id: ObjectId, text: String },
 }
 
 #[derive(Clone, Copy)]
@@ -262,7 +264,7 @@ enum ClistFilter {
 struct ClistCache {
     rev: u64,
     shapes: bool,
-    body: f64,
+    hints: crate::contentlist::Hints,
     pages: Vec<Vec<crate::contentlist::Entry>>,
     boxes: Vec<[f64; 4]>,
 }
@@ -2693,9 +2695,10 @@ impl App {
         let Some(d) = &self.doc else { return };
         if self.clist.cache.as_ref().map(|c| c.rev != self.rev || c.shapes != self.clist.shapes).unwrap_or(true) {
             let o = cl::owners(d);
-            let pages = (0..d.pages.len()).map(|p| cl::page_entries(d, p, &o, self.clist.shapes)).collect();
-            let boxes = (0..d.pages.len()).map(|p| cl::page_box(d, p)).collect();
-            self.clist.cache = Some(ClistCache { rev: self.rev, shapes: self.clist.shapes, body: cl::body_size(d), pages, boxes });
+            let pages: Vec<Vec<cl::Entry>> = (0..d.pages.len()).map(|p| cl::page_entries(d, p, &o, self.clist.shapes)).collect();
+            let boxes: Vec<[f64; 4]> = (0..d.pages.len()).map(|p| cl::page_box(d, p)).collect();
+            let hints = cl::hints(&pages, &boxes, cl::body_size(d));
+            self.clist.cache = Some(ClistCache { rev: self.rev, shapes: self.clist.shapes, hints, pages, boxes });
         }
         let names = ["All content", "Untagged content", "Artifacts"];
         ui.horizontal(|ui| {
@@ -2742,8 +2745,13 @@ impl App {
             let here = c.pages.get(p).and_then(|es| es.iter().find(|e| e.items.contains(&it)).map(key));
             if let Some(k) = next.or(here) {
                 self.clist.open.insert(k.0);
-                self.clist.focus = Some(entry_id(k));
                 self.clist.stop = Some(entry_id(k));
+                if self.dialog.is_some() {
+                    // a dialog that follows (Alternative Text) gives focus here when it closes
+                    self.dialog_back = Some(entry_id(k));
+                } else {
+                    self.clist.focus = Some(entry_id(k));
+                }
                 // a dialog that closed gives focus back to where it was opened: here instead
                 if self.focus_back.is_some() {
                     self.focus_back = Some((entry_id(k), 2));
@@ -2829,6 +2837,8 @@ impl App {
             /// a run worked out: its entries, and where it started
             ChooseKeys(Vec<(usize, usize)>, Option<(usize, usize)>),
             TagAs(Vec<(usize, usize)>),
+            Suggested(Vec<(usize, usize)>),
+            AllCopies(Vec<(usize, usize)>),
             Quick(Vec<(usize, usize)>, QuickTag),
         }
         let mut acts: Vec<Act> = vec![];
@@ -2868,7 +2878,7 @@ impl App {
                                 let un = if es.is_empty() { String::new() } else if untagged == 0 { ", none untagged".to_string() } else { format!(", {untagged} untagged") };
                                 format!("Page {} of {n}: {items}{un}", row.page + 1)
                             }
-                            (Some(e), None) => cl::label(d, e, c.body, &c.boxes[row.page]),
+                            (Some(e), None) => cl::label(d, e, &c.hints, &c.boxes[row.page]),
                             (Some(_), Some(part)) => cl::items_text(d, row.page, part),
                         };
                         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &label));
@@ -2913,10 +2923,13 @@ impl App {
                                 i.consume_key(none, Key::Space),
                             ));
                             key_used = enter || space || ctrl_space;
+                            // Shift+A before A: a key asked for with no modifiers also matches it with Shift
+                            let all_copies = ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::A));
                             let quick = ui.input_mut(|i| {
                                 let keys = [(Key::Num1, QuickTag::Role("H1")), (Key::Num2, QuickTag::Role("H2")), (Key::Num3, QuickTag::Role("H3")), (Key::Num4, QuickTag::Role("H4")), (Key::Num5, QuickTag::Role("H5")), (Key::Num6, QuickTag::Role("H6")), (Key::P, QuickTag::Role("P")), (Key::F, QuickTag::Role("Figure")), (Key::L, QuickTag::List), (Key::A, QuickTag::Artifact)];
                                 keys.into_iter().find(|(k, _)| i.consume_key(none, *k)).map(|(_, q)| q)
                             });
+                            let suggested = ui.input_mut(|i| i.consume_key(none, Key::S));
                             let at = |k: usize| ids.get(k).copied();
                             if up && j > 0 {
                                 new_focus = at(j - 1);
@@ -2974,6 +2987,12 @@ impl App {
                                 }
                                 if let Some(q) = quick {
                                     acts.push(Act::Quick(targets(Some(k)), q));
+                                }
+                                if suggested {
+                                    acts.push(Act::Suggested(targets(Some(k))));
+                                }
+                                if all_copies {
+                                    acts.push(Act::AllCopies(targets(Some(k))));
                                 }
                             }
                             if enter {
@@ -3148,6 +3167,39 @@ impl App {
                 }
                 Act::TagAs(keys) => self.clist_tag_dialog(keys),
                 Act::Quick(keys, q) => self.clist_tag(keys, q),
+                Act::Suggested(keys) => {
+                    // the first chosen entry's suggestion, for all of them
+                    let s = self.clist_entries(&keys).first().and_then(|e| self.clist.cache.as_ref().map(|c| c.hints.suggest(e, &c.boxes[e.page]).0));
+                    match s {
+                        Some(crate::contentlist::Suggest::Role(r)) => self.clist_tag(keys, QuickTag::Role(r)),
+                        Some(crate::contentlist::Suggest::List) => self.clist_tag(keys, QuickTag::List),
+                        Some(crate::contentlist::Suggest::Artifact) => self.clist_tag(keys, QuickTag::Artifact),
+                        None => {}
+                    }
+                }
+                Act::AllCopies(keys) => {
+                    // every copy of a repeated header or footer, on every page
+                    let mut all: Vec<(usize, usize)> = vec![];
+                    if let Some(c) = &self.clist.cache {
+                        for e in self.clist_entries(&keys) {
+                            all.extend(c.hints.repeats_of(&e).iter().copied());
+                        }
+                    }
+                    if all.is_empty() {
+                        self.set_status("This text doesn't repeat on other pages.");
+                    } else {
+                        all.sort_unstable();
+                        all.dedup();
+                        let mut on: Vec<usize> = all.iter().map(|k| k.0).collect();
+                        on.dedup();
+                        let pages = on.len();
+                        self.clist_tag(all, QuickTag::Artifact);
+                        if let Some(rest) = self.status.strip_prefix("Marked as an artifact.") {
+                            let rest = rest.to_string();
+                            self.set_status(format!("Marked as an artifact on {pages} pages.{rest}"));
+                        }
+                    }
+                }
             }
         }
     }
@@ -3161,27 +3213,40 @@ impl App {
         out
     }
 
-    /// The chosen entries' page and items, or why they can't be tagged together.
-    fn clist_items(&self, keys: &[(usize, usize)]) -> Result<(usize, Vec<crate::contentlist::Entry>), String> {
+    /// The chosen entries, and their items a page at a time (in reading order).
+    fn clist_items(&self, keys: &[(usize, usize)]) -> Result<(Vec<(usize, Vec<usize>)>, Vec<crate::contentlist::Entry>), String> {
         let es = self.clist_entries(keys);
-        let Some(first) = es.first() else { return Err("Choose an entry first.".into()) };
-        let page = first.page;
-        if es.iter().any(|e| e.page != page) {
-            return Err("Choose content on one page at a time: tag each page's part on its own.".into());
+        if es.is_empty() {
+            return Err("Choose an entry first.".into());
         }
-        if es.iter().all(|e| e.state == crate::contentlist::State::Artifact) {
-            return Err("That is an artifact. To tag it, take the artifact off first: Remove Artifacts on the Content tab of the ribbon.".into());
+        let mut parts: Vec<(usize, Vec<usize>)> = vec![];
+        for e in &es {
+            match parts.last_mut() {
+                Some((p, items)) if *p == e.page => items.extend(e.items.iter().copied()),
+                _ => parts.push((e.page, e.items.clone())),
+            }
         }
-        Ok((page, es))
+        for (_, items) in parts.iter_mut() {
+            items.sort_unstable();
+            items.dedup();
+        }
+        Ok((parts, es))
     }
 
     fn clist_tag_dialog(&mut self, keys: Vec<(usize, usize)>) {
         match self.clist_items(&keys) {
             Err(e) => self.set_status(e),
-            Ok((page, es)) => {
-                let items: Vec<usize> = es.iter().flat_map(|e| e.items.iter().copied()).collect();
-                let rect = es.iter().fold(None, |r, e| Some(crate::content::union(r, e.bbox))).unwrap_or([0.0; 4]);
-                self.dialog = Some(Dialog::TagRegion { page, rect, s: "P".into(), artifact: false, place: Place::ReadingOrder, items: Some(items) });
+            Ok((parts, es)) => {
+                let page = parts[0].0;
+                let suggested = self.clist.cache.as_ref().and_then(|c| es.first().filter(|e| e.state.untagged()).map(|e| c.hints.suggest(e, &c.boxes[e.page]).0));
+                let s = match suggested {
+                    Some(crate::contentlist::Suggest::Role(r)) => r.to_string(),
+                    Some(crate::contentlist::Suggest::List) => "LI".to_string(),
+                    _ => "P".to_string(),
+                };
+                let rect = es.iter().filter(|e| e.page == page).fold(None, |r, e| Some(crate::content::union(r, e.bbox))).unwrap_or([0.0; 4]);
+                let artifact = suggested == Some(crate::contentlist::Suggest::Artifact);
+                self.dialog = Some(Dialog::TagRegion { page, rect, s, artifact, place: Place::ReadingOrder, items: Some(parts) });
             }
         }
     }
@@ -3189,23 +3254,21 @@ impl App {
     /// Tags the chosen entries at once (a quick key): in reading order, then on to the next
     /// untagged entry.
     fn clist_tag(&mut self, keys: Vec<(usize, usize)>, how: QuickTag) {
-        let (page, es) = match self.clist_items(&keys) {
+        let (parts, es) = match self.clist_items(&keys) {
             Ok(x) => x,
             Err(e) => return self.set_status(e),
         };
-        let mut items: Vec<usize> = es.iter().flat_map(|e| e.items.iter().copied()).collect();
-        items.sort_unstable();
-        items.dedup();
-        let (first, last) = (items[0], *items.last().unwrap());
+        let (page, first) = (parts[0].0, parts[0].1[0]);
+        let (last_page, last) = parts.last().map(|(p, v)| (*p, *v.last().unwrap())).unwrap();
         let shapes = self.clist.shapes;
         let Some(d) = self.doc.as_mut() else { return };
         let (target, pos) = crate::contentlist::reading_order_place(d, page, first);
         let result = match how {
-            QuickTag::Role(s) => d.tag_items(page, &items, s, false, target, pos),
-            QuickTag::Artifact => d.tag_items(page, &items, "", true, None, InsertPos::Inside),
+            QuickTag::Role(s) => d.tag_parts(&parts, s, false, target, pos),
+            QuickTag::Artifact => d.tag_parts(&parts, "", true, None, InsertPos::Inside),
             QuickTag::List => {
-                let lines: Vec<Vec<usize>> = es.iter().flat_map(|e| if e.lines.len() > 1 { e.lines.clone() } else { vec![e.items.clone()] }).collect();
-                d.tag_list(page, &lines, target, pos)
+                let lines: Vec<(usize, Vec<usize>)> = es.iter().flat_map(|e| if e.lines.len() > 1 { e.lines.iter().map(|l| (e.page, l.clone())).collect::<Vec<_>>() } else { vec![(e.page, e.items.clone())] }).collect();
+                d.tag_list(&lines, target, pos)
             }
         };
         match result {
@@ -3215,7 +3278,10 @@ impl App {
                     QuickTag::Artifact => "Marked as an artifact.".to_string(),
                     QuickTag::List => format!("Tagged as a list of {} items.", es.iter().map(|e| e.lines.len().max(1)).sum::<usize>()),
                 };
-                self.after_clist_tag(page, last, id, shapes, what);
+                self.after_clist_tag(last_page, last, id, shapes, what);
+                if let (Some(id), QuickTag::Role("Figure")) = (id, how) {
+                    self.dialog = Some(Dialog::AltText { id, text: String::new() });
+                }
             }
             Err(e) => self.set_status(if e == crate::model::NOTHING_TO_TAG { "Nothing here can be tagged.".to_string() } else { e }),
         }
@@ -3818,6 +3884,7 @@ impl App {
             Dialog::Confirm { title, .. } => title.clone(),
             Dialog::NotSaved { .. } => "TagCraft".into(),
             Dialog::Message { title, .. } => title.clone(),
+            Dialog::AltText { .. } => "Alternative Text".into(),
             Dialog::About => "Product Information".into(),
             Dialog::TagRegion { .. } => "Tag Selection".into(),
             Dialog::InsertSpaces { .. } => "Insert Spaces".into(),
@@ -4416,8 +4483,8 @@ impl App {
                     let sel_name = sel.and_then(|i| self.doc.as_ref().and_then(|d| d.tree.nodes.get(&i)).map(|n| n.s.clone()));
                     match items {
                         None => ui.label("Tag the content inside the box you drew."),
-                        Some(its) => {
-                            let text = self.doc.as_ref().and_then(|d| d.content.get(*page)).map(|pc| its.iter().map(|i| pc.items[*i].text.as_str()).collect::<String>()).unwrap_or_default();
+                        Some(parts) => {
+                            let text = self.doc.as_ref().map(|d| parts.iter().map(|(p, its)| crate::contentlist::items_text(d, *p, its)).collect::<Vec<_>>().join(" ")).unwrap_or_default();
                             let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
                             let short = if text.chars().count() > 80 { format!("{}…", text.chars().take(80).collect::<String>()) } else { text };
                             let what = if short.is_empty() { "Tag the chosen content.".to_string() } else { format!("Tag the chosen content: \u{201c}{short}\u{201d}") };
@@ -4444,7 +4511,7 @@ impl App {
                     if ok_cancel(ui, &mut keep) {
                         let (pg, r, st, art, its) = (*page, *rect, s.clone(), *artifact, items.clone());
                         // the items to tag: the chosen entries', else those the box touches
-                        let first = its.as_ref().and_then(|v| v.iter().min().copied()).or_else(|| {
+                        let first = its.as_ref().and_then(|v| v.first()).and_then(|(_, items)| items.iter().min().copied()).or_else(|| {
                             self.doc.as_ref().and_then(|d| d.content.get(pg)).and_then(|pc| pc.items.iter().position(|b| b.bbox[0] <= r[2] && b.bbox[2] >= r[0] && b.bbox[1] <= r[3] && b.bbox[3] >= r[1]))
                         });
                         let (target, pos) = match (*place, sel) {
@@ -4459,13 +4526,16 @@ impl App {
                         let shapes = self.clist.shapes;
                         if let Some(d) = self.doc.as_mut() {
                             let result = match &its {
-                                Some(v) => d.tag_items(pg, v, &st, art, target, pos),
+                                Some(v) => d.tag_parts(v, &st, art, target, pos),
                                 None => d.tag_region(pg, r, &st, art, target, pos),
                             };
                             match result {
                                 Ok((id, _)) if its.is_some() => {
-                                    let last = its.as_ref().and_then(|v| v.iter().max().copied()).unwrap_or(0);
-                                    self.after_clist_tag(pg, last, id, shapes, if art { "Marked as an artifact.".to_string() } else { format!("Tagged as {st}.") });
+                                    let (lp, last) = its.as_ref().and_then(|v| v.last()).map(|(p, items)| (*p, items.iter().max().copied().unwrap_or(0))).unwrap_or((pg, 0));
+                                    self.after_clist_tag(lp, last, id, shapes, if art { "Marked as an artifact.".to_string() } else { format!("Tagged as {st}.") });
+                                    if let (Some(id), "Figure", false) = (id, st.as_str(), art) {
+                                        next = Some(Dialog::AltText { id, text: String::new() });
+                                    }
                                 }
                                 Ok((id, n)) => {
                                     if let Some(id) = id {
@@ -4478,6 +4548,20 @@ impl App {
                                     self.changed(if art { format!("{n} content objects marked as artifacts.") } else { format!("{n} content objects tagged as {st}.") });
                                 }
                                 Err(e) => next = Some(Dialog::Message { title: "Tag Selection".into(), text: if e == crate::model::NOTHING_TO_TAG { "Nothing here can be tagged.".into() } else { e } }),
+                            }
+                        }
+                    }
+                }
+                Dialog::AltText { id, text } => {
+                    ui.label("Describe the picture for someone who can't see it: what it shows and why it is there. Leave it empty to add it later in Properties.");
+                    let l = caption(ui, "Alternative text");
+                    ui.add(egui::TextEdit::multiline(text).desired_rows(3).desired_width(f32::INFINITY)).labelled_by(l.id);
+                    if ok_cancel(ui, &mut keep) {
+                        let (id, t) = (*id, text.trim().to_string());
+                        if !t.is_empty() {
+                            if let Some(d) = self.doc.as_mut() {
+                                d.set_text(id, "Alt", Some(&t));
+                                self.changed("Alternative text set.");
                             }
                         }
                     }

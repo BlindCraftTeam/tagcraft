@@ -51,6 +51,9 @@ pub struct Entry {
     pub bold: bool,
     /// Its text can't be read: the font has no map from its glyphs to letters.
     pub unreadable: bool,
+    /// It starts with a bullet or number set as a piece of its own, as list markers are
+    /// (a number at the start of a wrapped line, or an initial, is part of the text).
+    pub list_marker: bool,
 }
 
 /// Which tag owns each marked-content sequence: (page, content stream, MCID) to the tag.
@@ -130,6 +133,11 @@ fn join_text(pc: &PageContent, items: &[usize]) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// `join_text` for the rows inside an entry, without control characters.
+fn clean_text(pc: &PageContent, items: &[usize]) -> String {
+    join_text(pc, items).chars().filter(|c| !c.is_control()).collect()
+}
+
 fn bbox_of(pc: &PageContent, items: &[usize]) -> [f64; 4] {
     let mut r: Option<[f64; 4]> = None;
     for &i in items {
@@ -145,8 +153,11 @@ fn text_entry(page: usize, pc: &PageContent, state: State, lines: Vec<Vec<usize>
     let size = inked.iter().map(|it| it.font_size).fold(0.0, f64::max);
     let bold = !inked.is_empty() && inked.iter().all(|it| it.bold);
     let unreadable = unreadable(&text);
+    // control characters (unmapped symbols in some fonts) aren't read out
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    let list_marker = inked.len() > 1 && inked[0].text.trim() != "-" && crate::model::is_list_label(&inked[0].text);
     let lines = if lines.len() > 1 { lines } else { vec![] };
-    Entry { page, what: What::Text, state, bbox: bbox_of(pc, &items), items, lines, text, size, bold, unreadable }
+    Entry { page, what: What::Text, state, bbox: bbox_of(pc, &items), items, lines, text, size, bold, unreadable, list_marker }
 }
 
 /// A page's entries. With `shapes`, drawn lines and shapes are listed where they come (runs of
@@ -204,7 +215,7 @@ pub fn page_entries(d: &PdfDoc, page: usize, owners: &HashMap<(usize, Option<Obj
                     continue;
                 }
                 flush(&mut cur, &mut out);
-                out.push(Entry { page, what: What::Picture, state: st, items: vec![i], lines: vec![], bbox: b, text: String::new(), size: 0.0, bold: false, unreadable: false });
+                out.push(Entry { page, what: What::Picture, state: st, items: vec![i], lines: vec![], bbox: b, text: String::new(), size: 0.0, bold: false, unreadable: false, list_marker: false });
             }
             Kind::Path | Kind::Shading => {
                 let tagged = matches!(st, State::Tagged(_));
@@ -222,7 +233,7 @@ pub fn page_entries(d: &PdfDoc, page: usize, owners: &HashMap<(usize, Option<Obj
                     }
                 }
                 flush(&mut cur, &mut out);
-                out.push(Entry { page, what: What::Shapes(1), state: st, items: vec![i], lines: vec![], bbox: it.bbox, text: String::new(), size: 0.0, bold: false, unreadable: false });
+                out.push(Entry { page, what: What::Shapes(1), state: st, items: vec![i], lines: vec![], bbox: it.bbox, text: String::new(), size: 0.0, bold: false, unreadable: false, list_marker: false });
             }
         }
     }
@@ -230,7 +241,7 @@ pub fn page_entries(d: &PdfDoc, page: usize, owners: &HashMap<(usize, Option<Obj
     if !hidden.is_empty() {
         let untagged = hidden.iter().any(|i| state_of(page, &pc.items[*i], owners).untagged());
         let st = if untagged { State::Untagged } else { State::Artifact };
-        out.push(Entry { page, what: What::Shapes(hidden.len()), state: st, bbox: bbox_of(pc, &hidden), items: hidden, lines: vec![], text: String::new(), size: 0.0, bold: false, unreadable: false });
+        out.push(Entry { page, what: What::Shapes(hidden.len()), state: st, bbox: bbox_of(pc, &hidden), items: hidden, lines: vec![], text: String::new(), size: 0.0, bold: false, unreadable: false, list_marker: false });
     }
     out
 }
@@ -289,7 +300,21 @@ pub fn state_words(d: &PdfDoc, st: State) -> String {
 
 /// What a screen reader says for an entry: its text first (that's what is looked for), then
 /// whether and how it's tagged, then how it looks and where it is.
-pub fn label(d: &PdfDoc, e: &Entry, body: f64, page_box: &[f64; 4]) -> String {
+pub fn label(d: &PdfDoc, e: &Entry, hints: &Hints, page_box: &[f64; 4]) -> String {
+    let base = base_label(d, e, hints.body, page_box);
+    if !e.state.untagged() {
+        return base;
+    }
+    match hints.suggest(e, page_box) {
+        (Suggest::Role("P"), _) => base,
+        (s, why) => {
+            let all = if hints.repeats_of(e).len() > 1 { " Shift+A marks every copy as an artifact." } else { "" };
+            format!("{base} Looks like {} ({why}).{all}", suggest_words(s))
+        }
+    }
+}
+
+fn base_label(d: &PdfDoc, e: &Entry, body: f64, page_box: &[f64; 4]) -> String {
     let state = state_words(d, e.state);
     let place = place_words(&e.bbox, page_box);
     match e.what {
@@ -342,7 +367,132 @@ pub fn page_box(d: &PdfDoc, page: usize) -> [f64; 4] {
 
 /// A line's (or a single-line entry's pieces') text, for the rows inside an entry.
 pub fn items_text(d: &PdfDoc, page: usize, items: &[usize]) -> String {
-    d.content.get(page).map(|pc| join_text(pc, items)).unwrap_or_default()
+    d.content.get(page).map(|pc| clean_text(pc, items)).unwrap_or_default()
+}
+
+/// What an untagged entry looks like it should be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Suggest {
+    Role(&'static str),
+    List,
+    Artifact,
+}
+
+/// What suggestions are worked out from, for the whole document: the body text size, the
+/// larger sizes (headings, largest first), and text repeated at the top or bottom of many pages
+/// (each such entry, by page and first item, to all its copies).
+pub struct Hints {
+    pub body: f64,
+    heads: Vec<f64>,
+    repeats: HashMap<(usize, usize), Vec<(usize, usize)>>,
+}
+
+const HEADS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
+
+/// Text with its digits as # and its spaces closed up, so "Page 3" and "Page 4" read the same.
+fn shape_of(t: &str) -> String {
+    t.to_lowercase().chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).filter(|c| !c.is_whitespace()).collect()
+}
+
+/// A page number on its own: "3", "iv", "Page 3", "3 of 12", "- 3 -".
+pub fn page_number_like(t: &str) -> bool {
+    let t = t.trim().trim_matches(|c: char| c == '-' || c == '–' || c.is_whitespace()).to_lowercase();
+    let t = t.strip_prefix("page").map(str::trim).unwrap_or(&t);
+    let num = |x: &str| !x.is_empty() && (x.chars().all(|c| c.is_ascii_digit()) || (x.len() <= 6 && x.chars().all(|c| "ivxlc".contains(c))));
+    match t.split_once(" of ") {
+        Some((a, b)) => num(a.trim()) && num(b.trim()),
+        None => num(t),
+    }
+}
+
+/// Text set sideways (taller than it is wide), as in a margin stamp.
+fn vertical(e: &Entry) -> bool {
+    e.what == What::Text && e.text.chars().count() > 3 && (e.bbox[3] - e.bbox[1]) > 2.0 * (e.bbox[2] - e.bbox[0])
+}
+
+pub fn hints(pages: &[Vec<Entry>], boxes: &[[f64; 4]], body: f64) -> Hints {
+    // heading sizes: clearly above the body text (what the list calls "large")
+    let mut heads: Vec<f64> = pages.iter().flatten().filter(|e| e.what == What::Text && !vertical(e) && e.size >= body * 1.15).map(|e| (e.size * 2.0).round() / 2.0).collect();
+    heads.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    heads.dedup();
+    // text near the top or bottom of a page, by its shape and place, to the pages it is on
+    let mut groups: HashMap<(String, bool, i64), Vec<(usize, usize)>> = HashMap::new();
+    for (p, es) in pages.iter().enumerate() {
+        let pb = boxes.get(p).copied().unwrap_or([0.0, 0.0, 612.0, 792.0]);
+        let h = (pb[3] - pb[1]).max(1.0);
+        for e in es.iter().filter(|e| e.what == What::Text && e.lines.len() <= 1) {
+            let top = (pb[3] - e.bbox[3]) / h < 0.12;
+            let bottom = (e.bbox[1] - pb[1]) / h < 0.12;
+            if !(top || bottom) {
+                continue;
+            }
+            let y = if top { pb[3] - e.bbox[3] } else { e.bbox[1] - pb[1] };
+            groups.entry((shape_of(&e.text), top, (y / 10.0).round() as i64)).or_default().push((p, e.items[0]));
+        }
+    }
+    let need = 2usize.max((pages.len() as f64 * 0.3).ceil() as usize);
+    let mut repeats = HashMap::new();
+    for (_, v) in groups {
+        let mut on: Vec<usize> = v.iter().map(|(p, _)| *p).collect();
+        on.dedup();
+        if on.len() >= need {
+            for k in &v {
+                repeats.insert(*k, v.clone());
+            }
+        }
+    }
+    Hints { body, heads, repeats }
+}
+
+impl Hints {
+    /// The copies of a repeated header or footer, this one included (none when it isn't one).
+    pub fn repeats_of(&self, e: &Entry) -> &[(usize, usize)] {
+        self.repeats.get(&(e.page, e.items[0])).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
+    /// What an untagged entry looks like, and why: as Tag Text Automatically would see it.
+    pub fn suggest(&self, e: &Entry, page_box: &[f64; 4]) -> (Suggest, String) {
+        match e.what {
+            What::Shapes(_) => (Suggest::Artifact, "decoration".into()),
+            What::Picture => (Suggest::Role("Figure"), "a picture".into()),
+            What::Text => {
+                let copies = self.repeats_of(e);
+                let h = (page_box[3] - page_box[1]).max(1.0);
+                let edge = (page_box[3] - e.bbox[3]) / h < 0.12 || (e.bbox[1] - page_box[1]) / h < 0.12;
+                let mut pages: Vec<usize> = copies.iter().map(|(p, _)| *p).collect();
+                pages.dedup();
+                if pages.len() > 1 {
+                    (Suggest::Artifact, format!("it repeats on {} pages", pages.len()))
+                } else if vertical(e) {
+                    (Suggest::Artifact, "text set sideways in the margin".into())
+                } else if edge && page_number_like(&e.text) {
+                    (Suggest::Artifact, "a page number".into())
+                } else if e.size >= self.body * 1.15 {
+                    // as Tag Text Automatically: the largest size H1, the next H2, the rest H3
+                    // (a numbered heading, "1. Introduction", is a heading, not a list item)
+                    let rounded = (e.size * 2.0).round() / 2.0;
+                    let level = self.heads.iter().position(|s| *s <= rounded).unwrap_or(0).min(2);
+                    (Suggest::Role(HEADS[level]), if e.bold { "larger, bold text".into() } else { "larger text".into() })
+                } else if e.list_marker {
+                    (Suggest::List, "it starts with a bullet or number".into())
+                } else {
+                    (Suggest::Role("P"), String::new())
+                }
+            }
+        }
+    }
+}
+
+/// How a suggestion reads: "heading 1", "a list item", "an artifact", "a figure".
+pub fn suggest_words(s: Suggest) -> String {
+    match s {
+        Suggest::Role(r) if r.len() == 2 && r.starts_with('H') => format!("heading {}", &r[1..]),
+        Suggest::Role("Figure") => "a figure".into(),
+        Suggest::Role("P") => "a paragraph".into(),
+        Suggest::Role(r) => format!("{r}"),
+        Suggest::List => "a list item".into(),
+        Suggest::Artifact => "an artifact".into(),
+    }
 }
 
 /// The block an element sits in, for placing a new block next to it: the element itself, or
@@ -392,13 +542,14 @@ pub fn reading_order_place(d: &PdfDoc, page: usize, item: usize) -> (Option<Obje
 /// The whole list as text, a page at a time (`tagcraft --content file.pdf`).
 pub fn text(d: &PdfDoc) -> String {
     let o = owners(d);
-    let body = body_size(d);
+    let pages: Vec<Vec<Entry>> = (0..d.pages.len()).map(|p| page_entries(d, p, &o, false)).collect();
+    let boxes: Vec<[f64; 4]> = (0..d.pages.len()).map(|p| page_box(d, p)).collect();
+    let h = hints(&pages, &boxes, body_size(d));
     let mut s = String::new();
-    for p in 0..d.pages.len() {
-        let pb = page_box(d, p);
+    for (p, es) in pages.iter().enumerate() {
         s.push_str(&format!("== page {}\n", p + 1));
-        for e in page_entries(d, p, &o, false) {
-            s.push_str(&format!("  {}\n", label(d, &e, body, &pb)));
+        for e in es {
+            s.push_str(&format!("  {}\n", label(d, e, &h, &boxes[p])));
         }
     }
     s
@@ -469,6 +620,36 @@ mod tests {
         d.tag_items(0, &[i], "H2", false, t, pos).unwrap();
         let order: Vec<String> = d.tree.order.iter().map(|i| d.tree.nodes[i].s.clone()).collect();
         assert_eq!(order, vec!["Document", "P", "H2", "P"]);
+    }
+
+    #[test]
+    fn suggestions_as_tag_text_automatically_would() {
+        // three pages, each with a running header, a page number, a heading on page 1, body
+        // text and a bulleted line (the bullet a piece of its own)
+        let page = |n: usize| format!(
+            "BT /F1 9 Tf 50 770 Td (Annual Report 2026) Tj ET BT /F1 9 Tf 300 30 Td ({n}) Tj ET \
+             BT /F1 20 Tf 50 700 Td (Chapter {n}) Tj ET BT /F1 12 Tf 50 650 Td (Body text that goes on.) Tj ET \
+             BT /F1 12 Tf 50 600 Td (The second line of body text.) Tj ET BT /F1 12 Tf 50 550 Td (Third body line.) Tj ET \
+             BT /F1 12 Tf 50 500 Td (\\225) Tj ET BT /F1 12 Tf 62 500 Td (A bulleted point) Tj ET");
+        let pages: Vec<String> = (1..=3).map(page).collect();
+        let refs: Vec<&str> = pages.iter().map(|s| s.as_str()).collect();
+        let d = build(&refs, None, None);
+        let o = owners(&d);
+        let es: Vec<Vec<Entry>> = (0..3).map(|p| page_entries(&d, p, &o, false)).collect();
+        let boxes: Vec<[f64; 4]> = (0..3).map(|p| page_box(&d, p)).collect();
+        let h = hints(&es, &boxes, body_size(&d));
+        let say = |t: &str| {
+            let e = es[0].iter().find(|e| e.text == t).unwrap_or_else(|| panic!("{t} not found"));
+            h.suggest(e, &boxes[0])
+        };
+        assert_eq!(say("Annual Report 2026"), (Suggest::Artifact, "it repeats on 3 pages".to_string()));
+        assert_eq!(say("1").0, Suggest::Artifact);
+        assert_eq!(say("Chapter 1").0, Suggest::Role("H1"));
+        assert_eq!(say("Body text that goes on.").0, Suggest::Role("P"));
+        assert_eq!(say("\u{2022} A bulleted point").0, Suggest::List);
+        assert_eq!(h.repeats_of(es[0].iter().find(|e| e.text == "Annual Report 2026").unwrap()).len(), 3);
+        assert!(page_number_like("Page 3 of 12") && page_number_like("iv") && page_number_like("- 7 -"));
+        assert!(!page_number_like("2026 budget"));
     }
 
     #[test]

@@ -276,11 +276,43 @@ fn tag_lines_as_a_list() {
     let mut d = build(&[c], None, Some("en-US"));
     let items = &d.content[0].items;
     assert_eq!(items[0].text, "\u{2022}", "the bullet reads as a bullet");
-    let lines = vec![vec![0, 1], vec![2, 3], vec![4]];
-    d.tag_list(0, &lines, None, InsertPos::Inside).unwrap();
+    let lines = vec![(0, vec![0, 1]), (0, vec![2, 3]), (0, vec![4])];
+    d.tag_list(&lines, None, InsertPos::Inside).unwrap();
     let d = reload(&mut d);
     let shape: Vec<String> = d.tree.order.iter().map(|i| format!("{}{}", "  ".repeat(d.tree.nodes[i].depth), d.tree.nodes[i].s)).collect();
     assert_eq!(shape.join("\n"), "Document\n  L\n    LI\n      Lbl\n      LBody\n    LI\n      Lbl\n      LBody\n    LI\n      LBody");
     assert!(crate::model::is_list_label("1.") && crate::model::is_list_label("(iv)") && crate::model::is_list_label("b)"));
     assert!(!crate::model::is_list_label("Apples") && !crate::model::is_list_label("2026."));
+}
+
+#[test]
+fn one_tag_across_two_pages() {
+    use crate::measure::build;
+    let mut d = build(&["BT /F1 12 Tf 50 60 Td (The paragraph starts here) Tj ET", "BT /F1 12 Tf 50 740 Td (and ends on the next page.) Tj ET"], None, Some("en-US"));
+    d.tag_parts(&[(0, vec![0]), (1, vec![0])], "P", false, None, InsertPos::Inside).unwrap();
+    let d = reload(&mut d);
+    let ps: Vec<_> = d.tree.order.iter().filter(|i| d.tree.nodes[i].s == "P").copied().collect();
+    assert_eq!(ps.len(), 1);
+    assert_eq!(d.full_text(ps[0]), "The paragraph starts here and ends on the next page.");
+    assert_eq!(d.element_boxes(ps[0]).len(), 2, "on both pages");
+    let r = checks::run(&d, Default::default());
+    let bad: Vec<_> = r.issues.iter().filter(|i| i.set == CheckSet::PdfUa && (i.check == "Structural parent tree" || i.check == "Content tagged or artifacted")).map(|i| i.msg.clone()).collect();
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+#[test]
+fn tag_part_of_an_artifact() {
+    // a header artifact holding two texts: tagging one takes it out; the other stays an artifact
+    use crate::measure::build;
+    let c = "/Artifact BMC BT /F1 12 Tf 50 750 Td (Annual Report) Tj ET BT /F1 9 Tf 400 750 Td (Page 1) Tj ET EMC BT /F1 12 Tf 50 700 Td (Body) Tj ET";
+    let mut d = build(&[c], None, Some("en-US"));
+    let title = d.content[0].items.iter().position(|i| i.text == "Annual Report").unwrap();
+    d.tag_items(0, &[title], "H1", false, None, InsertPos::Inside).unwrap();
+    let d = reload(&mut d);
+    let it = |t: &str| d.content[0].items.iter().find(|i| i.text == t).unwrap().clone();
+    assert!(it("Annual Report").mcid.is_some() && !it("Annual Report").in_artifact, "the title is tagged");
+    assert!(it("Page 1").in_artifact, "the page number stays an artifact");
+    assert!(it("Body").mcid.is_none() && !it("Body").in_artifact, "the rest is untouched");
+    let r = checks::run(&d, Default::default());
+    assert!(!r.issues.iter().any(|i| i.check == "Artifacts and tagged content"), "no artifact inside tagged content or the other way round");
 }
