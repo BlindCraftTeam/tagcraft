@@ -316,3 +316,108 @@ fn tag_part_of_an_artifact() {
     let r = checks::run(&d, Default::default());
     assert!(!r.issues.iter().any(|i| i.check == "Artifacts and tagged content"), "no artifact inside tagged content or the other way round");
 }
+
+
+/// A one-page untagged form: "First name:" and "Date of birth:" with a text field each on
+/// their right, and a check box with "Send me news" on its right.
+pub(crate) fn made_form() -> PdfDoc {
+    use crate::measure::build;
+    use lopdf::{dictionary, Object};
+    let c = "BT /F1 12 Tf 50 700 Td (First name:) Tj ET BT /F1 12 Tf 50 660 Td (Date of birth:) Tj ET BT /F1 12 Tf 80 620 Td (Send me news) Tj ET";
+    let mut d = build(&[c], None, Some("en-US"));
+    let page = d.pages[0];
+    let mut widgets = vec![];
+    for (name, ft, rect) in [("first", "Tx", [140.0, 695.0, 340.0, 715.0]), ("dob", "Tx", [140.0, 655.0, 340.0, 675.0]), ("news", "Btn", [50.0, 617.0, 64.0, 631.0])] {
+        let mut w = dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => ft, "T" => Object::string_literal(name),
+            "Rect" => rect.iter().map(|v| Object::Real(*v as f32)).collect::<Vec<_>>(), "P" => page, "F" => 4,
+        };
+        if ft == "Btn" {
+            let on = d.doc.add_object(lopdf::Stream::new(lopdf::Dictionary::new(), vec![]));
+            w.set("AP", dictionary! { "N" => dictionary! { "Yes" => on, "Off" => on } });
+            w.set("AS", "Off");
+        }
+        widgets.push(Object::Reference(d.doc.add_object(w)));
+    }
+    if let Ok(pd) = d.doc.get_dictionary_mut(page) {
+        pd.set("Annots", widgets.clone());
+    }
+    let af = d.doc.add_object(dictionary! { "Fields" => widgets });
+    let cat = d.doc.trailer.get(b"Root").and_then(|r| r.as_reference()).unwrap();
+    d.doc.get_dictionary_mut(cat).unwrap().set("AcroForm", af);
+    reload(&mut d)
+}
+
+#[test]
+fn form_fields_named_from_labels_and_tagged() {
+    let mut d = made_form();
+    let o = crate::contentlist::owners(&d);
+    let es = crate::contentlist::all_entries(&d, &o, false);
+    let fields: Vec<_> = es[0].iter().filter(|e| e.what == crate::contentlist::What::Field).collect();
+    assert_eq!(fields.len(), 3);
+    let labels: Vec<Option<String>> = fields.iter().map(|e| e.label.clone()).collect();
+    assert_eq!(labels, vec![Some("First name".into()), Some("Date of birth".into()), Some("Send me news".into())]);
+    // each field comes right after its label
+    let texts: Vec<String> = es[0].iter().map(|e| if e.what == crate::contentlist::What::Field { "[field]".into() } else { e.text.clone() }).collect();
+    assert_eq!(texts, vec!["First name:", "[field]", "Date of birth:", "[field]", "Send me news", "[field]"]);
+    let before = checks::run(&d, Default::default());
+    assert!(before.issues.iter().any(|i| i.check == "Form fields"));
+    for e in &fields {
+        let f = e.field.as_ref().unwrap();
+        crate::forms::name_field(&mut d, f.field, e.label.as_deref().unwrap(), Some(f.kind == crate::forms::FieldKind::Text));
+        crate::forms::tag_field(&mut d, f.annot, 0, None, InsertPos::Inside);
+    }
+    let d = reload(&mut d);
+    let after = checks::run(&d, Default::default());
+    let bad: Vec<_> = after.issues.iter().filter(|i| i.set == CheckSet::PdfUa && (i.check == "Form fields" || i.check == "Widget annotations in Form elements" || i.check == "Tab order" || i.check == "Structural parent tree")).map(|i| i.msg.clone()).collect();
+    assert!(bad.is_empty(), "{bad:?}");
+    let f = crate::forms::fields(&d).remove(0);
+    assert_eq!(f[0].tu.as_deref(), Some("First name"));
+    assert!(f[0].required && !f[2].required);
+    assert!(f.iter().all(|x| x.owner.is_some()), "every widget is in a Form tag");
+}
+
+
+#[test]
+fn radio_group_named_by_its_question() {
+    use crate::measure::build;
+    use lopdf::{dictionary, Object};
+    // "Do you agree?" then two buttons, each with its answer on its right
+    let c = "BT /F1 12 Tf 50 700 Td (Do you agree?) Tj ET BT /F1 12 Tf 180 700 Td (Yes) Tj ET BT /F1 12 Tf 250 700 Td (No) Tj ET";
+    let mut d = build(&[c], None, Some("en-US"));
+    let page = d.pages[0];
+    let group = d.doc.add_object(dictionary! { "FT" => "Btn", "Ff" => 1i64 << 15, "T" => Object::string_literal("agree") });
+    let mut kids = vec![];
+    for (choice, x) in [("Choice1", 165.0), ("Choice2", 235.0)] {
+        let on = d.doc.add_object(lopdf::Stream::new(lopdf::Dictionary::new(), vec![]));
+        let w = dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "Parent" => group, "P" => page,
+            "Rect" => vec![Object::Real(x), Object::Real(697.0), Object::Real(x + 12.0), Object::Real(709.0)],
+            "AP" => dictionary! { "N" => dictionary! { choice => on, "Off" => on } }, "AS" => "Off",
+        };
+        kids.push(Object::Reference(d.doc.add_object(w)));
+    }
+    d.doc.get_dictionary_mut(group).unwrap().set("Kids", kids.clone());
+    d.doc.get_dictionary_mut(page).unwrap().set("Annots", kids);
+    let af = d.doc.add_object(dictionary! { "Fields" => vec![Object::Reference(group)] });
+    let cat = d.doc.trailer.get(b"Root").and_then(|r| r.as_reference()).unwrap();
+    d.doc.get_dictionary_mut(cat).unwrap().set("AcroForm", af);
+    let mut d = reload(&mut d);
+    let o = crate::contentlist::owners(&d);
+    let es = crate::contentlist::all_entries(&d, &o, false);
+    let radios: Vec<_> = es[0].iter().filter(|e| e.what == crate::contentlist::What::Field).collect();
+    assert_eq!(radios.len(), 2);
+    let f = radios[0].field.as_ref().unwrap();
+    assert_eq!(f.kind, crate::forms::FieldKind::Radio);
+    assert_eq!(f.question.as_deref(), Some("Do you agree?"));
+    assert_eq!(crate::forms::offer(f, radios[0].label.as_deref()).as_deref(), Some("Do you agree?"));
+    assert_eq!(radios.iter().map(|e| e.label.clone().unwrap()).collect::<Vec<_>>(), vec!["Yes", "No"]);
+    assert!(crate::forms::choice_is_blank("Choice1") && crate::forms::choice_is_blank("0") && !crate::forms::choice_is_blank("Yes"));
+    for e in &radios {
+        let g = e.field.as_ref().unwrap();
+        crate::forms::rename_choice(&mut d, g.annot, g.field, g.choice.as_deref().unwrap(), e.label.as_deref().unwrap());
+    }
+    let d = reload(&mut d);
+    let after: Vec<Option<String>> = crate::forms::fields(&d).remove(0).into_iter().map(|g| g.choice).collect();
+    assert_eq!(after, vec![Some("Yes".into()), Some("No".into())]);
+}

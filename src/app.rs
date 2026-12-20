@@ -121,6 +121,9 @@ enum Dialog {
     Unicode { fonts: Vec<crate::extra::FontCodes>, sel: usize, edits: BTreeMap<u32, String>, only_unmapped: bool },
     /// Alternative text for a Figure just tagged.
     AltText { id: ObjectId, text: String },
+    /// A form field's name for screen readers, and whether it is required (the Content list
+    /// entry's key).
+    Field { key: (usize, usize), name: String, required: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -264,6 +267,7 @@ enum ClistFilter {
     All,
     Untagged,
     Artifacts,
+    Fields,
 }
 
 /// The Content list's entries, worked out again when the document changes.
@@ -306,6 +310,11 @@ struct ClistState {
     /// is done, where to look for the text it found.
     ocr_from: Option<(usize, usize)>,
     after_ocr: Option<(usize, usize)>,
+    /// A field was just named: move on from it to the next field without a name.
+    after_field: Option<(usize, usize)>,
+    /// From the Checker: the field a problem is about (its page, and its name when the
+    /// message gives one; else the page's first field without a tag).
+    goto_field: Option<(usize, Option<String>)>,
 }
 
 /// What a quick key in the Content list tags its entries as.
@@ -2718,14 +2727,14 @@ impl App {
         let Some(d) = &self.doc else { return };
         if self.clist.cache.as_ref().map(|c| c.rev != self.rev || c.shapes != self.clist.shapes).unwrap_or(true) {
             let o = cl::owners(d);
-            let pages: Vec<Vec<cl::Entry>> = (0..d.pages.len()).map(|p| cl::page_entries(d, p, &o, self.clist.shapes)).collect();
+            let pages: Vec<Vec<cl::Entry>> = cl::all_entries(d, &o, self.clist.shapes);
             let boxes: Vec<[f64; 4]> = (0..d.pages.len()).map(|p| cl::page_box(d, p)).collect();
             let hints = cl::hints(&pages, &boxes, cl::body_size(d));
             let visual = pages.iter().zip(&boxes).map(|(es, b)| cl::visual_order(es, b)).collect();
             let scrambled = pages.iter().zip(&boxes).map(|(es, b)| cl::out_of_order(es, b) > 0.25).collect();
             self.clist.cache = Some(ClistCache { rev: self.rev, shapes: self.clist.shapes, hints, pages, boxes, visual, scrambled });
         }
-        let names = ["All content", "Untagged content", "Artifacts"];
+        let names = ["All content", "Untagged content", "Artifacts", "Form fields"];
         ui.horizontal(|ui| {
             caption(ui, "Show");
             let mut f = self.clist.filter;
@@ -2733,6 +2742,7 @@ impl App {
                 ui.selectable_value(&mut f, ClistFilter::All, names[0]);
                 ui.selectable_value(&mut f, ClistFilter::Untagged, names[1]);
                 ui.selectable_value(&mut f, ClistFilter::Artifacts, names[2]);
+                ui.selectable_value(&mut f, ClistFilter::Fields, names[3]);
             });
             name_widget(ui, &cb.response, "Show");
             self.clist.filter = f;
@@ -2757,6 +2767,7 @@ impl App {
             ClistFilter::All => true,
             ClistFilter::Untagged => e.state.untagged(),
             ClistFilter::Artifacts => e.state == State::Artifact,
+            ClistFilter::Fields => e.what == What::Field,
         };
         // an entry's rows inside it: its lines, or for a single line its pieces
         let parts_of = |e: &cl::Entry| -> Vec<Vec<usize>> {
@@ -2797,6 +2808,45 @@ impl App {
                 if self.focus_back.is_some() {
                     self.focus_back = Some((entry_id(k), 2));
                 }
+            }
+        }
+        // after naming a field: on to the next field without a name (else stay on it)
+        if let Some((p, it)) = self.clist.after_field.take() {
+            let by_columns = self.clist.by_columns;
+            let order_of = |q: usize| -> Vec<usize> { if by_columns { c.visual[q].clone() } else { (0..c.pages[q].len()).collect() } };
+            let unnamed = |e: &cl::Entry| e.field.as_ref().is_some_and(|f| f.tu.is_none());
+            let at = order_of(p).iter().position(|i| c.pages[p][*i].items[0] == it);
+            let next = order_of(p).into_iter().skip(at.map(|a| a + 1).unwrap_or(0)).map(|i| &c.pages[p][i]).find(|e| keep(e) && unnamed(e)).map(key)
+                .or_else(|| (p + 1..n).find_map(|q| order_of(q).into_iter().map(|i| &c.pages[q][i]).find(|e| keep(e) && unnamed(e)).map(key)))
+                .or_else(|| at.map(|_| (p, it)))
+                .or_else(|| (0..n).find_map(|q| c.pages[q].iter().find(|e| keep(e) && e.what == What::Field).map(key)));
+            if let Some(k) = next {
+                self.clist.open.insert(k.0);
+                self.clist.stop = Some(entry_id(k));
+                if self.dialog.is_some() {
+                    self.dialog_back = Some(entry_id(k));
+                } else {
+                    self.clist.focus = Some(entry_id(k));
+                }
+                if self.focus_back.is_some() {
+                    self.focus_back = Some((entry_id(k), 2));
+                }
+            }
+        }
+        // from the Checker: on to the field the problem is about
+        if let Some((p, name)) = self.clist.goto_field.take() {
+            let fields = || c.pages.get(p).into_iter().flatten().filter(|e| e.field.is_some());
+            let found = match &name {
+                Some(nm) => fields().find(|e| e.field.as_ref().is_some_and(|f| f.name == *nm || f.name.ends_with(&format!(".{nm}")))),
+                None => fields().find(|e| e.field.as_ref().is_some_and(|f| f.owner.is_none())),
+            }
+            .or_else(|| fields().next())
+            .map(key);
+            if let Some(k) = found {
+                self.clist.filter = ClistFilter::All;
+                self.clist.open.insert(k.0);
+                self.clist.stop = Some(entry_id(k));
+                self.clist.focus = Some(entry_id(k));
             }
         }
         // after OCR from the list: on to the first text it found (added after what it read)
@@ -2893,6 +2943,9 @@ impl App {
             TagAs(Vec<(usize, usize)>),
             Suggested(Vec<(usize, usize)>),
             Ocr(Vec<(usize, usize)>),
+            NameFields(Vec<(usize, usize)>),
+            FieldDialog((usize, usize)),
+            NameAll,
             AllCopies(Vec<(usize, usize)>),
             Quick(Vec<(usize, usize)>, QuickTag),
         }
@@ -2987,6 +3040,7 @@ impl App {
                             });
                             let suggested = ui.input_mut(|i| i.consume_key(none, Key::S));
                             let ocr = ui.input_mut(|i| i.consume_key(none, Key::O));
+                            let name_key = ui.input_mut(|i| i.consume_key(none, Key::N));
                             let at = |k: usize| ids.get(k).copied();
                             if up && j > 0 {
                                 new_focus = at(j - 1);
@@ -3051,11 +3105,16 @@ impl App {
                                 if ocr {
                                     acts.push(Act::Ocr(targets(Some(k))));
                                 }
+                                if name_key {
+                                    acts.push(Act::NameFields(targets(Some(k))));
+                                }
                                 if all_copies {
                                     acts.push(Act::AllCopies(targets(Some(k))));
                                 }
                             }
-                            if enter {
+                            if enter && entry.is_some_and(|e| e.what == What::Field) {
+                                acts.push(Act::FieldDialog(rk.unwrap()));
+                            } else if enter {
                                 match (entry.map(|e| e.state), chosen.is_empty()) {
                                     (None, _) => acts.push(Act::Toggle(row.page)),
                                     (Some(State::Tagged(t)), true) => acts.push(Act::SelectTag(t)),
@@ -3122,8 +3181,9 @@ impl App {
                                     What::Text if e.unreadable => "(text that can't be read)".to_string(),
                                     What::Text => e.text.clone(),
                                     What::Picture => "Picture".to_string(),
+                                    What::Field => e.field.as_ref().map(|f| match &f.tu { Some(tu) => format!("{}: {tu}", f.kind.words()), None => format!("{}, no name{}", f.kind.words(), e.label.as_ref().map(|l| format!(" (next to \u{201c}{l}\u{201d})")).unwrap_or_default()) }).unwrap_or_default(),
                                     What::Shapes(k) => if k == 1 { "1 line or shape".to_string() } else { format!("{k} lines and shapes") },
-                                };
+                                    };
                                 if e.what == What::Text { RichText::new(words) } else { RichText::new(words).italics() }
                             }
                             (Some(_), Some(part)) => RichText::new(cl::items_text(d, row.page, part)),
@@ -3137,6 +3197,7 @@ impl App {
         // the buttons, for the chosen entries (else the one with focus)
         let focus_key = self.clist.stop.and_then(|s| rows.iter().find(|r| r.id == s)).and_then(row_key);
         let count = if chosen.is_empty() { usize::from(focus_key.is_some()) } else { chosen.len() };
+        let has_fields = c.pages.iter().flatten().any(|e| e.what == What::Field);
         let footer_top = ui.cursor().min.y;
         ui.separator();
         let chosen_words = match chosen.len() {
@@ -3151,6 +3212,9 @@ impl App {
             }
             if ui.add_enabled(count > 0, egui::Button::new("Mark as artifact")).on_hover_text("For decoration, page numbers, running headers and footers (A)").clicked() {
                 acts.push(Act::Quick(targets(focus_key), QuickTag::Artifact));
+            }
+            if has_fields && ui.button("Name every field").on_hover_text("Name every form field that has no name, from what the form offers or the text beside it, and put each in a Form tag").clicked() {
+                acts.push(Act::NameAll);
             }
         });
         let footer_h = ui.cursor().min.y - footer_top;
@@ -3228,6 +3292,19 @@ impl App {
                 Act::TagAs(keys) => self.clist_tag_dialog(keys),
                 Act::Quick(keys, q) => self.clist_tag(keys, q),
                 Act::Ocr(keys) => self.clist_ocr(keys),
+                Act::NameFields(keys) => self.clist_name_fields(keys, false),
+                Act::NameAll => {
+                    let keys: Vec<(usize, usize)> = self.clist.cache.as_ref().map(|c| c.pages.iter().flatten().filter(|e| e.what == What::Field).map(|e| (e.page, e.items[0])).collect()).unwrap_or_default();
+                    self.clist_name_fields(keys, true);
+                }
+                Act::FieldDialog(k) => {
+                    if let Some(e) = self.clist_entries(&[k]).into_iter().next() {
+                        if let Some(f) = &e.field {
+                            let name = f.tu.clone().or_else(|| crate::forms::offer(f, e.label.as_deref())).unwrap_or_default();
+                            self.dialog = Some(Dialog::Field { key: k, name, required: f.required });
+                        }
+                    }
+                }
                 Act::Suggested(keys) => {
                     // the first chosen entry's suggestion, for all of them
                     let s = self.clist_entries(&keys).first().and_then(|e| self.clist.cache.as_ref().map(|c| c.hints.suggest(e, &c.boxes[e.page]).0));
@@ -3357,6 +3434,138 @@ impl App {
         self.clist.ocr_from = es.first().map(|e| (e.page, e.items[0]));
     }
 
+    /// Where a field's Form tag goes: after the tag holding the text that labels it, else where
+    /// its label (or the field itself) belongs in reading order.
+    fn field_place(&self, e: &crate::contentlist::Entry) -> (Option<ObjectId>, InsertPos) {
+        use crate::contentlist::{State, What};
+        let (Some(d), Some(c)) = (&self.doc, &self.clist.cache) else { return (None, InsertPos::Inside) };
+        let label = e.label.as_ref().and_then(|l| c.pages[e.page].iter().find(|x| x.what == What::Text && crate::forms::clean_label(&x.text) == *l));
+        match label {
+            Some(l) => match l.state {
+                State::Tagged(t) => (Some(crate::contentlist::block_of(d, t)), InsertPos::After),
+                _ => self.clist_place((l.page, l.items[0])),
+            },
+            None => self.clist_place((e.page, e.items[0])),
+        }
+    }
+
+    /// Names a field and puts it in a Form tag if it isn't in one, as one undo step.
+    fn clist_set_field(&mut self, k: (usize, usize), name: &str, required: Option<bool>) {
+        let Some(e) = self.clist_entries(&[k]).into_iter().next() else { return };
+        let Some(f) = e.field.clone() else { return };
+        let (target, pos) = self.field_place(&e);
+        let Some(d) = self.doc.as_mut() else { return };
+        let tagged = f.owner.is_none();
+        d.one_step(|d| {
+            d.snapshot();
+            crate::forms::name_field(d, f.field, name, required);
+            if f.owner.is_none() {
+                crate::forms::tag_field(d, f.annot, f.page, target, pos);
+            }
+            d.touched();
+        });
+        let what = if name.trim().is_empty() { "Name taken off.".to_string() } else { with_stop(&format!("Named: {}", name.trim())) };
+        self.after_field(k, format!("{what}{}", if tagged { " It is in a Form tag now." } else { "" }));
+    }
+
+    /// After a field was named: the list moves on to the next field without a name.
+    fn after_field(&mut self, k: (usize, usize), msg: String) {
+        self.clist.after_field = Some(k);
+        self.changed(msg);
+    }
+
+    /// N: names the chosen fields (or, for Name every field, all fields without a name) from
+    /// what the form offers, else the text beside them, and puts each in a Form tag. One undo
+    /// step.
+    fn clist_name_fields(&mut self, keys: Vec<(usize, usize)>, all: bool) {
+        let es = self.clist_entries(&keys);
+        let mut jobs: Vec<(crate::contentlist::Entry, String, (Option<ObjectId>, InsertPos))> = vec![];
+        let (mut kept, mut nothing) = (0, 0);
+        for e in es.iter().filter(|e| e.field.is_some()) {
+            let f = e.field.as_ref().unwrap();
+            if f.tu.is_some() && (all || keys.len() > 1) {
+                kept += 1;
+                continue;
+            }
+            match crate::forms::offer(f, e.label.as_deref()) {
+                Some(n) => jobs.push((e.clone(), n, self.field_place(e))),
+                None => nothing += 1,
+            }
+        }
+        if es.iter().all(|e| e.field.is_none()) {
+            return self.set_status("N names form fields; this entry isn't one.");
+        }
+        if jobs.is_empty() {
+            return self.set_status(if nothing > 0 { "No name was found for this field: Enter types one." } else { "Every field here has a name already." });
+        }
+        // the radio groups named here: each button's widget, its choice and the text beside it
+        let mut groups: Vec<(ObjectId, Vec<(ObjectId, String, String)>)> = vec![];
+        if let Some(c) = &self.clist.cache {
+            for (e, _, _) in &jobs {
+                let f = e.field.as_ref().unwrap();
+                if f.kind != crate::forms::FieldKind::Radio || groups.iter().any(|(g, _)| *g == f.field) {
+                    continue;
+                }
+                let members: Vec<(ObjectId, String, String)> = c.pages.iter().flatten().filter_map(|x| x.field.as_ref().filter(|g| g.field == f.field).map(|g| (g, x.label.clone()))).filter_map(|(g, l)| Some((g.annot, g.choice.clone()?, l?))).collect();
+                let all = c.pages.iter().flatten().filter(|x| x.field.as_ref().is_some_and(|g| g.field == f.field)).count();
+                if members.len() == all && all > 1 {
+                    groups.push((f.field, members));
+                }
+            }
+        }
+        let Some(d) = self.doc.as_mut() else { return };
+        let mut tagged = 0;
+        let mut renamed = 0;
+        d.one_step(|d| {
+            d.snapshot();
+            for (e, n, (target, pos)) in &jobs {
+                let f = e.field.as_ref().unwrap();
+                crate::forms::name_field(d, f.field, n, None);
+                if f.owner.is_none() {
+                    crate::forms::tag_field(d, f.annot, f.page, *target, *pos);
+                    tagged += 1;
+                }
+            }
+            // radio buttons whose choices say nothing ("Choice1"): named after the text beside
+            // them, when every button in the group has one and they differ
+            for (group, members) in &groups {
+                let names: Vec<&str> = members.iter().map(|(_, _, l)| l.as_str()).collect();
+                let mut uniq = names.clone();
+                uniq.sort_unstable();
+                uniq.dedup();
+                if uniq.len() != names.len() {
+                    continue;
+                }
+                for (annot, old, new) in members {
+                    if crate::forms::choice_is_blank(old) && old != new {
+                        crate::forms::rename_choice(d, *annot, *group, old, new);
+                        renamed += 1;
+                    }
+                }
+            }
+            d.touched();
+        });
+        let last = jobs.last().map(|(e, _, _)| (e.page, e.items[0])).unwrap();
+        let mut msg = if jobs.len() == 1 { with_stop(&format!("Named: {}", jobs[0].1)) } else { format!("{} fields named.", jobs.len()) };
+        if tagged > 0 {
+            msg.push_str(&if tagged == 1 { " It is in a Form tag now.".to_string() } else { format!(" {tagged} of them put in Form tags.") });
+        }
+        if renamed > 0 {
+            msg.push_str(&format!(" {renamed} radio button choices named after the text beside them."));
+        }
+        if nothing > 0 {
+            msg.push_str(&format!(" {nothing} had nothing to name them from: Enter types a name."));
+        }
+        if all {
+            if kept > 0 {
+                msg.push_str(&format!(" {kept} already had a name."));
+            }
+            msg.push_str(" The list now shows the form fields, to check each name.");
+            self.clist.filter = ClistFilter::Fields;
+        }
+        self.after_field(if all { (0, 0) } else { last }, msg);
+    }
+
     fn clist_tag_dialog(&mut self, keys: Vec<(usize, usize)>) {
         match self.clist_items(&keys) {
             Err(e) => self.set_status(e),
@@ -3424,7 +3633,7 @@ impl App {
         self.clist.sel.clear();
         self.clist.anchor = None;
         self.clist.after_tag = Some((page, last));
-        let left = self.doc.as_ref().map(|d| crate::contentlist::page_entries(d, page, &crate::contentlist::owners(d), shapes).iter().filter(|e| e.state.untagged()).count()).unwrap_or(0);
+        let left = self.doc.as_ref().map(|d| crate::contentlist::all_entries(d, &crate::contentlist::owners(d), shapes).get(page).map(|es| es.iter().filter(|e| e.state.untagged()).count()).unwrap_or(0)).unwrap_or(0);
         let left = match left {
             0 => "Nothing left untagged on this page.".to_string(),
             1 => "1 untagged entry left on this page.".to_string(),
@@ -3701,6 +3910,14 @@ impl App {
                 self.set_page(p);
             }
             self.set_status(format!("{} ({} of {})", issue.msg, n + 1, list.len()));
+            // a form field's problem: on to the field in the Content list
+            if matches!(issue.check, "Form fields" | "Widget annotations in Form elements") {
+                if let Some(p) = issue.page {
+                    let name = issue.msg.split('"').nth(1).map(str::to_string);
+                    self.clist.goto_field = Some((p, name));
+                    self.right = RightTab::Content;
+                }
+            }
         }
         self.checker_controls(ui);
     }
@@ -4010,6 +4227,7 @@ impl App {
             Dialog::NotSaved { .. } => "TagCraft".into(),
             Dialog::Message { title, .. } => title.clone(),
             Dialog::AltText { .. } => "Alternative Text".into(),
+            Dialog::Field { .. } => "Form Field".into(),
             Dialog::About => "Product Information".into(),
             Dialog::TagRegion { .. } => "Tag Selection".into(),
             Dialog::InsertSpaces { .. } => "Insert Spaces".into(),
@@ -4683,6 +4901,20 @@ impl App {
                         }
                     }
                 }
+                Dialog::Field { key, name, required } => {
+                    let entry = self.clist_entries(&[*key]).into_iter().next();
+                    if let Some(f) = entry.as_ref().and_then(|e| e.field.as_ref()) {
+                        ui.label(format!("{} on page {}{}.", f.kind.words(), f.page + 1, entry.as_ref().and_then(|e| e.label.clone()).map(|l| format!(", next to \u{201c}{l}\u{201d}")).unwrap_or_default()));
+                    }
+                    ui.label("The name is what screen readers say for the field: the question it asks, and any help, such as \u{201c}Date of birth (month, day, year)\u{201d}.");
+                    let l = caption(ui, "Name");
+                    ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY)).labelled_by(l.id);
+                    ui.checkbox(required, "Required: it must be filled in");
+                    if ok_cancel(ui, &mut keep) {
+                        let (k, n, r) = (*key, name.clone(), *required);
+                        self.clist_set_field(k, &n, Some(r));
+                    }
+                }
                 Dialog::AltText { id, text } => {
                     ui.label("Describe the picture for someone who can't see it: what it shows and why it is there. Leave it empty to add it later in Properties.");
                     let l = caption(ui, "Alternative text");
@@ -4856,6 +5088,12 @@ fn tag_glyph(role: &str) -> &'static str {
 #[allow(deprecated)]
 /// A label that is not a Tab stop of its own: a field's caption whose words are the field's
 /// name, or the brand line the window title already says.
+/// Text ending in a full stop, unless it ends in one already (or in ? or !).
+fn with_stop(t: &str) -> String {
+    let t = t.trim_end();
+    if t.ends_with(['.', '?', '!']) { t.to_string() } else { format!("{t}.") }
+}
+
 fn caption(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
     ui.add(egui::Label::new(text).sense(Sense::hover()))
 }

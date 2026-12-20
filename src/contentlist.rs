@@ -32,6 +32,8 @@ impl State {
 pub enum What {
     Text,
     Picture,
+    /// A form field's widget (its details in `field`).
+    Field,
     /// Drawn lines and shapes: how many.
     Shapes(usize),
 }
@@ -54,6 +56,11 @@ pub struct Entry {
     /// It starts with a bullet or number set as a piece of its own, as list markers are
     /// (a number at the start of a wrapped line, or an initial, is part of the text).
     pub list_marker: bool,
+    /// A form field: the field, and the text that labels it on the page. A field's one item
+    /// number lies past the page's content items, so it is known by it like any entry but
+    /// never tagged as page content.
+    pub field: Option<Box<crate::forms::Field>>,
+    pub label: Option<String>,
 }
 
 /// Which tag owns each marked-content sequence: (page, content stream, MCID) to the tag.
@@ -157,7 +164,7 @@ fn text_entry(page: usize, pc: &PageContent, state: State, lines: Vec<Vec<usize>
     let text: String = text.chars().filter(|c| !c.is_control()).collect();
     let list_marker = inked.len() > 1 && inked[0].text.trim() != "-" && crate::model::is_list_label(&inked[0].text);
     let lines = if lines.len() > 1 { lines } else { vec![] };
-    Entry { page, what: What::Text, state, bbox: bbox_of(pc, &items), items, lines, text, size, bold, unreadable, list_marker }
+    Entry { page, what: What::Text, state, bbox: bbox_of(pc, &items), items, lines, text, size, bold, unreadable, list_marker, field: None, label: None }
 }
 
 /// A page's entries. With `shapes`, drawn lines and shapes are listed where they come (runs of
@@ -215,7 +222,7 @@ pub fn page_entries(d: &PdfDoc, page: usize, owners: &HashMap<(usize, Option<Obj
                     continue;
                 }
                 flush(&mut cur, &mut out);
-                out.push(Entry { page, what: What::Picture, state: st, items: vec![i], lines: vec![], bbox: b, text: String::new(), size: 0.0, bold: false, unreadable: false, list_marker: false });
+                out.push(Entry { page, what: What::Picture, state: st, items: vec![i], lines: vec![], bbox: b, text: String::new(), size: 0.0, bold: false, unreadable: false, list_marker: false, field: None, label: None });
             }
             Kind::Path | Kind::Shading => {
                 let tagged = matches!(st, State::Tagged(_));
@@ -233,7 +240,7 @@ pub fn page_entries(d: &PdfDoc, page: usize, owners: &HashMap<(usize, Option<Obj
                     }
                 }
                 flush(&mut cur, &mut out);
-                out.push(Entry { page, what: What::Shapes(1), state: st, items: vec![i], lines: vec![], bbox: it.bbox, text: String::new(), size: 0.0, bold: false, unreadable: false, list_marker: false });
+                out.push(Entry { page, what: What::Shapes(1), state: st, items: vec![i], lines: vec![], bbox: it.bbox, text: String::new(), size: 0.0, bold: false, unreadable: false, list_marker: false, field: None, label: None });
             }
         }
     }
@@ -241,9 +248,67 @@ pub fn page_entries(d: &PdfDoc, page: usize, owners: &HashMap<(usize, Option<Obj
     if !hidden.is_empty() {
         let untagged = hidden.iter().any(|i| state_of(page, &pc.items[*i], owners).untagged());
         let st = if untagged { State::Untagged } else { State::Artifact };
-        out.push(Entry { page, what: What::Shapes(hidden.len()), state: st, bbox: bbox_of(pc, &hidden), items: hidden, lines: vec![], text: String::new(), size: 0.0, bold: false, unreadable: false, list_marker: false });
+        out.push(Entry { page, what: What::Shapes(hidden.len()), state: st, bbox: bbox_of(pc, &hidden), items: hidden, lines: vec![], text: String::new(), size: 0.0, bold: false, unreadable: false, list_marker: false, field: None, label: None });
     }
     out
+}
+
+/// A page's entries with its form fields among them: each field right after the text that
+/// labels it (else after the last entry above it), so it comes where it is read.
+pub fn with_fields(d: &PdfDoc, page: usize, mut es: Vec<Entry>, fields: &[crate::forms::Field]) -> Vec<Entry> {
+    use crate::forms::{label_for, Field};
+    let base = d.content.get(page).map(|pc| pc.items.len()).unwrap_or(0);
+    let lines: Vec<([f64; 4], String)> = es.iter().filter(|e| e.what == What::Text).map(|e| (e.bbox, e.text.clone())).collect();
+    // a radio group's question: from all its buttons on the page, leaving out their answers
+    let mut questions: HashMap<ObjectId, Option<String>> = HashMap::new();
+    for f in fields.iter().filter(|f| f.kind == crate::forms::FieldKind::Radio) {
+        if questions.contains_key(&f.field) {
+            continue;
+        }
+        let group: Vec<&Field> = fields.iter().filter(|g| g.field == f.field).collect();
+        let boxes: Vec<[f64; 4]> = group.iter().map(|g| g.rect).collect();
+        let answers: Vec<String> = group.iter().filter_map(|g| label_for(g, &lines)).collect();
+        questions.insert(f.field, crate::forms::question_for(&boxes, &answers, &lines));
+    }
+    let placed: Vec<(usize, Entry)> = fields.iter().enumerate().map(|(k, f): (usize, &Field)| {
+        let label = label_for(f, &lines);
+        let mut f = f.clone();
+        f.question = questions.get(&f.field).cloned().flatten();
+        let f = &f;
+        let after = label.as_ref().and_then(|l| es.iter().position(|e| e.what == What::Text && crate::forms::clean_label(&e.text) == *l))
+            .or_else(|| es.iter().rposition(|e| e.what != What::Field && e.bbox[1] >= f.rect[3]));
+        let state = match f.owner {
+            Some(t) => State::Tagged(t),
+            None => State::Untagged,
+        };
+        let e = Entry { page, what: What::Field, state, items: vec![base + k], lines: vec![], bbox: f.rect, text: f.tu.clone().unwrap_or_default(), size: 0.0, bold: false, unreadable: false, list_marker: false, field: Some(Box::new(f.clone())), label };
+        (after.map(|a| a + 1).unwrap_or(usize::MAX), e)
+    }).collect();
+    // from the last place backwards, so earlier places stay put; fields at one place keep
+    // their order
+    let mut placed = placed;
+    placed.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let mut group: Vec<Entry> = vec![];
+    let mut at_now = None;
+    for (at, e) in placed {
+        if at_now.is_some() && at_now != Some(at) {
+            let pos = at_now.unwrap().min(es.len());
+            es.splice(pos..pos, std::mem::take(&mut group).into_iter().rev());
+        }
+        at_now = Some(at);
+        group.push(e);
+    }
+    if let Some(at) = at_now {
+        let pos = at.min(es.len());
+        es.splice(pos..pos, group.into_iter().rev());
+    }
+    es
+}
+
+/// Every page's entries, form fields included.
+pub fn all_entries(d: &PdfDoc, owners: &HashMap<(usize, Option<ObjectId>, i64), ObjectId>, shapes: bool) -> Vec<Vec<Entry>> {
+    let fields = crate::forms::fields(d);
+    (0..d.pages.len()).map(|p| with_fields(d, p, page_entries(d, p, owners, shapes), fields.get(p).map(|v| v.as_slice()).unwrap_or(&[]))).collect()
 }
 
 /// The body text size: the size most characters are set in, across the document.
@@ -302,6 +367,16 @@ pub fn state_words(d: &PdfDoc, st: State) -> String {
 /// whether and how it's tagged, then how it looks and where it is.
 pub fn label(d: &PdfDoc, e: &Entry, hints: &Hints, page_box: &[f64; 4]) -> String {
     let base = base_label(d, e, hints.body, page_box);
+    if let Some(f) = &e.field {
+        // a field without a name says what N would name it
+        return match (&f.tu, crate::forms::offer(f, e.label.as_deref())) {
+            (None, Some(n)) => {
+                let n = n.trim_end();
+                format!("{base} N names it: {n}{}", if n.ends_with(['.', '?', '!']) { "" } else { "." })
+            }
+            _ => base,
+        };
+    }
     if !e.state.untagged() {
         return base;
     }
@@ -318,6 +393,10 @@ fn base_label(d: &PdfDoc, e: &Entry, body: f64, page_box: &[f64; 4]) -> String {
     let state = state_words(d, e.state);
     let place = place_words(&e.bbox, page_box);
     match e.what {
+        What::Field => {
+            let f = e.field.as_ref().unwrap();
+            format!("{} {}. {}.", crate::forms::words(f, e.label.as_deref()), cap(&state), cap(&place))
+        }
         What::Text => {
             let mut look: Vec<&str> = vec![];
             if e.size >= body * 1.15 {
@@ -453,6 +532,7 @@ impl Hints {
     /// What an untagged entry looks like, and why: as Tag Text Automatically would see it.
     pub fn suggest(&self, e: &Entry, page_box: &[f64; 4]) -> (Suggest, String) {
         match e.what {
+            What::Field => (Suggest::Role("Form"), "a form field".into()),
             What::Shapes(_) => (Suggest::Artifact, "decoration".into()),
             What::Picture => (Suggest::Role("Figure"), "a picture".into()),
             What::Text => {
@@ -497,7 +577,7 @@ pub fn suggest_words(s: Suggest) -> String {
 
 /// The block an element sits in, for placing a new block next to it: the element itself, or
 /// the ancestor of it whose parent is a grouping element (Document, Sect, Div…) or the top.
-fn block_of(d: &PdfDoc, e: ObjectId) -> ObjectId {
+pub(crate) fn block_of(d: &PdfDoc, e: ObjectId) -> ObjectId {
     let mut cur = e;
     for _ in 0..400 {
         match d.tree.nodes.get(&cur).and_then(|n| n.parent) {
@@ -622,7 +702,8 @@ pub fn out_of_order(es: &[Entry], page_box: &[f64; 4]) -> f64 {
     for (r, i) in v.iter().enumerate() {
         rank[*i] = r;
     }
-    let content: Vec<usize> = (0..es.len()).filter(|i| !matches!(es[*i].what, What::Shapes(_))).collect();
+    // page content only: fields come where their labels are
+    let content: Vec<usize> = (0..es.len()).filter(|i| matches!(es[*i].what, What::Text | What::Picture)).collect();
     if content.len() < 4 {
         return 0.0;
     }
@@ -647,7 +728,7 @@ pub fn place_among(d: &PdfDoc, states: &[State], at: usize) -> (Option<ObjectId>
 /// The whole list as text, a page at a time (`tagcraft --content file.pdf`).
 pub fn text(d: &PdfDoc) -> String {
     let o = owners(d);
-    let pages: Vec<Vec<Entry>> = (0..d.pages.len()).map(|p| page_entries(d, p, &o, false)).collect();
+    let pages: Vec<Vec<Entry>> = all_entries(d, &o, false);
     let boxes: Vec<[f64; 4]> = (0..d.pages.len()).map(|p| page_box(d, p)).collect();
     let h = hints(&pages, &boxes, body_size(d));
     let mut s = String::new();

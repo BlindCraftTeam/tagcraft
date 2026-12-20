@@ -14,6 +14,7 @@ mod contentlist;
 mod contrast;
 mod dump;
 mod extra;
+mod forms;
 mod spaces;
 mod std14;
 mod icon;
