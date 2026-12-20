@@ -421,3 +421,83 @@ fn radio_group_named_by_its_question() {
     let after: Vec<Option<String>> = crate::forms::fields(&d).remove(0).into_iter().map(|g| g.choice).collect();
     assert_eq!(after, vec![Some("Yes".into()), Some("No".into())]);
 }
+
+/// A page that only looks like a form: underscores after "Name:", a drawn line after
+/// "Address:", a drawn box before "Send me news", and a table of boxes under "Yes" and "No"
+/// with a row label on the left of each row.
+pub(crate) fn paper_form() -> PdfDoc {
+    use crate::measure::build;
+    let c = "BT /F1 12 Tf 50 740 Td (Name: ____________________) Tj ET \
+             BT /F1 12 Tf 50 700 Td (Address:) Tj ET 110 698 m 400 698 l S \
+             50 657 10 10 re S BT /F1 12 Tf 66 658 Td (Send me news) Tj ET \
+             BT /F1 12 Tf 200 610 Td (Yes) Tj ET BT /F1 12 Tf 260 610 Td (No) Tj ET \
+             BT /F1 12 Tf 50 585 Td (Owns a car) Tj ET 203 584 10 10 re S 263 584 10 10 re S \
+             BT /F1 12 Tf 50 560 Td (Owns a bike) Tj ET 203 559 10 10 re S 263 559 10 10 re S";
+    build(&[c], None, Some("en-US"))
+}
+
+#[test]
+fn blanks_on_a_paper_form() {
+    let d = paper_form();
+    let o = crate::contentlist::owners(&d);
+    let es = crate::contentlist::all_entries(&d, &o, false);
+    let blanks: Vec<(crate::forms::BlankKind, &'static str, Option<String>)> = es[0].iter().filter_map(|e| e.blank.as_ref().map(|b| (b.kind, b.how, e.label.clone()))).collect();
+    use crate::forms::BlankKind::{Box, Line};
+    assert_eq!(blanks, vec![
+        (Line, "underscores", Some("Name".into())),
+        (Line, "a drawn line", Some("Address".into())),
+        (Box, "a drawn box", Some("Send me news".into())),
+        (Box, "a drawn box", Some("Owns a car: Yes".into())),
+        (Box, "a drawn box", Some("Owns a car: No".into())),
+        (Box, "a drawn box", Some("Owns a bike: Yes".into())),
+        (Box, "a drawn box", Some("Owns a bike: No".into())),
+    ]);
+}
+
+#[test]
+fn blanks_become_fields_or_printed_fields() {
+    use crate::contentlist::{all_entries, owners};
+    let form_issues = |d: &PdfDoc| checks::run(d, Default::default()).issues.iter().filter(|i| i.set == CheckSet::PdfUa && matches!(i.check, "Form fields" | "Widget annotations in Form elements" | "Tab order" | "Structural parent tree")).map(|i| i.msg.clone()).collect::<Vec<_>>();
+    // fillable fields
+    let mut d = paper_form();
+    let es = all_entries(&d, &owners(&d), false);
+    let blanks: Vec<(crate::forms::Blank, String)> = es[0].iter().filter_map(|e| Some(((**e.blank.as_ref()?).clone(), e.label.clone()?))).collect();
+    assert_eq!(blanks.len(), 7);
+    for (b, l) in &blanks {
+        crate::forms::make_field(&mut d, b, l, None, InsertPos::Inside);
+    }
+    let d2 = reload(&mut d);
+    let made: Vec<(crate::forms::FieldKind, Option<String>)> = crate::forms::fields(&d2).remove(0).into_iter().map(|f| (f.kind, f.tu)).collect();
+    assert_eq!(made[0], (crate::forms::FieldKind::Text, Some("Name".into())));
+    assert_eq!(made[3], (crate::forms::FieldKind::Check, Some("Owns a car: Yes".into())));
+    assert_eq!(made.len(), 7);
+    assert!(form_issues(&d2).is_empty(), "{:?}", form_issues(&d2));
+    let left = all_entries(&d2, &owners(&d2), false)[0].iter().filter(|e| e.blank.is_some()).count();
+    assert_eq!(left, 0, "no blank is left once fields are there");
+    // printed form fields
+    let mut d = paper_form();
+    for (b, l) in &blanks {
+        crate::forms::print_field(&mut d, b, l, None, InsertPos::Inside).unwrap();
+    }
+    let d3 = reload(&mut d);
+    let printed = d3.tree.order.iter().filter(|i| d3.tree.nodes[i].s == "Form").count();
+    assert_eq!(printed, 7);
+    assert!(form_issues(&d3).is_empty(), "{:?}", form_issues(&d3));
+}
+
+#[test]
+fn hybrid_form_keeps_only_the_regular_form() {
+    use lopdf::Object;
+    let mut d = made_form();
+    assert_eq!(crate::forms::xfa_kind(&d), None);
+    let xfa = d.doc.add_object(lopdf::Stream::new(lopdf::Dictionary::new(), b"<xdp:xdp/>".to_vec()));
+    let cat = d.doc.trailer.get(b"Root").and_then(|r| r.as_reference()).unwrap();
+    let af = d.doc.get_dictionary(cat).unwrap().get(b"AcroForm").and_then(|a| a.as_reference()).unwrap();
+    d.doc.get_dictionary_mut(af).unwrap().set("XFA", Object::Reference(xfa));
+    assert_eq!(crate::forms::xfa_kind(&d), Some(true));
+    assert!(crate::forms::remove_xfa(&mut d));
+    let d = reload(&mut d);
+    assert_eq!(crate::forms::xfa_kind(&d), None);
+    assert_eq!(crate::forms::fields(&d)[0].len(), 3, "the regular form's fields are kept");
+}
+

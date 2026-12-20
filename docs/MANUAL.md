@@ -445,6 +445,24 @@ is required are all read. **Show: Form fields** lists only the fields.
   "Yes" or "No".
 - In the **Checker**, **Enter** on a form field problem goes to that field in the list.
 
+**Forms that only look like forms.** A form made for printing has places to write and tick
+but no fields. The list finds them, each after the text that labels it:
+*"Blank to fill in (underscores), next to “Name”. Not a form field. M makes it a text
+field."* It finds runs of underscores, drawn lines with a label just before them, box
+characters (☐) and small drawn boxes. A box in a form laid out as a table is named by its row
+and column: *"Owns a car: Yes"*.
+
+- **M** makes the blank a fillable field: a text field or a check box, named from its label,
+  in a Form tag after its label's. The underscores or line become an artifact.
+- **Enter** opens **Make a Form Field**, to change the name, choose text field or check box,
+  and choose a fillable field or a field of a printed form. A printed form's field is tagged
+  so a screen reader can tell what it is ("First name, text field"), but isn't fillable.
+- **Make fields from every blank** (under the list) does them all, fillable or printed.
+- A form with an **XFA part** says so under the list. An XFA-only form can't meet PDF/UA, and
+  TagCraft can't turn it into a regular form. A hybrid form (XFA and a regular form, as the
+  IRS makes them) offers **Keep only the regular form**. Name its fields first: their names
+  come from the XFA part.
+
 Content that is already tagged moves into the new tag, and an artifact stops being one
 (anything else in the same artifact stays an artifact). Entries chosen on two pages become
 one tag: a paragraph that runs onto the next page is one paragraph. Tagging a picture as a
@@ -731,6 +749,7 @@ the tree have spoken names, for example *"H1 tag: Spring at the Garden, collapse
 | In the Content list: **1**–**6**, **P**, **L**, **F**, **A** | Tag the chosen entries as a heading, paragraph, list, figure or artifact |
 | In the Content list: **S**, **Shift+A**, **O** | Tag as suggested; a repeated header or footer as an artifact on every page; read with OCR |
 | In the Content list, on a form field: **N**, **Enter** | Name it (and put it in a Form tag); type its name and mark it required |
+| In the Content list, on a blank: **M**, **Enter** | Make it a fillable field; choose its name, kind, and fillable or printed |
 | In the Content list: **Enter** | Tag as… (any tag type); on a tagged entry with nothing chosen, select its tag |
 | **Enter** in a text field | Apply the value |
 | **Escape** | Close a menu or a dialog |

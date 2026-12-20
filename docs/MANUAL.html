@@ -412,6 +412,24 @@ say nothing ("Choice1") get the text beside them as their choice, so a screen re
 "Yes" or "No".</li>
 <li>In the <strong>Checker</strong>, <strong>Enter</strong> on a form field problem goes to that field in the list.</li>
 </ul>
+<p><strong>Forms that only look like forms.</strong> A form made for printing has places to write and tick
+but no fields. The list finds them, each after the text that labels it:
+<em>"Blank to fill in (underscores), next to “Name”. Not a form field. M makes it a text
+field."</em> It finds runs of underscores, drawn lines with a label just before them, box
+characters (☐) and small drawn boxes. A box in a form laid out as a table is named by its row
+and column: <em>"Owns a car: Yes"</em>.</p>
+<ul>
+<li><strong>M</strong> makes the blank a fillable field: a text field or a check box, named from its label,
+in a Form tag after its label's. The underscores or line become an artifact.</li>
+<li><strong>Enter</strong> opens <strong>Make a Form Field</strong>, to change the name, choose text field or check box,
+and choose a fillable field or a field of a printed form. A printed form's field is tagged
+so a screen reader can tell what it is ("First name, text field"), but isn't fillable.</li>
+<li><strong>Make fields from every blank</strong> (under the list) does them all, fillable or printed.</li>
+<li>A form with an <strong>XFA part</strong> says so under the list. An XFA-only form can't meet PDF/UA, and
+TagCraft can't turn it into a regular form. A hybrid form (XFA and a regular form, as the
+IRS makes them) offers <strong>Keep only the regular form</strong>. Name its fields first: their names
+come from the XFA part.</li>
+</ul>
 <p>Content that is already tagged moves into the new tag, and an artifact stops being one
 (anything else in the same artifact stays an artifact). Entries chosen on two pages become
 one tag: a paragraph that runs onto the next page is one paragraph. Tagging a picture as a
@@ -661,6 +679,7 @@ the tree have spoken names, for example <em>"H1 tag: Spring at the Garden, colla
 <tr><td>In the Content list: <strong>1</strong>–<strong>6</strong>, <strong>P</strong>, <strong>L</strong>, <strong>F</strong>, <strong>A</strong></td><td>Tag the chosen entries as a heading, paragraph, list, figure or artifact</td></tr>
 <tr><td>In the Content list: <strong>S</strong>, <strong>Shift+A</strong>, <strong>O</strong></td><td>Tag as suggested; a repeated header or footer as an artifact on every page; read with OCR</td></tr>
 <tr><td>In the Content list, on a form field: <strong>N</strong>, <strong>Enter</strong></td><td>Name it (and put it in a Form tag); type its name and mark it required</td></tr>
+<tr><td>In the Content list, on a blank: <strong>M</strong>, <strong>Enter</strong></td><td>Make it a fillable field; choose its name, kind, and fillable or printed</td></tr>
 <tr><td>In the Content list: <strong>Enter</strong></td><td>Tag as… (any tag type); on a tagged entry with nothing chosen, select its tag</td></tr>
 <tr><td><strong>Enter</strong> in a text field</td><td>Apply the value</td></tr>
 <tr><td><strong>Escape</strong></td><td>Close a menu or a dialog</td></tr>

@@ -124,6 +124,9 @@ enum Dialog {
     /// A form field's name for screen readers, and whether it is required (the Content list
     /// entry's key).
     Field { key: (usize, usize), name: String, required: bool },
+    /// Making form fields from blanks (Content list keys): the name (one blank), a check box
+    /// rather than a text field (one blank), and fillable or of a printed form.
+    Blanks { keys: Vec<(usize, usize)>, name: String, check: bool, fillable: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -2767,7 +2770,7 @@ impl App {
             ClistFilter::All => true,
             ClistFilter::Untagged => e.state.untagged(),
             ClistFilter::Artifacts => e.state == State::Artifact,
-            ClistFilter::Fields => e.what == What::Field,
+            ClistFilter::Fields => matches!(e.what, What::Field | What::Blank),
         };
         // an entry's rows inside it: its lines, or for a single line its pieces
         let parts_of = |e: &cl::Entry| -> Vec<Vec<usize>> {
@@ -2814,7 +2817,7 @@ impl App {
         if let Some((p, it)) = self.clist.after_field.take() {
             let by_columns = self.clist.by_columns;
             let order_of = |q: usize| -> Vec<usize> { if by_columns { c.visual[q].clone() } else { (0..c.pages[q].len()).collect() } };
-            let unnamed = |e: &cl::Entry| e.field.as_ref().is_some_and(|f| f.tu.is_none());
+            let unnamed = |e: &cl::Entry| e.blank.is_some() || e.field.as_ref().is_some_and(|f| f.tu.is_none());
             let at = order_of(p).iter().position(|i| c.pages[p][*i].items[0] == it);
             let next = order_of(p).into_iter().skip(at.map(|a| a + 1).unwrap_or(0)).map(|i| &c.pages[p][i]).find(|e| keep(e) && unnamed(e)).map(key)
                 .or_else(|| (p + 1..n).find_map(|q| order_of(q).into_iter().map(|i| &c.pages[q][i]).find(|e| keep(e) && unnamed(e)).map(key)))
@@ -2944,6 +2947,9 @@ impl App {
             Suggested(Vec<(usize, usize)>),
             Ocr(Vec<(usize, usize)>),
             NameFields(Vec<(usize, usize)>),
+            MakeFields(Vec<(usize, usize)>, bool),
+            RemoveXfa,
+            BlankDialog(Vec<(usize, usize)>),
             FieldDialog((usize, usize)),
             NameAll,
             AllCopies(Vec<(usize, usize)>),
@@ -3041,6 +3047,7 @@ impl App {
                             let suggested = ui.input_mut(|i| i.consume_key(none, Key::S));
                             let ocr = ui.input_mut(|i| i.consume_key(none, Key::O));
                             let name_key = ui.input_mut(|i| i.consume_key(none, Key::N));
+                            let make_key = ui.input_mut(|i| i.consume_key(none, Key::M));
                             let at = |k: usize| ids.get(k).copied();
                             if up && j > 0 {
                                 new_focus = at(j - 1);
@@ -3108,12 +3115,17 @@ impl App {
                                 if name_key {
                                     acts.push(Act::NameFields(targets(Some(k))));
                                 }
+                                if make_key {
+                                    acts.push(Act::MakeFields(targets(Some(k)), true));
+                                }
                                 if all_copies {
                                     acts.push(Act::AllCopies(targets(Some(k))));
                                 }
                             }
                             if enter && entry.is_some_and(|e| e.what == What::Field) {
                                 acts.push(Act::FieldDialog(rk.unwrap()));
+                            } else if enter && entry.is_some_and(|e| e.what == What::Blank) {
+                                acts.push(Act::BlankDialog(targets(rk)));
                             } else if enter {
                                 match (entry.map(|e| e.state), chosen.is_empty()) {
                                     (None, _) => acts.push(Act::Toggle(row.page)),
@@ -3181,6 +3193,7 @@ impl App {
                                     What::Text if e.unreadable => "(text that can't be read)".to_string(),
                                     What::Text => e.text.clone(),
                                     What::Picture => "Picture".to_string(),
+                                    What::Blank => e.blank.as_ref().map(|b| format!("{}{}", if b.kind == crate::forms::BlankKind::Box { "Box to tick" } else { "Blank to fill in" }, e.label.as_ref().map(|l| format!(" (next to \u{201c}{l}\u{201d})")).unwrap_or_default())).unwrap_or_default(),
                                     What::Field => e.field.as_ref().map(|f| match &f.tu { Some(tu) => format!("{}: {tu}", f.kind.words()), None => format!("{}, no name{}", f.kind.words(), e.label.as_ref().map(|l| format!(" (next to \u{201c}{l}\u{201d})")).unwrap_or_default()) }).unwrap_or_default(),
                                     What::Shapes(k) => if k == 1 { "1 line or shape".to_string() } else { format!("{k} lines and shapes") },
                                     };
@@ -3198,6 +3211,9 @@ impl App {
         let focus_key = self.clist.stop.and_then(|s| rows.iter().find(|r| r.id == s)).and_then(row_key);
         let count = if chosen.is_empty() { usize::from(focus_key.is_some()) } else { chosen.len() };
         let has_fields = c.pages.iter().flatten().any(|e| e.what == What::Field);
+        let blank_keys: Vec<(usize, usize)> = c.pages.iter().flatten().filter(|e| e.what == What::Blank).map(key).collect();
+        let has_blanks = !blank_keys.is_empty();
+        let xfa = crate::forms::xfa_kind(d);
         let footer_top = ui.cursor().min.y;
         ui.separator();
         let chosen_words = match chosen.len() {
@@ -3216,7 +3232,22 @@ impl App {
             if has_fields && ui.button("Name every field").on_hover_text("Name every form field that has no name, from what the form offers or the text beside it, and put each in a Form tag").clicked() {
                 acts.push(Act::NameAll);
             }
+            if has_blanks && ui.button("Make fields from every blank").on_hover_text("Lines to write on and boxes to tick that aren't form fields: make them fields (fillable, or of a printed form)").clicked() {
+                acts.push(Act::BlankDialog(blank_keys.clone()));
+            }
         });
+        match xfa {
+            Some(true) => {
+                ui.label(RichText::new("This form also has an XFA part, a format that can't meet PDF/UA. Acrobat may fill the form in from it, so it may not read the names set here. Name every field first (names come from it), then Keep only the regular form removes it, with any calculations or scripts it holds.").small());
+                if ui.button("Keep only the regular form").clicked() {
+                    acts.push(Act::RemoveXfa);
+                }
+            }
+            Some(false) => {
+                ui.label(RichText::new("This is an XFA form: its fields exist only in a format that can't meet PDF/UA, and TagCraft can't turn it into a regular form. It needs to be made again as a regular form, for example in the program it came from.").small());
+            }
+            None => {}
+        }
         let footer_h = ui.cursor().min.y - footer_top;
         if (footer_h - self.clist.footer_h).abs() > 0.5 {
             self.clist.footer_h = footer_h;
@@ -3293,6 +3324,25 @@ impl App {
                 Act::Quick(keys, q) => self.clist_tag(keys, q),
                 Act::Ocr(keys) => self.clist_ocr(keys),
                 Act::NameFields(keys) => self.clist_name_fields(keys, false),
+                Act::MakeFields(keys, fillable) => self.clist_make_fields(keys, fillable, None),
+                Act::RemoveXfa => {
+                    if let Some(d) = self.doc.as_mut() {
+                        let gone = d.one_step(|d| {
+                            d.snapshot();
+                            crate::forms::remove_xfa(d)
+                        });
+                        self.changed(if gone { "The XFA part was removed; the regular form is kept." } else { "This form has no XFA part." });
+                    }
+                }
+                Act::BlankDialog(keys) => {
+                    let es = self.clist_entries(&keys);
+                    let blanks: Vec<&crate::contentlist::Entry> = es.iter().filter(|e| e.blank.is_some()).collect();
+                    if let Some(first) = blanks.first() {
+                        let name = if blanks.len() == 1 { first.label.clone().unwrap_or_default() } else { String::new() };
+                        let check = first.blank.as_ref().is_some_and(|b| b.kind == crate::forms::BlankKind::Box);
+                        self.dialog = Some(Dialog::Blanks { keys: blanks.iter().map(|e| (e.page, e.items[0])).collect(), name, check, fillable: true });
+                    }
+                }
                 Act::NameAll => {
                     let keys: Vec<(usize, usize)> = self.clist.cache.as_ref().map(|c| c.pages.iter().flatten().filter(|e| e.what == What::Field).map(|e| (e.page, e.items[0])).collect()).unwrap_or_default();
                     self.clist_name_fields(keys, true);
@@ -3564,6 +3614,68 @@ impl App {
             self.clist.filter = ClistFilter::Fields;
         }
         self.after_field(if all { (0, 0) } else { last }, msg);
+    }
+
+    /// Makes form fields from blanks: fillable fields, or fields of a printed form; each named
+    /// from the text beside it (or, for one blank from its dialog, the name and kind given), in
+    /// a Form tag after its label's. One undo step.
+    fn clist_make_fields(&mut self, keys: Vec<(usize, usize)>, fillable: bool, one: Option<(String, bool)>) {
+        let es = self.clist_entries(&keys);
+        let mut jobs: Vec<(crate::forms::Blank, String, (Option<ObjectId>, InsertPos))> = vec![];
+        let mut unnamed = 0;
+        for e in es.iter().filter(|e| e.blank.is_some()) {
+            let mut b = (**e.blank.as_ref().unwrap()).clone();
+            let name = match &one {
+                Some((n, check)) => {
+                    b.kind = if *check { crate::forms::BlankKind::Box } else { crate::forms::BlankKind::Line };
+                    n.clone()
+                }
+                None => e.label.clone().unwrap_or_default(),
+            };
+            if name.trim().is_empty() {
+                unnamed += 1;
+            }
+            jobs.push((b, name, self.field_place(e)));
+        }
+        if jobs.is_empty() {
+            return self.set_status("M makes form fields from blanks (lines to write on, boxes to tick); this entry isn't one.");
+        }
+        let Some(d) = self.doc.as_mut() else { return };
+        let mut errors = 0;
+        d.one_step(|d| {
+            d.snapshot();
+            for (b, n, (target, pos)) in &jobs {
+                if fillable {
+                    crate::forms::make_field(d, b, n, *target, *pos);
+                } else if crate::forms::print_field(d, b, n, *target, *pos).is_err() {
+                    errors += 1;
+                }
+            }
+            d.refresh_content();
+            d.touched();
+        });
+        let (texts, boxes) = (jobs.iter().filter(|j| j.0.kind == crate::forms::BlankKind::Line).count(), jobs.iter().filter(|j| j.0.kind == crate::forms::BlankKind::Box).count());
+        let count = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+        let kinds = match (texts, boxes) {
+            (1, 0) => "a text field".to_string(),
+            (0, 1) => "a check box".to_string(),
+            (t, 0) => count(t, "text field", "text fields"),
+            (0, b) => count(b, "check box", "check boxes"),
+            (t, b) => format!("{} and {}", count(t, "text field", "text fields"), count(b, "check box", "check boxes")),
+        };
+        let mut msg = if fillable { format!("Made {kinds}") } else { format!("Tagged {kinds} of a printed form") };
+        if jobs.len() == 1 && !jobs[0].1.trim().is_empty() {
+            msg.push_str(&format!(": {}", jobs[0].1.trim()));
+        }
+        let mut msg = with_stop(&msg);
+        if unnamed > 0 {
+            msg.push_str(&format!(" {unnamed} had no text beside them to name them from: Enter on each gives it a name."));
+        }
+        if errors > 0 {
+            msg.push_str(&format!(" {errors} couldn't be tagged."));
+        }
+        let first = jobs.first().map(|(b, _, _)| (b.page, 0)).unwrap();
+        self.after_field(first, msg);
     }
 
     fn clist_tag_dialog(&mut self, keys: Vec<(usize, usize)>) {
@@ -4228,6 +4340,7 @@ impl App {
             Dialog::Message { title, .. } => title.clone(),
             Dialog::AltText { .. } => "Alternative Text".into(),
             Dialog::Field { .. } => "Form Field".into(),
+            Dialog::Blanks { keys, .. } => if keys.len() == 1 { "Make a Form Field".into() } else { "Make Form Fields".into() },
             Dialog::About => "Product Information".into(),
             Dialog::TagRegion { .. } => "Tag Selection".into(),
             Dialog::InsertSpaces { .. } => "Insert Spaces".into(),
@@ -4913,6 +5026,28 @@ impl App {
                     if ok_cancel(ui, &mut keep) {
                         let (k, n, r) = (*key, name.clone(), *required);
                         self.clist_set_field(k, &n, Some(r));
+                    }
+                }
+                Dialog::Blanks { keys, name, check, fillable } => {
+                    if keys.len() == 1 {
+                        ui.label("This looks like a form field, but it isn't one: screen readers can't tell what goes here, and it can't be filled in on screen.");
+                        let l = caption(ui, "Name");
+                        ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY)).labelled_by(l.id);
+                        radio_group(ui, "Kind", |ui| {
+                            ui.radio_value(check, false, "A text field");
+                            ui.radio_value(check, true, "A check box");
+                        });
+                    } else {
+                        ui.label(format!("{} places look like form fields but aren't: lines to write on and boxes to tick. Each is named from the text beside it.", keys.len()));
+                    }
+                    radio_group(ui, "Make", |ui| {
+                        ui.radio_value(fillable, true, "Fillable fields, to fill in on screen (best for most forms)");
+                        ui.radio_value(fillable, false, "Fields of a printed form: tagged so screen readers can tell what they are, not fillable");
+                    });
+                    if ok_cancel(ui, &mut keep) {
+                        let (k, f) = (keys.clone(), *fillable);
+                        let one = (k.len() == 1).then(|| (name.clone(), *check));
+                        self.clist_make_fields(k, f, one);
                     }
                 }
                 Dialog::AltText { id, text } => {

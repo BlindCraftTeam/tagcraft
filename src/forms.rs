@@ -4,7 +4,7 @@
 
 use crate::model::{InsertPos, Kid, PdfDoc};
 use crate::util::*;
-use lopdf::{Dictionary, Object, ObjectId};
+use lopdf::{dictionary, Dictionary, Object, ObjectId};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -524,4 +524,362 @@ pub fn words(f: &Field, label: Option<&str>) -> String {
         }
     }
     s
+}
+
+// ---- blanks: forms that only look like forms ----------------------------------------------
+
+/// What a blank on the page is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlankKind {
+    /// A line to write on: a text field.
+    Line,
+    /// A box to tick: a check box.
+    Box,
+}
+
+/// A place on a page that looks like a form field but isn't one: a run of underscores, a
+/// drawn line with a label beside it, a box character (☐) or a small drawn square.
+#[derive(Clone, Debug)]
+pub struct Blank {
+    pub page: usize,
+    pub kind: BlankKind,
+    /// Where a field for it goes.
+    pub rect: [f64; 4],
+    /// How it is drawn: "underscores", "a drawn line", "a box character", "a drawn box".
+    pub how: &'static str,
+    /// The page items that draw it.
+    pub items: Vec<usize>,
+    /// Those items draw the blank and nothing else (so they can become artifacts).
+    pub only_blank: bool,
+    /// Its label when the same text draws both ("Name: ______").
+    pub own_label: Option<String>,
+}
+
+const BOX_CHARS: [char; 6] = ['☐', '□', '❑', '◻', '▢', '⬜'];
+
+/// The start of the annotation name (NM) of a field TagCraft made from a blank.
+const MADE: &str = "tagcraft-blank-";
+
+/// The x range of characters `a..b` of an item's text, by their share of its width.
+fn char_span(it: &crate::content::Item, a: usize, b: usize) -> (f64, f64) {
+    let n = it.text.chars().count().max(1) as f64;
+    let w = it.bbox[2] - it.bbox[0];
+    (it.bbox[0] + w * a as f64 / n, it.bbox[0] + w * b as f64 / n)
+}
+
+/// The blanks on a page. A page with form fields that came with the form isn't looked at: its
+/// lines and boxes are what those fields sit on. (Fields TagCraft made from blanks don't count:
+/// the page's other blanks are still waiting.)
+pub fn blanks(d: &PdfDoc, page: usize, fields: &[Field]) -> Vec<Blank> {
+    use crate::content::Kind;
+    let Some(pc) = d.content.get(page) else { return vec![] };
+    let made = |f: &Field| d.doc.get_dictionary(f.annot).ok().and_then(|a| get_text(&d.doc, a, b"NM")).is_some_and(|n| n.starts_with(MADE));
+    if fields.iter().any(|f| !made(f)) {
+        return vec![];
+    }
+    let mut out: Vec<Blank> = vec![];
+    let texts: Vec<&crate::content::Item> = pc.items.iter().filter(|it| it.kind == Kind::Text && it.text.chars().any(char::is_alphanumeric)).collect();
+    let words = |t: &crate::content::Item| t.text.chars().any(char::is_alphabetic);
+    // small squares, to tell a chart's touching cells from a form's separate boxes
+    let squares: Vec<[f64; 4]> = pc.items.iter().filter(|it| it.kind == Kind::Path).map(|it| it.bbox).filter(|b| (4.0..=24.0).contains(&(b[2] - b[0])) && (4.0..=24.0).contains(&(b[3] - b[1]))).collect();
+    // links (their underlines aren't lines to write on)
+    let links: Vec<[f64; 4]> = d.doc.get_dictionary(d.pages[page]).ok().and_then(|pd| pd.get(b"Annots").ok()).map(|a| as_list(&d.doc, a)).unwrap_or_default().iter()
+        .filter_map(|a| if let Object::Reference(r) = a { d.doc.get_dictionary(*r).ok() } else { None })
+        .filter(|ad| get_name(&d.doc, ad, b"Subtype").as_deref() == Some("Link"))
+        .filter_map(|ad| ad.get(b"Rect").ok().and_then(|r| rect_of(&d.doc, r)))
+        .collect();
+    for (i, it) in pc.items.iter().enumerate() {
+        match it.kind {
+            Kind::Text => {
+                let chars: Vec<char> = it.text.chars().collect();
+                let h = (it.bbox[3] - it.bbox[1]).max(8.0);
+                // runs of three or more underscores
+                let mut k = 0;
+                while k < chars.len() {
+                    if chars[k] == '_' {
+                        let start = k;
+                        while k < chars.len() && chars[k] == '_' {
+                            k += 1;
+                        }
+                        if k - start >= 3 {
+                            let (x0, x1) = char_span(it, start, k);
+                            let only = it.text.trim().chars().all(|c| c == '_');
+                            let before: String = chars[..start].iter().collect::<String>().rsplit("__").next().unwrap_or("").to_string();
+                            let own = Some(clean_label(&before)).filter(|t| t.chars().any(char::is_alphanumeric));
+                            out.push(Blank { page, kind: BlankKind::Line, rect: [x0, it.bbox[1], x1, it.bbox[1] + h.max(14.0)], how: "underscores", items: vec![i], only_blank: only, own_label: own });
+                        }
+                    } else {
+                        k += 1;
+                    }
+                }
+                // box characters
+                for (k, c) in chars.iter().enumerate() {
+                    if BOX_CHARS.contains(c) {
+                        let (x0, x1) = char_span(it, k, k + 1);
+                        let side = (x1 - x0).max(h * 0.7);
+                        let cy = (it.bbox[1] + it.bbox[3]) / 2.0;
+                        let only = it.text.trim().chars().count() == 1;
+                        let after: String = chars[k + 1..].iter().collect();
+                        let own = Some(clean_label(after.split(BOX_CHARS).next().unwrap_or(""))).filter(|t| t.chars().any(char::is_alphanumeric));
+                        out.push(Blank { page, kind: BlankKind::Box, rect: [x0, cy - side / 2.0, x0 + side, cy + side / 2.0], how: "a box character", items: vec![i], only_blank: only, own_label: own });
+                    }
+                }
+            }
+            Kind::Path => {
+                let b = it.bbox;
+                let (w, h) = (b[2] - b[0], b[3] - b[1]);
+                if h < 2.5 && w >= 36.0 {
+                    // a line to write on: its label ends just before it, at its height, and
+                    // the space above it is empty (a table's rule has its cells' text above)
+                    let labelled = texts.iter().any(|t| words(t) && t.bbox[2] <= b[0] + 2.0 && b[0] - t.bbox[2] < 24.0 && (t.bbox[1] - b[1]).abs() < 6.0);
+                    let room = !texts.iter().any(|t| t.bbox[0] < b[2] && t.bbox[2] > b[0] && t.bbox[1] >= b[1] - 1.0 && t.bbox[1] - b[3] < 12.0);
+                    let link = links.iter().any(|l| b[0] >= l[0] - 3.0 && b[2] <= l[2] + 3.0 && b[1] >= l[1] - 4.0 && b[3] <= l[3] + 4.0);
+                    if labelled && room && !link {
+                        out.push(Blank { page, kind: BlankKind::Line, rect: [b[0], b[3], b[2], b[3] + 14.0], how: "a drawn line", items: vec![i], only_blank: true, own_label: None });
+                    }
+                } else if (6.0..=20.0).contains(&w) && (6.0..=20.0).contains(&h) && (w - h).abs() <= 0.35 * w.max(h) {
+                    // a small empty square: a box to tick
+                    let empty = !texts.iter().any(|t| {
+                        let (x, y) = ((t.bbox[0] + t.bbox[2]) / 2.0, (t.bbox[1] + t.bbox[3]) / 2.0);
+                        x > b[0] && x < b[2] && y > b[1] && y < b[3]
+                    });
+                    // with a label close on its right, or (in a form laid out as a table) a row
+                    // label on its left and a column heading above it
+                    let same = |t: &[f64; 4]| b[3].min(t[3]) - b[1].max(t[1]) > 0.4 * h.min(t[3] - t[1]).max(1.0);
+                    let right = texts.iter().any(|t| words(t) && same(&t.bbox) && t.bbox[0] >= b[2] - 2.0 && t.bbox[0] - b[2] < 30.0);
+                    let row = texts.iter().any(|t| words(t) && same(&t.bbox) && t.bbox[2] <= b[0] && t.text.split_whitespace().count() <= 8);
+                    // a chart's cells touch their neighbours; a form's boxes stand apart
+                    let touching = squares.iter().any(|o| o != &b && o[0] <= b[2] + 3.0 && o[2] >= b[0] - 3.0 && o[1] <= b[3] + 3.0 && o[3] >= b[1] - 3.0);
+                    let cx = (b[0] + b[2]) / 2.0;
+                    let col = texts.iter().any(|t| t.bbox[1] >= b[3] && t.bbox[1] - b[3] < 120.0 && t.bbox[0] - 4.0 <= cx && t.bbox[2] + 4.0 >= cx && t.text.split_whitespace().count() <= 4);
+                    if empty && !touching && (right || (row && col)) {
+                        out.push(Blank { page, kind: BlankKind::Box, rect: b, how: "a drawn box", items: vec![i], only_blank: true, own_label: None });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // a box drawn twice (fill and outline) or a line under underscores: one blank
+    let mut kept: Vec<Blank> = vec![];
+    for b in out {
+        let c = ((b.rect[0] + b.rect[2]) / 2.0, (b.rect[1] + b.rect[3]) / 2.0);
+        let inside = |r: &[f64; 4]| c.0 > r[0] && c.0 < r[2] && c.1 > r[1] - 4.0 && c.1 < r[3] + 4.0;
+        if fields.iter().any(|f| inside(&f.rect)) {
+            continue;
+        }
+        match kept.iter_mut().find(|k| k.kind == b.kind && inside(&k.rect)) {
+            Some(k) => k.items.extend(b.items),
+            None => kept.push(b),
+        }
+    }
+    kept
+}
+
+/// What labels a blank: as for a field (left or above for a line, right for a box). A box
+/// with no text close on its right, in a form laid out as a table, is named by its row (the
+/// text on its left) and its column (the heading above it): "Owns a car: Yes".
+pub fn blank_label(b: &Blank, lines: &[([f64; 4], String)]) -> Option<String> {
+    if b.own_label.is_some() {
+        return b.own_label.clone();
+    }
+    let probe = Field { annot: (0, 0), field: (0, 0), page: b.page, rect: b.rect, kind: if b.kind == BlankKind::Box { FieldKind::Check } else { FieldKind::Text }, name: String::new(), tu: None, choice: None, required: false, read_only: false, checked: None, value: None, owner: None, offered: None, question: None };
+    if b.kind == BlankKind::Line {
+        return label_for(&probe, lines);
+    }
+    let r = b.rect;
+    let h = (r[3] - r[1]).max(4.0);
+    let same_line = |x: &[f64; 4]| r[3].min(x[3]) - r[1].max(x[1]) > 0.4 * h.min(x[3] - x[1]).max(1.0);
+    let usable = |t: &str| t.chars().any(char::is_alphanumeric);
+    let close_right = lines.iter().filter(|(x, t)| usable(t) && same_line(x) && x[0] >= r[2] - 2.0 && x[0] - r[2] < 30.0).min_by(|a, c| a.0[0].total_cmp(&c.0[0]));
+    if let Some((_, t)) = close_right {
+        return Some(clean_label(t)).filter(|t| !t.is_empty());
+    }
+    let row = lines.iter().filter(|(x, t)| usable(t) && same_line(x) && x[2] <= r[0] + 2.0 && r[0] - x[2] < 300.0).min_by(|a, c| (r[0] - a.0[2]).total_cmp(&(r[0] - c.0[2]))).map(|(_, t)| clean_label(t));
+    let cx = (r[0] + r[2]) / 2.0;
+    let col = lines.iter().filter(|(x, t)| usable(t) && x[1] >= r[3] && x[1] - r[3] < 250.0 && x[0] - 4.0 <= cx && x[2] + 4.0 >= cx).min_by(|a, c| a.0[1].total_cmp(&c.0[1])).map(|(_, t)| clean_label(t));
+    match (row, col) {
+        (Some(r), Some(c)) => Some(format!("{r}: {c}")),
+        (r, c) => r.or(c).or_else(|| label_for(&probe, lines)),
+    }
+}
+
+/// How a blank reads in the Content list.
+pub fn blank_words(b: &Blank, label: Option<&str>) -> String {
+    let what = match b.kind {
+        BlankKind::Line => "Blank to fill in",
+        BlankKind::Box => "Box to tick",
+    };
+    let next = label.map(|l| format!(", next to \u{201c}{l}\u{201d}")).unwrap_or_default();
+    let make = match b.kind {
+        BlankKind::Line => "M makes it a text field",
+        BlankKind::Box => "M makes it a check box",
+    };
+    format!("{what} ({}){next}. Not a form field. {make}.", b.how)
+}
+
+/// A field name for T (the form's own name, not what is read): the label's letters and
+/// digits, made unique among the form's fields.
+fn field_t(d: &PdfDoc, label: &str) -> String {
+    let base: String = label.split_whitespace().take(4).collect::<Vec<_>>().join("_").chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
+    let base = if base.is_empty() { "field".to_string() } else { base };
+    let taken: std::collections::HashSet<String> = fields(d).into_iter().flatten().map(|f| f.name).collect();
+    if !taken.contains(&base) {
+        return base;
+    }
+    (2..).map(|n| format!("{base}_{n}")).find(|n| !taken.contains(n)).unwrap()
+}
+
+/// The form (AcroForm) of the document, made when there is none, with the fonts its fields
+/// use: Helvetica for text, ZapfDingbats for check marks.
+fn acroform(d: &mut PdfDoc) -> ObjectId {
+    let root = d.doc.trailer.get(b"Root").ok().and_then(|r| r.as_reference().ok());
+    if let Some(root) = root {
+        if let Ok(cat) = d.doc.get_dictionary(root) {
+            if let Some(af) = ref_of(cat, b"AcroForm") {
+                return af;
+            }
+        }
+    }
+    let helv = d.doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding" });
+    let zadb = d.doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "ZapfDingbats" });
+    let af = d.doc.add_object(dictionary! {
+        "Fields" => Vec::<Object>::new(),
+        "DA" => Object::string_literal("/Helv 0 Tf 0 g"),
+        "DR" => dictionary! { "Font" => dictionary! { "Helv" => helv, "ZaDb" => zadb } },
+    });
+    if let Some(root) = root {
+        if let Ok(cat) = d.doc.get_dictionary_mut(root) {
+            cat.set("AcroForm", Object::Reference(af));
+        }
+    }
+    af
+}
+
+/// An appearance stream of a field's size.
+fn appearance(d: &mut PdfDoc, w: f64, h: f64, ops: &str, zadb: bool) -> ObjectId {
+    let mut dict = dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![Object::Integer(0), Object::Integer(0), Object::Real(w as f32), Object::Real(h as f32)] };
+    if zadb {
+        let font = d.doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "ZapfDingbats" });
+        dict.set("Resources", dictionary! { "Font" => dictionary! { "ZaDb" => font } });
+    }
+    d.doc.add_object(lopdf::Stream::new(dict, ops.as_bytes().to_vec()))
+}
+
+/// Makes a real form field where a blank is: a text field over a line to write on, a check
+/// box over a box to tick, named `name` (what screen readers say), in a Form tag at
+/// target/pos (the page's Tab order then follows the tags). The blank's own drawing becomes an
+/// artifact when it draws nothing else. Returns the widget. The caller makes it one undo step.
+pub fn make_field(d: &mut PdfDoc, b: &Blank, name: &str, target: Option<ObjectId>, pos: InsertPos) -> ObjectId {
+    let page_id = d.pages[b.page];
+    let af = acroform(d);
+    let t = field_t(d, name);
+    let r = b.rect;
+    let (w, h) = (r[2] - r[0], r[3] - r[1]);
+    let rect: Vec<Object> = r.iter().map(|v| Object::Real(*v as f32)).collect();
+    let mut widget = dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "F" => 4, "P" => page_id, "Rect" => rect,
+        "T" => Object::string_literal(t.as_str()), "TU" => text_obj(name.trim()),
+        "NM" => Object::string_literal(format!("{MADE}{t}")),
+    };
+    match b.kind {
+        BlankKind::Line => {
+            let ap = appearance(d, w, h, "/Tx BMC EMC", false);
+            widget.set("FT", "Tx");
+            widget.set("DA", Object::string_literal("/Helv 0 Tf 0 g"));
+            widget.set("AP", dictionary! { "N" => ap });
+        }
+        BlankKind::Box => {
+            // a check mark (ZapfDingbats "4") when on, nothing when off
+            let size = (h * 0.8).max(4.0);
+            let on = appearance(d, w, h, &format!("q 0 g BT /ZaDb {size:.1} Tf {:.1} {:.1} Td (4) Tj ET Q", (w - size * 0.75) / 2.0, (h - size * 0.7) / 2.0), true);
+            let off = appearance(d, w, h, "", false);
+            widget.set("FT", "Btn");
+            widget.set("DA", Object::string_literal("/ZaDb 0 Tf 0 g"));
+            widget.set("MK", dictionary! { "CA" => Object::string_literal("4") });
+            widget.set("AP", dictionary! { "N" => dictionary! { "Yes" => on, "Off" => off } });
+            widget.set("AS", "Off");
+            widget.set("V", "Off");
+        }
+    }
+    let wid = d.doc.add_object(widget);
+    // on the page, and in the form
+    if let Ok(pd) = d.doc.get_dictionary_mut(page_id) {
+        let mut annots = match pd.get(b"Annots") {
+            Ok(Object::Array(a)) => a.clone(),
+            _ => vec![],
+        };
+        annots.push(Object::Reference(wid));
+        pd.set("Annots", annots);
+    }
+    if let Ok(x) = d.doc.get_dictionary_mut(af) {
+        let mut list = match x.get(b"Fields") {
+            Ok(Object::Array(a)) => a.clone(),
+            _ => vec![],
+        };
+        list.push(Object::Reference(wid));
+        x.set("Fields", list);
+    }
+    // the blank's drawing (underscores, the line, the box) is decoration now
+    if b.only_blank {
+        let _ = d.tag_items_inner(b.page, &b.items, "", true, None, InsertPos::Inside);
+    }
+    tag_field(d, wid, b.page, target, pos);
+    d.refresh_content();
+    wid
+}
+
+/// Tags a blank as a field of a printed form (a Form tag with PrintField attributes: its role,
+/// text field or check box, and its name), for a form meant to be filled in on paper. The
+/// blank's drawing (and, when the same text draws it, its label) goes in the tag.
+pub fn print_field(d: &mut PdfDoc, b: &Blank, name: &str, target: Option<ObjectId>, pos: InsertPos) -> Result<ObjectId, String> {
+    let (id, _) = d.tag_items_inner(b.page, &b.items, "Form", false, target, pos)?;
+    let id = id.ok_or("No tag was made.")?;
+    let role = if b.kind == BlankKind::Box { "cb" } else { "tv" };
+    let mut attrs = dictionary! { "O" => "PrintField", "Role" => role, "Desc" => text_obj(name.trim()) };
+    if b.kind == BlankKind::Box {
+        attrs.set("checked", "off");
+    }
+    if let Ok(x) = d.doc.get_dictionary_mut(id) {
+        x.set("A", Object::Dictionary(attrs));
+    }
+    d.touched();
+    Ok(id)
+}
+
+/// Whether the form has an XFA part: None without one, Some(true) for a hybrid form (XFA
+/// and a regular form, as the IRS makes them), Some(false) for an XFA-only form.
+pub fn xfa_kind(d: &PdfDoc) -> Option<bool> {
+    let cat = d.doc.catalog().ok()?;
+    let af = get_dict(&d.doc, cat, b"AcroForm")?;
+    if !af.has(b"XFA") {
+        return None;
+    }
+    let regular = fields(d).iter().any(|p| !p.is_empty());
+    Some(regular)
+}
+
+/// Removes a hybrid form's XFA part, keeping the regular form (its fields, names and tags).
+/// Returns whether there was one.
+pub fn remove_xfa(d: &mut PdfDoc) -> bool {
+    let Some(root) = d.doc.trailer.get(b"Root").ok().and_then(|r| r.as_reference().ok()) else { return false };
+    let af = d.doc.get_dictionary(root).ok().and_then(|c| ref_of(c, b"AcroForm"));
+    let mut removed = false;
+    match af {
+        Some(af) => {
+            if let Ok(x) = d.doc.get_dictionary_mut(af) {
+                removed = x.remove(b"XFA").is_some();
+            }
+        }
+        None => {
+            if let Ok(Object::Dictionary(x)) = d.doc.get_dictionary_mut(root).map(|c| c.get_mut(b"AcroForm")).and_then(|r| r) {
+                removed = x.remove(b"XFA").is_some();
+            }
+        }
+    }
+    if let Ok(c) = d.doc.get_dictionary_mut(root) {
+        c.remove(b"NeedsRendering");
+    }
+    d.dirty = true;
+    removed
 }

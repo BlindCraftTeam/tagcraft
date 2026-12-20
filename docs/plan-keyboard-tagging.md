@@ -113,7 +113,7 @@ Help such as "date as month, day, year" is typed into the name in Form Field rat
 
 **Done when:** the test forms pass the checker's form checks, and each field reads with its name, type and state when filled in with NVDA in a PDF reader.
 
-## Step 5: Forms that only look like forms
+## Step 5: Forms that only look like forms — built, 2026-12-19
 
 - **Spot the blanks:**
   - underscores ("Name: ______");
@@ -125,6 +125,17 @@ Help such as "date as month, day, year" is typed into the name in Form Field rat
 - **Forms laid out as tables:** each box is named from its row and column ("Owns a car: Yes").
 - **XFA forms:** say plainly that they can't meet PDF/UA. Where the file also has a regular form, offer to keep only that.
 - Calculations and scripts in a form are left as they are.
+- **What was built:**
+  - blanks found and listed beside their labels;
+  - M, Make a Form Field, and Make fields from every blank (fillable, or printed with PrintField attributes);
+  - boxes in table-like forms named "row: column";
+  - XFA forms said plainly, and Keep only the regular form for hybrids.
+- **My calls:**
+  - pages with fields that came with the form aren't searched for blanks;
+  - a drawn line counts only with a label just before it and room above it;
+  - a box counts only with a label beside it, or a row label and column heading, and not touching other boxes (chart cells do).
+  - This keeps false finds to a handful in figures across all the test files.
+  - Fields TagCraft makes carry an annotation name (NM) starting "tagcraft-blank-", so they don't stop the rest of the page's blanks being found.
 
 ## Step 6: The same for assistants (MCP)
 
