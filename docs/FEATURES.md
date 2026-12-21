@@ -77,7 +77,7 @@ follows the system's high contrast, dark mode, text size and font. See
 - `tagcraft --check file.pdf` prints the checker's results in a terminal, for many files at
   once; `tagcraft --content file.pdf` prints the Content list.
 - `tagcraft --mcp` is an MCP server, so AI assistants can check and fix PDFs with TagCraft's
-  tools: see [MCP.md](MCP.md).
+  tools, tag content from the Content list and fix forms: see [MCP.md](MCP.md).
 - The User Manual is inside the app (? → User Manual).
 
 ## Files and pages

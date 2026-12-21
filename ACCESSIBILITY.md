@@ -40,7 +40,7 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 
 **Other ways to work, without the window**
 - `tagcraft --check file.pdf` prints the checker's findings in a terminal, as plain text a screen reader reads line by line.
-- `tagcraft --mcp` lets an AI assistant such as Claude Code or Claude Desktop open a PDF, check it, fix it with TagCraft's tools and save it, from what you ask in your own words. See [docs/MCP.md](docs/MCP.md).
+- `tagcraft --mcp` lets an AI assistant such as Claude Code or Claude Desktop open a PDF, check it, fix it with TagCraft's tools, tag its content and fix its forms the way the Content list does, and save it, from what you ask in your own words. See [docs/MCP.md](docs/MCP.md).
 - Untagged text can be tagged in one step (Tag Text Automatically), and scanned pages read with OCR, so drawing boxes on the page with the mouse is not needed for those.
 
 **Seeing the screen**

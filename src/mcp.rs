@@ -14,7 +14,7 @@ use std::io::{BufRead, Write};
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Tools that need no options, by the name an assistant uses.
-const SIMPLE_TOOLS: [(&str, fn(&mut PdfDoc) -> String, &str); 21] = [
+const SIMPLE_TOOLS: [(&str, fn(&mut PdfDoc) -> String, &str); 22] = [
     ("apply_standard_tags", tools::apply_standard_tags, "Rename custom tags to the standard tag they are role-mapped to"),
     ("remove_all_containers", tools::remove_all_containers, "Unwrap every marked-content container in the page content (cuts content from its tags: only before re-tagging)"),
     ("flag_as_tagged", tools::flag_as_tagged, "Mark the document as a tagged PDF"),
@@ -36,6 +36,7 @@ const SIMPLE_TOOLS: [(&str, fn(&mut PdfDoc) -> String, &str); 21] = [
     ("fix_cid_to_gid_mapping", extra::fix_cid_to_gid, "Set CIDToGIDMap Identity on embedded Type 2 CID fonts that lack a valid one"),
     ("flatten_form_xobjects", extra::flatten_forms, "Draw form XObjects into the page content (forms with tagged content are kept)"),
     ("add_pdfua_identifier", add_pdfua, "Write the PDF/UA identifier into the XMP metadata"),
+    ("keep_only_regular_form", keep_regular_form, "For a hybrid form (an XFA part and a regular form, as the IRS makes them): remove the XFA part, which can't meet PDF/UA, and keep the regular form with its fields, names and tags"),
 ];
 
 fn add_pdfua(d: &mut PdfDoc) -> String {
@@ -45,6 +46,148 @@ fn add_pdfua(d: &mut PdfDoc) -> String {
     d.snapshot();
     d.add_pdfua_identifier();
     "PDF/UA identifier added to the XMP metadata.".into()
+}
+
+fn keep_regular_form(d: &mut PdfDoc) -> String {
+    match crate::forms::xfa_kind(d) {
+        None => "This document has no XFA form.".into(),
+        Some(false) => "This form is XFA only: it has no regular form to keep, so the XFA part stays. An XFA form can't meet PDF/UA; the form has to be made again as a regular form.".into(),
+        Some(true) => {
+            d.snapshot();
+            crate::forms::remove_xfa(d);
+            "The XFA part was removed; the regular form is kept.".into()
+        }
+    }
+}
+
+/// Tools that only read: the Content list worked out for them stays good.
+const READ_ONLY: [&str; 8] = ["document_info", "check", "list_tags", "get_tag", "reading_order", "list_fonts", "list_content", "save_pdf"];
+/// Tools that keep the Content list up to date themselves.
+const CONTENT_TOOLS: [&str; 4] = ["tag_content", "name_field", "name_all_fields", "make_fields"];
+/// Tools after which list_content's ids still name the same content: tagging and naming don't
+/// renumber the page's items. Every other change may (OCR and Insert Spaces add text, make_fields
+/// turns blanks into fields, Undo can take any of them back), so ids have to be listed again.
+const KEEP_IDS: [&str; 14] = ["document_info", "check", "list_tags", "get_tag", "reading_order", "list_fonts", "list_content", "save_pdf", "tag_content", "name_field", "name_all_fields", "set_tag_property", "set_tag_type", "set_table_cell"];
+
+/// An entry's id as the content tools show it: "page:item", the page counted from 1.
+fn show_key(k: (usize, usize)) -> String {
+    format!("{}:{}", k.0 + 1, k.1)
+}
+
+fn parse_key(v: &Value) -> Result<(usize, usize), String> {
+    let s = v.as_str().ok_or("ids are strings like \"3:12\", as list_content shows them")?;
+    let (p, i) = s.trim().trim_matches(['[', ']']).split_once(':').ok_or(format!("not a content id: {s} (ids look like \"3:12\")"))?;
+    let p: usize = p.trim().parse().ok().filter(|p| *p > 0).ok_or(format!("not a content id: {s}"))?;
+    let i: usize = i.trim().parse().map_err(|_| format!("not a content id: {s}"))?;
+    Ok((p - 1, i))
+}
+
+fn parse_keys(v: &Value) -> Result<Vec<(usize, usize)>, String> {
+    let a = v.as_array().ok_or("ids must be a list of ids like [\"3:12\", \"3:15\"]")?;
+    if a.is_empty() {
+        return Err("ids is empty: give at least one id from list_content.".into());
+    }
+    a.iter().map(parse_key).collect()
+}
+
+/// One Content list entry as an assistant reads it: its id, what it is, its state, how it looks
+/// and where it is, and for untagged content what it looks like it should be.
+fn entry_line(d: &PdfDoc, l: &crate::contentlist::Listing, e: &crate::contentlist::Entry) -> String {
+    use crate::contentlist::{place_words, state_words, suggest_words, State, Suggest, What};
+    let pb = &l.boxes[e.page];
+    let place = place_words(&e.bbox, pb);
+    let state = match e.state {
+        State::Tagged(t) => format!("{} (tag {})", state_words(d, e.state), show_id(t)),
+        s => state_words(d, s),
+    };
+    let mut s = format!("[{}] ", show_key((e.page, e.items[0])));
+    match e.what {
+        What::Text => {
+            if e.unreadable {
+                s.push_str("Text that can't be read (its font has no character map; ocr on the page reads it)");
+            } else {
+                s.push_str(&format!("\"{}\"", short(&e.text, 160)));
+            }
+            let mut look = vec![];
+            if e.size >= l.hints.body * 1.15 {
+                look.push("large".to_string());
+            } else if e.size > 0.0 && e.size <= l.hints.body * 0.85 {
+                look.push("small".to_string());
+            }
+            if e.bold {
+                look.push("bold".into());
+            }
+            look.push(place);
+            s.push_str(&format!(" | {state} | {}", look.join(", ")));
+            if e.lines.len() > 1 {
+                s.push_str(&format!(", {} lines", e.lines.len()));
+            }
+        }
+        What::Picture => {
+            let alt = match e.state {
+                State::Tagged(t) => d.tree.nodes.get(&t).and_then(|n| n.alt.clone()).filter(|a| !a.trim().is_empty()),
+                _ => None,
+            };
+            s.push_str(&alt.map(|a| format!("Picture, alt \"{}\"", short(&a, 120))).unwrap_or_else(|| "Picture".into()));
+            let w = (e.bbox[2] - e.bbox[0]) / (pb[2] - pb[0]).max(1.0);
+            s.push_str(&format!(" | {state} | {:.0}% of the page width, {place}", w * 100.0));
+        }
+        What::Field => {
+            let f = e.field.as_ref().unwrap();
+            s.push_str(&format!("{} | {state} | {place}", crate::forms::words(f, e.label.as_deref()).trim_end_matches('.')));
+            if f.tu.is_none() {
+                match crate::forms::offer(f, e.label.as_deref()) {
+                    Some(n) => s.push_str(&format!(" | name_field would name it \"{}\"", n.trim())),
+                    None => s.push_str(" | nothing to name it from: give name_field a name"),
+                }
+            }
+            return s;
+        }
+        What::Blank => {
+            let b = e.blank.as_ref().unwrap();
+            let (what, makes) = match b.kind {
+                crate::forms::BlankKind::Line => ("Blank to fill in", "a text field"),
+                crate::forms::BlankKind::Box => ("Box to tick", "a check box"),
+            };
+            s.push_str(&format!("{what} ({}){} | not a form field yet: make_fields makes it {makes} | {place}", b.how, e.label.as_ref().map(|l| format!(", next to \"{l}\"")).unwrap_or_default()));
+            return s;
+        }
+        What::Shapes(n) => {
+            s.push_str(&format!("{n} line{} and shape{} | {state}", if n == 1 { "" } else { "s" }, if n == 1 { "" } else { "s" }));
+        }
+    }
+    if e.state.untagged() {
+        let (sg, why) = l.suggest(e);
+        let repeats = {
+            let mut on: Vec<usize> = l.hints.repeats_of(e).iter().map(|k| k.0).collect();
+            on.dedup();
+            on.len()
+        };
+        match sg {
+            Suggest::Role("P") => s.push_str(" | looks like a paragraph"),
+            Suggest::Artifact if repeats > 1 => s.push_str(&format!(" | looks like an artifact: it repeats on {repeats} pages (all_copies marks every copy)")),
+            _ => s.push_str(&format!(" | looks like {} ({why})", suggest_words(sg))),
+        }
+    }
+    s
+}
+
+/// The next untagged entry after the one holding `last` (page, item), in list order.
+fn next_untagged(l: &crate::contentlist::Listing, last: (usize, usize), by_columns: bool) -> Option<&crate::contentlist::Entry> {
+    let order = |p: usize| -> Vec<usize> { if by_columns { l.visual[p].clone() } else { (0..l.pages[p].len()).collect() } };
+    let mut after = false;
+    for p in last.0..l.pages.len() {
+        for i in order(p) {
+            let e = &l.pages[p][i];
+            if after && e.state.untagged() {
+                return Some(e);
+            }
+            after |= p == last.0 && e.items.contains(&last.1);
+        }
+        // later pages count from their start
+        after = true;
+    }
+    None
 }
 
 fn tool_list() -> Value {
@@ -60,6 +203,11 @@ fn tool_list() -> Value {
         json!({"name": "set_table_cell", "description": "Make a table cell a header (TH) or data cell (TD), optionally with Scope Row, Column or Both.", "inputSchema": {"type": "object", "properties": {"id": id_prop, "header": {"type": "boolean"}, "scope": {"type": "string", "enum": ["Row", "Column", "Both"]}}, "required": ["id", "header"]}}),
         json!({"name": "set_document", "description": "Set document title, language (e.g. en-US) and/or whether viewers show the title instead of the file name.", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "language": {"type": "string"}, "display_title": {"type": "boolean"}}}}),
         json!({"name": "reading_order", "description": "The document as a screen reader would read it, in tag order, one tag per line.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "description": "Most lines (default 400)"}}}}),
+        json!({"name": "list_content", "description": "The page content as a screen reader user moves through it in TagCraft's Content list: every line of text, picture, form field and blank to fill in, each with an id like \"3:12\" (page 3, item 12), its tag or 'untagged', how it looks and where it is, and for untagged content what it looks like it should be. Untagged text comes a line at a time; tagged text one entry per tag. Use the ids with tag_content, name_field and make_fields. Ids stay the same after tagging; list again after make_fields.", "inputSchema": {"type": "object", "properties": {"page": {"type": "integer", "description": "Only this page (1 = first); default every page"}, "filter": {"type": "string", "enum": ["all", "untagged", "artifacts", "fields"], "description": "fields: form fields and blanks to fill in (default all)"}, "order": {"type": "string", "enum": ["file", "columns"], "description": "file: the order the file draws the page, the reading order most programs write (default); columns: top to bottom, column by column, for pages the file draws out of order. tag_content places new tags by the order listed last."}, "shapes": {"type": "boolean", "description": "List drawn lines and shapes where they come instead of one summary entry per page (default false)"}, "offset": {"type": "integer"}, "limit": {"type": "integer", "description": "Most entries (default 300)"}}}}),
+        json!({"name": "tag_content", "description": "Tag content from list_content as one new tag, placed in reading order: after the tag holding the content just before it. Several ids become one tag (the lines of one paragraph, a paragraph running onto the next page). Content already tagged moves into the new tag; artifacts become content again. One undo step. Says what is left untagged on the page and the next untagged entry.", "inputSchema": {"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "string"}, "description": "Content ids from list_content, e.g. [\"1:4\", \"1:7\"]"}, "as": {"type": "string", "description": "A tag type (P, H1 to H6, Figure, Caption, Quote, Code, Formula…); \"list\": an L with one LI per line, a bullet or number set apart becoming the Lbl; \"artifact\": not read (page numbers, running headers and footers, decoration); \"suggested\": what list_content says the first id looks like"}, "alt": {"type": "string", "description": "Alternative text for the new tag (a Figure needs it)"}, "all_copies": {"type": "boolean", "description": "With as \"artifact\": also every copy of a running header or footer on the other pages"}, "order": {"type": "string", "enum": ["file", "columns"], "description": "The order that decides where the tag goes (default: the order list_content used last)"}}, "required": ["ids", "as"]}}),
+        json!({"name": "name_field", "description": "Give a form field the name screen readers read (TU), and put it in a Form tag after its label in reading order if it isn't in one. For a radio button this names its group, with the question. One undo step.", "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "description": "The field's id from list_content"}, "name": {"type": "string", "description": "The name; default the name it has, else the one list_content offers (the form's own name for it, else the text beside it). An empty name takes it off."}, "required": {"type": "boolean", "description": "Mark the field required or not"}}, "required": ["id"]}}),
+        json!({"name": "name_all_fields", "description": "Name every form field that has no name, from what the form offers or the text beside it; put each in a Form tag; and name radio buttons whose choices say nothing (\"Choice1\") after the text beside them. Lists each name given, to check. One undo step.", "inputSchema": {"type": "object", "properties": {}}}),
+        json!({"name": "make_fields", "description": "Make form fields from blanks list_content shows (underscores, drawn lines, box characters, drawn boxes): a text field or check box in the blank's place, named from the text beside it, in a Form tag after its label. One undo step. Ids of fields and blanks change: list again afterwards.", "inputSchema": {"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "string"}, "description": "Blank ids from list_content with filter fields. Check each first: lines and boxes in charts and figures can look like blanks."}, "fillable": {"type": "boolean", "description": "true: fields that can be filled in (default); false: keep it a printed form, tagging each blank as a field of a printed form (PrintField)"}, "name": {"type": "string", "description": "For one blank: its name instead of the text beside it"}, "check_box": {"type": "boolean", "description": "For one blank: make a check box (true) or a text field (false) instead of what it looks like"}}, "required": ["ids"]}}),
         json!({"name": "run_tool", "description": "Run one of TagCraft's repair tools that need no options.", "inputSchema": {"type": "object", "properties": {"tool": {"type": "string", "enum": SIMPLE_TOOLS.iter().map(|t| t.0).collect::<Vec<_>>(), "description": SIMPLE_TOOLS.iter().map(|t| format!("{}: {}", t.0, t.2)).collect::<Vec<_>>().join("; ")}}, "required": ["tool"]}}),
         json!({"name": "delete_empty_tags", "description": "Delete tags that hold no content (Figure, Formula, Form, Link, Annot and Document are kept; tags with alternative or actual text are kept).", "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "insert_spaces", "description": "Add space characters between pieces of tagged text separated only by a gap or a line break (Insert Spaces, with its defaults).", "inputSchema": {"type": "object", "properties": {"missing_width": {"type": "number", "description": "Missing space width, % of height (default 25)"}, "baseline": {"type": "number", "description": "Acceptable base line displacement, % of height (default 50)"}, "truncation": {"type": "number", "description": "Max. truncation of space, % of space width (default 70)"}, "extent": {"type": "number", "description": "Max. extent of space, % of space width (default 500)"}, "force_font": {"type": "boolean", "description": "Write spaces with TagCraft's own space font (default false)"}}}}),
@@ -103,13 +251,311 @@ fn show_id(id: ObjectId) -> String {
     format!("{} {}", id.0, id.1)
 }
 
+/// The open document, its Content list (kept while nothing changes), how list_content last
+/// listed it (drawn shapes listed or summed up, the file's order or column by column), and
+/// whether the ids it gave still hold: None when they do, else the tool that may have changed
+/// them ("" before anything was listed).
+#[derive(Default)]
 struct Server {
     doc: Option<PdfDoc>,
+    listing: Option<crate::contentlist::Listing>,
+    shapes: bool,
+    by_columns: bool,
+    ids_stale: Option<String>,
 }
 
 impl Server {
     fn doc(&mut self) -> Result<&mut PdfDoc, String> {
         self.doc.as_mut().ok_or_else(|| "No document is open: call open_pdf first.".to_string())
+    }
+
+    /// The document and its Content list, worked out when it isn't known yet.
+    fn listing(&mut self) -> Result<(&mut PdfDoc, &crate::contentlist::Listing), String> {
+        let shapes = self.shapes;
+        let Server { doc, listing, .. } = self;
+        let d = doc.as_mut().ok_or_else(|| "No document is open: call open_pdf first.".to_string())?;
+        if listing.as_ref().map(|l| l.shapes != shapes).unwrap_or(true) {
+            *listing = Some(crate::contentlist::Listing::new(d, shapes));
+        }
+        Ok((d, listing.as_ref().unwrap()))
+    }
+
+    fn by_columns(&self, args: &Value) -> bool {
+        match args["order"].as_str() {
+            Some("columns") => true,
+            Some("file") => false,
+            _ => self.by_columns,
+        }
+    }
+
+    fn call(&mut self, name: &str, args: &Value) -> Result<String, String> {
+        let r = self.call_tool(name, args);
+        // a change makes the Content list out of date (the content tools see to it themselves)
+        if !READ_ONLY.contains(&name) && (!CONTENT_TOOLS.contains(&name) || r.is_err()) {
+            self.listing = None;
+        }
+        if name == "list_content" && r.is_ok() {
+            self.ids_stale = None;
+        } else if !KEEP_IDS.contains(&name) && self.ids_stale.is_none() {
+            self.ids_stale = Some(name.to_string());
+        }
+        r
+    }
+
+    /// Refuses ids when the content may have been renumbered since list_content gave them.
+    fn fresh_ids(&self) -> Result<(), String> {
+        match self.ids_stale.as_deref() {
+            None => Ok(()),
+            Some("") | Some("open_pdf") => Err("Call list_content first: the ids come from it.".into()),
+            Some(t) => Err(format!("{t} may have renumbered the content: call list_content again and use its new ids.")),
+        }
+    }
+
+    fn list_content(&mut self, args: &Value) -> Result<String, String> {
+        use crate::contentlist::{State, What};
+        let filter = args["filter"].as_str().unwrap_or("all");
+        if !["all", "untagged", "artifacts", "fields"].contains(&filter) {
+            return Err(format!("Unknown filter {filter}: all, untagged, artifacts or fields."));
+        }
+        if let Some(o) = args["order"].as_str() {
+            if o != "file" && o != "columns" {
+                return Err(format!("Unknown order {o}: file or columns."));
+            }
+            self.by_columns = o == "columns";
+        }
+        if let Some(s) = args["shapes"].as_bool() {
+            self.shapes = s;
+        }
+        let by_columns = self.by_columns;
+        let (off, lim) = (args["offset"].as_u64().unwrap_or(0) as usize, args["limit"].as_u64().unwrap_or(300) as usize);
+        let (d, l) = self.listing()?;
+        let pages: Vec<usize> = match args["page"].as_u64() {
+            Some(p) if p >= 1 && (p as usize) <= l.pages.len() => vec![p as usize - 1],
+            Some(_) => return Err(format!("The document has {} pages.", l.pages.len())),
+            None => (0..l.pages.len()).collect(),
+        };
+        let shown = |e: &crate::contentlist::Entry| match filter {
+            "untagged" => e.state.untagged(),
+            "artifacts" => e.state == State::Artifact,
+            "fields" => matches!(e.what, What::Field | What::Blank),
+            _ => true,
+        };
+        let mut out = String::new();
+        let (mut n, mut last_page) = (0usize, None);
+        for &p in &pages {
+            let order: Vec<usize> = if by_columns { l.visual[p].clone() } else { (0..l.pages[p].len()).collect() };
+            for i in order {
+                let e = &l.pages[p][i];
+                if !shown(e) {
+                    continue;
+                }
+                n += 1;
+                if n <= off || n > off + lim {
+                    continue;
+                }
+                if last_page != Some(p) {
+                    last_page = Some(p);
+                    let es = &l.pages[p];
+                    let untagged = es.iter().filter(|e| e.state.untagged()).count();
+                    let warn = if l.scrambled[p] && !by_columns { " (the file draws this page out of reading order: order \"columns\" reads it top to bottom, column by column)" } else { "" };
+                    out.push_str(&format!("== page {}: {} entries, {untagged} untagged{warn}\n", p + 1, es.len()));
+                }
+                out.push_str(&entry_line(d, l, e));
+                out.push('\n');
+            }
+        }
+        if n == 0 {
+            return Ok(match filter {
+                "untagged" => "Nothing is left untagged.".into(),
+                "artifacts" => "There are no artifacts.".into(),
+                "fields" => "There are no form fields or blanks to fill in.".into(),
+                _ => "There is no content.".into(),
+            });
+        }
+        if n > off + lim {
+            out.push_str(&format!("… {} more entries (offset {})\n", n - off - lim, off + lim));
+        }
+        Ok(out)
+    }
+
+    fn tag_content(&mut self, args: &Value) -> Result<String, String> {
+        use crate::contentlist::{quick_for, QuickTag, What};
+        self.fresh_ids()?;
+        let mut keys = parse_keys(&args["ids"])?;
+        let as_ = args["as"].as_str().ok_or("as is required: a tag type such as P or H2, \"list\", \"artifact\" or \"suggested\".")?.trim().to_string();
+        let alt = args["alt"].as_str().map(str::trim).filter(|a| !a.is_empty()).map(String::from);
+        let all_copies = args["all_copies"].as_bool().unwrap_or(false);
+        let by_columns = self.by_columns(args);
+        let (d, l) = self.listing()?;
+        let missing: Vec<String> = keys.iter().filter(|k| l.entry(**k).is_none()).map(|k| show_key(*k)).collect();
+        if !missing.is_empty() {
+            return Err(format!("No content with id {}: ids come from list_content (list again after make_fields).", missing.join(", ")));
+        }
+        let es = l.entries(&keys);
+        if let Some(e) = es.iter().find(|e| matches!(e.what, What::Field | What::Blank)) {
+            return Err(format!("{} is a form field or a blank, not page content: name_field names a field and puts it in a Form tag; make_fields makes a blank a field.", show_key((e.page, e.items[0]))));
+        }
+        let how = match as_.to_lowercase().as_str() {
+            "artifact" => QuickTag::Artifact,
+            "list" => QuickTag::List,
+            "suggested" => quick_for(l.suggest(&es[0]).0),
+            _ => {
+                if as_.is_empty() || as_.contains(char::is_whitespace) {
+                    return Err("as must be one word: a tag type like P or H2, \"list\", \"artifact\" or \"suggested\".".into());
+                }
+                QuickTag::Role(&as_)
+            }
+        };
+        if alt.is_some() && !matches!(how, QuickTag::Role(_)) {
+            return Err("alt is for a tag, not a list or an artifact.".into());
+        }
+        let mut pages = 1;
+        if all_copies {
+            if how != QuickTag::Artifact {
+                return Err("all_copies marks every copy of a running header or footer as an artifact: use it with as \"artifact\".".into());
+            }
+            let copies: Vec<(usize, usize)> = es.iter().flat_map(|e| l.hints.repeats_of(e).iter().copied()).collect();
+            if copies.is_empty() {
+                return Err("This text doesn't repeat on other pages: leave out all_copies.".into());
+            }
+            keys.extend(copies);
+            keys.sort_unstable();
+            keys.dedup();
+            let mut on: Vec<usize> = keys.iter().map(|k| k.0).collect();
+            on.dedup();
+            pages = on.len();
+        }
+        let r = l.tag(d, &keys, how, by_columns);
+        self.listing = None;
+        let t = r?;
+        let mut msg = if pages > 1 { format!("Marked as an artifact on {pages} pages.") } else { t.what.clone() };
+        if let Some(id) = t.id {
+            msg.push_str(&format!(" New tag: {}.", show_id(id)));
+            match (&alt, how) {
+                (Some(a), _) => {
+                    self.doc()?.set_text(id, "Alt", Some(a));
+                    msg.push_str(" Alternative text set.");
+                }
+                (None, QuickTag::Role("Figure")) => msg.push_str(" It needs alternative text: set_tag_property with key Alt."),
+                _ => {}
+            }
+        }
+        let (d, l) = self.listing()?;
+        let left = l.pages.get(t.last.0).map(|es| es.iter().filter(|e| e.state.untagged()).count()).unwrap_or(0);
+        msg.push(' ');
+        msg.push_str(&crate::contentlist::left_words(left));
+        if let Some(e) = next_untagged(l, t.last, by_columns) {
+            msg.push_str(&format!("\nNext untagged: {}", entry_line(d, l, e)));
+        }
+        Ok(msg)
+    }
+
+    fn name_field(&mut self, args: &Value) -> Result<String, String> {
+        self.fresh_ids()?;
+        let k = parse_key(&args["id"])?;
+        let required = args["required"].as_bool();
+        let by_columns = self.by_columns(args);
+        let (d, l) = self.listing()?;
+        let e = l.entry(k).ok_or(format!("No content with id {}: ids come from list_content.", show_key(k)))?;
+        let f = e.field.as_ref().ok_or(format!("{} isn't a form field (make_fields makes a blank one).", show_key(k)))?;
+        let name = match args["name"].as_str() {
+            Some(n) => n.trim().to_string(),
+            None => f.tu.clone().or_else(|| crate::forms::offer(f, e.label.as_deref())).ok_or("Nothing on the page names this field: give it a name.")?,
+        };
+        let tagged = l.set_field(d, k, &name, required, by_columns).unwrap_or(false);
+        self.listing = None;
+        let mut msg = if name.is_empty() { "Name taken off.".to_string() } else { format!("Named: {name}.") };
+        if let Some(r) = required {
+            msg.push_str(if r { " Marked required." } else { " Not required." });
+        }
+        if tagged {
+            msg.push_str(" It is in a Form tag now.");
+        }
+        Ok(msg)
+    }
+
+    fn name_all_fields(&mut self, args: &Value) -> Result<String, String> {
+        use crate::contentlist::What;
+        let by_columns = self.by_columns(args);
+        let (d, l) = self.listing()?;
+        let fields: Vec<&crate::contentlist::Entry> = l.pages.iter().flatten().filter(|e| e.what == What::Field).collect();
+        if fields.is_empty() {
+            return Ok("This document has no form fields (list_content with filter fields shows blanks make_fields can turn into fields).".into());
+        }
+        let keys: Vec<(usize, usize)> = fields.iter().map(|e| (e.page, e.items[0])).collect();
+        let no_name: Vec<String> = fields.iter().filter(|e| e.field.as_ref().is_some_and(|f| f.tu.is_none() && crate::forms::offer(f, e.label.as_deref()).is_none())).map(|e| entry_line(d, l, e)).collect();
+        let untagged_named: Vec<String> = fields.iter().filter(|e| e.field.as_ref().is_some_and(|f| f.tu.is_some() && f.owner.is_none())).map(|e| show_key((e.page, e.items[0]))).collect();
+        let r = l.name_fields(d, &keys, true, by_columns);
+        self.listing = None;
+        let mut out = match r.named.len() {
+            0 => "No field was named.".to_string(),
+            1 => "1 field named.".to_string(),
+            n => format!("{n} fields named."),
+        };
+        if r.tagged > 0 {
+            out.push_str(&format!(" {} put in Form tags.", r.tagged));
+        }
+        if r.renamed > 0 {
+            out.push_str(&format!(" {} radio button choices named after the text beside them.", r.renamed));
+        }
+        if r.kept > 0 {
+            out.push_str(&format!(" {} already had a name and kept it.", r.kept));
+        }
+        if !untagged_named.is_empty() {
+            out.push_str(&format!(" These have a name but no Form tag: {} (name_field with each id puts it in one and keeps its name).", untagged_named.join(", ")));
+        }
+        if !r.named.is_empty() {
+            out.push_str("\nNames given (check each; name_field corrects one):\n");
+            for (e, n) in &r.named {
+                out.push_str(&format!("[{}] {}\n", show_key((e.page, e.items[0])), n.trim()));
+            }
+        }
+        if !no_name.is_empty() {
+            out.push_str("\nNothing names these, give each a name with name_field:\n");
+            for line in no_name {
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+        Ok(out)
+    }
+
+    fn make_fields(&mut self, args: &Value) -> Result<String, String> {
+        use crate::contentlist::What;
+        let fillable = args["fillable"].as_bool().unwrap_or(true);
+        let by_columns = self.by_columns(args);
+        self.fresh_ids()?;
+        let keys = parse_keys(&args["ids"])?;
+        let (d, l) = self.listing()?;
+        if let Some(k) = keys.iter().find(|k| l.entry(**k).map(|e| e.what != What::Blank).unwrap_or(true)) {
+            return Err(format!("{} isn't a blank to fill in: ids come from list_content with filter fields (list again after make_fields).", show_key(*k)));
+        }
+        let one = match (args["name"].as_str(), args["check_box"].as_bool()) {
+            (None, None) => None,
+            (name, check) => {
+                if keys.len() != 1 {
+                    return Err("name and check_box are for one blank: give one id.".into());
+                }
+                let e = l.entry(keys[0]).unwrap();
+                let b = e.blank.as_ref().unwrap();
+                Some((name.map(String::from).or_else(|| e.label.clone()).unwrap_or_default(), check.unwrap_or(b.kind == crate::forms::BlankKind::Box)))
+            }
+        };
+        let r = l.make_fields(d, &keys, fillable, one, by_columns);
+        self.listing = None;
+        let mut out = if fillable { format!("Made {}.", r.kinds()) } else { format!("Tagged {} of a printed form.", r.kinds()) };
+        if r.unnamed > 0 {
+            out.push_str(&format!(" {} had no text beside them to name them from: name_field names each (list_content with filter fields shows them).", r.unnamed));
+        }
+        if r.errors > 0 {
+            out.push_str(&format!(" {} couldn't be tagged.", r.errors));
+        }
+        out.push_str(" Ids of fields and blanks have changed: list again before using them.\n");
+        for (b, n) in &r.made {
+            let what = if b.kind == crate::forms::BlankKind::Box { "check box" } else { "text field" };
+            out.push_str(&format!("page {}: {what} {}\n", b.page + 1, if n.trim().is_empty() { "with no name".to_string() } else { format!("\"{}\"", n.trim()) }));
+        }
+        Ok(out)
     }
 
     fn tag(&mut self, args: &Value) -> Result<(ObjectId, &mut PdfDoc), String> {
@@ -121,21 +567,32 @@ impl Server {
         Ok((id, d))
     }
 
-    fn call(&mut self, name: &str, args: &Value) -> Result<String, String> {
+    fn call_tool(&mut self, name: &str, args: &Value) -> Result<String, String> {
         match name {
             "open_pdf" => {
                 let path = std::path::PathBuf::from(args["path"].as_str().ok_or("path is required")?);
                 let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
                 let d = PdfDoc::load(bytes, Some(path.clone()))?;
                 let msg = format!("Opened {} ({} pages, {} tags).", path.display(), d.pages.len(), d.tree.nodes.len());
-                self.doc = Some(d);
+                *self = Server { doc: Some(d), ..Default::default() };
                 Ok(msg)
             }
+            "list_content" => self.list_content(args),
+            "tag_content" => self.tag_content(args),
+            "name_field" => self.name_field(args),
+            "name_all_fields" => self.name_all_fields(args),
+            "make_fields" => self.make_fields(args),
             "document_info" => {
                 let d = self.doc()?;
                 let marked = get_dict(&d.doc, &d.catalog(), b"MarkInfo").and_then(|m| get_bool(&d.doc, m, b"Marked")).unwrap_or(false);
                 let display = d.viewer_pref(b"DisplayDocTitle").map(|o| matches!(o, Object::Boolean(true))).unwrap_or(false);
                 let scan = crate::ocr::scan_hints(d);
+                let fields: Vec<crate::forms::Field> = crate::forms::fields(d).into_iter().flatten().collect();
+                let xfa = match crate::forms::xfa_kind(d) {
+                    None => "none",
+                    Some(true) => "hybrid (XFA and a regular form)",
+                    Some(false) => "XFA only",
+                };
                 Ok(json!({
                     "file": d.path.as_ref().map(|p| p.display().to_string()),
                     "pages": d.pages.len(),
@@ -149,6 +606,10 @@ impl Server {
                     "unsaved_changes": d.dirty,
                     "scanned_pages": scan.pictures_only.iter().map(|p| p + 1).collect::<Vec<_>>(),
                     "hidden_text_layer_pages": scan.hidden_layer.iter().map(|p| p + 1).collect::<Vec<_>>(),
+                    "form_fields": fields.len(),
+                    "form_fields_without_name": fields.iter().filter(|f| f.tu.is_none()).count(),
+                    "form_fields_without_tag": fields.iter().filter(|f| f.owner.is_none()).count(),
+                    "xfa_form": xfa,
                 })
                 .to_string())
             }
@@ -406,7 +867,7 @@ impl Server {
                     "protocolVersion": v,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "tagcraft", "title": "TagCraft PDF accessibility editor", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "Open a PDF with open_pdf, look at check and list_tags, fix it with the other tools, then save_pdf. Scanned pages (check and document_info name them) have no text until ocr reads them. Tag ids look like \"12 0\". Changes stay in memory until save_pdf."
+                    "instructions": "Open a PDF with open_pdf, look at check and list_tags, fix it with the other tools, then save_pdf. Scanned pages (check and document_info name them) have no text until ocr reads them. To tag by hand or fix a form, list_content shows the page content with ids like \"3:12\" for tag_content, name_field and make_fields. Tag ids look like \"12 0\". Changes stay in memory until save_pdf."
                 }))
             }
             "ping" => Ok(json!({})),
@@ -445,7 +906,7 @@ fn answer(server: &mut Server, line: &str) -> Option<Value> {
 }
 
 pub fn run() {
-    let mut server = Server { doc: None };
+    let mut server = Server::default();
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     eprintln!("TagCraft MCP server ready (stdio).");
@@ -482,7 +943,7 @@ mod tests {
         let input = dir.join("in.pdf");
         let output = dir.join("out.pdf");
         std::fs::write(&input, crate::sample::sample_pdf()).unwrap();
-        let mut s = Server { doc: None };
+        let mut s = Server::default();
         let init = ask(&mut s, json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}));
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
         assert!(answer(&mut s, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
@@ -517,5 +978,96 @@ mod tests {
         std::fs::remove_file(&input).ok();
         std::fs::remove_file(&output).ok();
         std::fs::remove_dir(&dir).ok();
+    }
+
+    /// The id list_content gives the entry whose line contains `text`.
+    fn id_of(list: &str, text: &str) -> String {
+        let line = list.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("{text} not listed:\n{list}"));
+        line[line.find('[').unwrap() + 1..line.find(']').unwrap()].to_string()
+    }
+
+    #[test]
+    fn mcp_tags_a_document_from_its_content() {
+        // three pages, each with a running header, a page number, a heading, two lines of one
+        // paragraph and a bulleted line (the bullet a piece of its own)
+        let page = |n: usize| format!(
+            "BT /F1 9 Tf 50 800 Td (Annual Report 2026) Tj ET BT /F1 9 Tf 300 30 Td ({n}) Tj ET \
+             BT /F1 20 Tf 50 700 Td (Chapter {n}) Tj ET BT /F1 12 Tf 50 650 Td (The year began with rain) Tj ET \
+             BT /F1 12 Tf 50 636 Td (and ended with sun.) Tj ET \
+             BT /F1 12 Tf 50 500 Td (\\225) Tj ET BT /F1 12 Tf 62 500 Td (A bulleted point) Tj ET");
+        let pages: Vec<String> = (1..=3).map(page).collect();
+        let refs: Vec<&str> = pages.iter().map(|s| s.as_str()).collect();
+        let mut s = Server { doc: Some(crate::measure::build(&refs, None, Some("en-US"))), ..Default::default() };
+        let (list, err) = call(&mut s, 1, "list_content", json!({"page": 1}));
+        assert!(!err, "{list}");
+        assert!(list.starts_with("== page 1:"), "{list}");
+        assert!(list.contains("\"Chapter 1\" | untagged | large, top left | looks like heading 1 (larger text)"), "{list}");
+        assert!(list.contains("\"Annual Report 2026\" | untagged | small, top left | looks like an artifact: it repeats on 3 pages (all_copies marks every copy)"), "{list}");
+        // the running header on every page at once
+        let (t, err) = call(&mut s, 2, "tag_content", json!({"ids": [id_of(&list, "Annual Report")], "as": "artifact", "all_copies": true}));
+        assert!(!err && t.starts_with("Marked as an artifact on 3 pages."), "{t}");
+        // the heading as suggested, then the paragraph's two lines as one P
+        let (t, err) = call(&mut s, 3, "tag_content", json!({"ids": [id_of(&list, "Chapter 1")], "as": "suggested"}));
+        assert!(!err && t.starts_with("Tagged as H1.") && t.contains("Next untagged: ["), "{t}");
+        let (t, err) = call(&mut s, 4, "tag_content", json!({"ids": [id_of(&list, "The year began"), id_of(&list, "and ended")], "as": "P"}));
+        assert!(!err, "{t}");
+        let (t, err) = call(&mut s, 5, "tag_content", json!({"ids": [id_of(&list, "A bulleted point")], "as": "list"}));
+        assert!(!err && t.starts_with("Tagged as a list of 1 items."), "{t}");
+        let (t, err) = call(&mut s, 6, "tag_content", json!({"ids": [id_of(&list, "\"1\"")], "as": "artifact"}));
+        assert!(!err && t.contains("Nothing left untagged on this page."), "{t}");
+        let (left, _) = call(&mut s, 7, "list_content", json!({"page": 1, "filter": "untagged"}));
+        assert_eq!(left, "Nothing is left untagged.");
+        let (order, _) = call(&mut s, 8, "reading_order", json!({}));
+        assert!(order.starts_with("H1: Chapter 1\nP: The year began with rain and ended with sun.\n"), "{order}");
+        assert!(order.contains("A bulleted point") && !order.contains("Annual Report"), "{order}");
+        // mistakes are tool errors that say what to do
+        let (t, err) = call(&mut s, 9, "tag_content", json!({"ids": ["9:1"], "as": "P"}));
+        assert!(err && t.contains("list_content"), "{t}");
+        let (t, err) = call(&mut s, 10, "tag_content", json!({"ids": ["1:0"], "as": "two words"}));
+        assert!(err && t.contains("one word"), "{t}");
+        // undo takes one tag_content back; ids are listed again after it
+        call(&mut s, 11, "undo", json!({}));
+        let (t, err) = call(&mut s, 11, "tag_content", json!({"ids": ["1:1"], "as": "artifact"}));
+        assert!(err && t.starts_with("undo may have renumbered"), "{t}");
+        let (left, _) = call(&mut s, 12, "list_content", json!({"page": 1, "filter": "untagged"}));
+        assert!(left.contains("\"1\" | untagged"), "{left}");
+    }
+
+    #[test]
+    fn mcp_fixes_forms() {
+        let form_issues = |s: &mut Server| call(s, 99, "check", json!({"sets": ["pdfua"]})).0.lines().filter(|l| l.contains("Form fields") || l.contains("Widget annotations")).count();
+        // a form with fields that have no names
+        let mut s = Server { doc: Some(crate::tests::made_form()), ..Default::default() };
+        let (info, _) = call(&mut s, 1, "document_info", json!({}));
+        assert!(info.contains("\"form_fields\":3") && info.contains("\"form_fields_without_name\":3"), "{info}");
+        let (list, _) = call(&mut s, 2, "list_content", json!({"filter": "fields"}));
+        assert!(list.contains("Text field, no name") && list.contains("name_field would name it \"First name\""), "{list}");
+        assert!(form_issues(&mut s) > 0);
+        let (t, err) = call(&mut s, 3, "name_field", json!({"id": id_of(&list, "First name"), "required": true}));
+        assert!(!err && t == "Named: First name. Marked required. It is in a Form tag now.", "{t}");
+        let (t, err) = call(&mut s, 4, "name_all_fields", json!({}));
+        assert!(!err && t.starts_with("2 fields named. 2 put in Form tags. 1 already had a name and kept it."), "{t}");
+        assert!(t.contains("] Date of birth\n") && t.contains("] Send me news\n"), "{t}");
+        assert_eq!(form_issues(&mut s), 0);
+        let (t, err) = call(&mut s, 5, "tag_content", json!({"ids": [id_of(&list, "First name")], "as": "P"}));
+        assert!(err && t.contains("name_field"), "{t}");
+        // a page that only looks like a form
+        let mut s = Server { doc: Some(crate::tests::paper_form()), ..Default::default() };
+        let (list, _) = call(&mut s, 6, "list_content", json!({"filter": "fields"}));
+        assert_eq!(list.lines().filter(|l| l.contains("not a form field yet")).count(), 7, "{list}");
+        let (t, err) = call(&mut s, 7, "make_fields", json!({"ids": [id_of(&list, "next to \"Name\"")], "name": "Full name"}));
+        assert!(!err && t.starts_with("Made a text field."), "{t}");
+        // the old ids are gone; the rest, listed again, all at once
+        let (t, err) = call(&mut s, 8, "make_fields", json!({"ids": [id_of(&list, "next to \"Address\"")]}));
+        assert!(err && t.contains("make_fields may have renumbered the content: call list_content again"), "{t}");
+        let (list, _) = call(&mut s, 8, "list_content", json!({"filter": "fields"}));
+        let rest: Vec<String> = list.lines().filter(|l| l.contains("not a form field yet")).map(|l| l[1..l.find(']').unwrap()].to_string()).collect();
+        assert_eq!(rest.len(), 6, "{list}");
+        let (t, err) = call(&mut s, 8, "make_fields", json!({"ids": rest}));
+        assert!(!err && t.starts_with("Made 1 text field and 5 check boxes."), "{t}");
+        let (list, _) = call(&mut s, 9, "list_content", json!({"filter": "fields"}));
+        assert!(list.contains("Text field: Full name") && list.contains("Check box: Owns a car: Yes"), "{list}");
+        assert!(!list.contains("not a form field yet"), "{list}");
+        assert_eq!(form_issues(&mut s), 0);
     }
 }

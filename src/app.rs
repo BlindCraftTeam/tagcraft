@@ -276,13 +276,14 @@ enum ClistFilter {
 /// The Content list's entries, worked out again when the document changes.
 struct ClistCache {
     rev: u64,
-    shapes: bool,
-    hints: crate::contentlist::Hints,
-    pages: Vec<Vec<crate::contentlist::Entry>>,
-    /// each page's entries top to bottom by column, and whether the file draws it out of order
-    visual: Vec<Vec<usize>>,
-    scrambled: Vec<bool>,
-    boxes: Vec<[f64; 4]>,
+    list: crate::contentlist::Listing,
+}
+
+impl std::ops::Deref for ClistCache {
+    type Target = crate::contentlist::Listing;
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
 }
 
 /// The Content tab's state: its entries, the pages and entries opened in it (entries by page and
@@ -321,12 +322,7 @@ struct ClistState {
 }
 
 /// What a quick key in the Content list tags its entries as.
-#[derive(Clone, Copy)]
-enum QuickTag {
-    Role(&'static str),
-    List,
-    Artifact,
-}
+type QuickTag = crate::contentlist::QuickTag<'static>;
 
 /// A panel shown empty, holding its place on the screen, to be filled later with `fill`: its
 /// controls then come later in the Tab order than the panels drawn in between (egui's Tab order
@@ -2729,13 +2725,7 @@ impl App {
         use crate::contentlist::{self as cl, State, What};
         let Some(d) = &self.doc else { return };
         if self.clist.cache.as_ref().map(|c| c.rev != self.rev || c.shapes != self.clist.shapes).unwrap_or(true) {
-            let o = cl::owners(d);
-            let pages: Vec<Vec<cl::Entry>> = cl::all_entries(d, &o, self.clist.shapes);
-            let boxes: Vec<[f64; 4]> = (0..d.pages.len()).map(|p| cl::page_box(d, p)).collect();
-            let hints = cl::hints(&pages, &boxes, cl::body_size(d));
-            let visual = pages.iter().zip(&boxes).map(|(es, b)| cl::visual_order(es, b)).collect();
-            let scrambled = pages.iter().zip(&boxes).map(|(es, b)| cl::out_of_order(es, b) > 0.25).collect();
-            self.clist.cache = Some(ClistCache { rev: self.rev, shapes: self.clist.shapes, hints, pages, boxes, visual, scrambled });
+            self.clist.cache = Some(ClistCache { rev: self.rev, list: cl::Listing::new(d, self.clist.shapes) });
         }
         let names = ["All content", "Untagged content", "Artifacts", "Form fields"];
         ui.horizontal(|ui| {
@@ -3357,12 +3347,9 @@ impl App {
                 }
                 Act::Suggested(keys) => {
                     // the first chosen entry's suggestion, for all of them
-                    let s = self.clist_entries(&keys).first().and_then(|e| self.clist.cache.as_ref().map(|c| c.hints.suggest(e, &c.boxes[e.page]).0));
-                    match s {
-                        Some(crate::contentlist::Suggest::Role(r)) => self.clist_tag(keys, QuickTag::Role(r)),
-                        Some(crate::contentlist::Suggest::List) => self.clist_tag(keys, QuickTag::List),
-                        Some(crate::contentlist::Suggest::Artifact) => self.clist_tag(keys, QuickTag::Artifact),
-                        None => {}
+                    let s = self.clist_entries(&keys).first().and_then(|e| self.clist.cache.as_ref().map(|c| c.suggest(e).0));
+                    if let Some(s) = s {
+                        self.clist_tag(keys, crate::contentlist::quick_for(s));
                     }
                 }
                 Act::AllCopies(keys) => {
@@ -3396,50 +3383,17 @@ impl App {
     /// list shows them (column by column when chosen), else by the file's order.
     fn clist_place(&self, k: (usize, usize)) -> (Option<ObjectId>, InsertPos) {
         let (Some(d), Some(c)) = (&self.doc, &self.clist.cache) else { return (None, InsertPos::Inside) };
-        if !self.clist.by_columns {
-            return crate::contentlist::reading_order_place(d, k.0, k.1);
-        }
-        let mut states = vec![];
-        let mut at = 0;
-        for (p, order) in c.visual.iter().enumerate() {
-            for i in order {
-                let e = &c.pages[p][*i];
-                if (e.page, e.items[0]) == k {
-                    at = states.len();
-                }
-                states.push(e.state);
-            }
-        }
-        crate::contentlist::place_among(d, &states, at)
+        c.place(d, k, self.clist.by_columns)
     }
 
     /// The Content list's entries with these keys (page, first item), in list order.
     fn clist_entries(&self, keys: &[(usize, usize)]) -> Vec<crate::contentlist::Entry> {
-        let Some(c) = &self.clist.cache else { return vec![] };
-        let mut out: Vec<crate::contentlist::Entry> = keys.iter().filter_map(|(p, it)| c.pages.get(*p).and_then(|es| es.iter().find(|e| e.items[0] == *it)).cloned()).collect();
-        out.sort_by_key(|e| (e.page, e.items[0]));
-        out.dedup_by_key(|e| (e.page, e.items[0]));
-        out
+        self.clist.cache.as_ref().map(|c| c.entries(keys)).unwrap_or_default()
     }
 
     /// The chosen entries, and their items a page at a time (in reading order).
-    fn clist_items(&self, keys: &[(usize, usize)]) -> Result<(Vec<(usize, Vec<usize>)>, Vec<crate::contentlist::Entry>), String> {
-        let es = self.clist_entries(keys);
-        if es.is_empty() {
-            return Err("Choose an entry first.".into());
-        }
-        let mut parts: Vec<(usize, Vec<usize>)> = vec![];
-        for e in &es {
-            match parts.last_mut() {
-                Some((p, items)) if *p == e.page => items.extend(e.items.iter().copied()),
-                _ => parts.push((e.page, e.items.clone())),
-            }
-        }
-        for (_, items) in parts.iter_mut() {
-            items.sort_unstable();
-            items.dedup();
-        }
-        Ok((parts, es))
+    fn clist_parts(&self, keys: &[(usize, usize)]) -> Result<(Vec<(usize, Vec<usize>)>, Vec<crate::contentlist::Entry>), String> {
+        self.clist.cache.as_ref().ok_or_else(|| "Choose an entry first.".to_string())?.parts(keys)
     }
 
     /// OCR for the chosen entries: pictures, and text whose font has no character map. The
@@ -3484,36 +3438,10 @@ impl App {
         self.clist.ocr_from = es.first().map(|e| (e.page, e.items[0]));
     }
 
-    /// Where a field's Form tag goes: after the tag holding the text that labels it, else where
-    /// its label (or the field itself) belongs in reading order.
-    fn field_place(&self, e: &crate::contentlist::Entry) -> (Option<ObjectId>, InsertPos) {
-        use crate::contentlist::{State, What};
-        let (Some(d), Some(c)) = (&self.doc, &self.clist.cache) else { return (None, InsertPos::Inside) };
-        let label = e.label.as_ref().and_then(|l| c.pages[e.page].iter().find(|x| x.what == What::Text && crate::forms::clean_label(&x.text) == *l));
-        match label {
-            Some(l) => match l.state {
-                State::Tagged(t) => (Some(crate::contentlist::block_of(d, t)), InsertPos::After),
-                _ => self.clist_place((l.page, l.items[0])),
-            },
-            None => self.clist_place((e.page, e.items[0])),
-        }
-    }
-
     /// Names a field and puts it in a Form tag if it isn't in one, as one undo step.
     fn clist_set_field(&mut self, k: (usize, usize), name: &str, required: Option<bool>) {
-        let Some(e) = self.clist_entries(&[k]).into_iter().next() else { return };
-        let Some(f) = e.field.clone() else { return };
-        let (target, pos) = self.field_place(&e);
-        let Some(d) = self.doc.as_mut() else { return };
-        let tagged = f.owner.is_none();
-        d.one_step(|d| {
-            d.snapshot();
-            crate::forms::name_field(d, f.field, name, required);
-            if f.owner.is_none() {
-                crate::forms::tag_field(d, f.annot, f.page, target, pos);
-            }
-            d.touched();
-        });
+        let (Some(d), Some(c)) = (self.doc.as_mut(), &self.clist.cache) else { return };
+        let Some(tagged) = c.set_field(d, k, name, required, self.clist.by_columns) else { return };
         let what = if name.trim().is_empty() { "Name taken off.".to_string() } else { with_stop(&format!("Named: {}", name.trim())) };
         self.after_field(k, format!("{what}{}", if tagged { " It is in a Form tag now." } else { "" }));
     }
@@ -3528,87 +3456,28 @@ impl App {
     /// what the form offers, else the text beside them, and puts each in a Form tag. One undo
     /// step.
     fn clist_name_fields(&mut self, keys: Vec<(usize, usize)>, all: bool) {
-        let es = self.clist_entries(&keys);
-        let mut jobs: Vec<(crate::contentlist::Entry, String, (Option<ObjectId>, InsertPos))> = vec![];
-        let (mut kept, mut nothing) = (0, 0);
-        for e in es.iter().filter(|e| e.field.is_some()) {
-            let f = e.field.as_ref().unwrap();
-            if f.tu.is_some() && (all || keys.len() > 1) {
-                kept += 1;
-                continue;
-            }
-            match crate::forms::offer(f, e.label.as_deref()) {
-                Some(n) => jobs.push((e.clone(), n, self.field_place(e))),
-                None => nothing += 1,
-            }
-        }
-        if es.iter().all(|e| e.field.is_none()) {
+        let (Some(d), Some(c)) = (self.doc.as_mut(), &self.clist.cache) else { return };
+        let r = c.name_fields(d, &keys, all, self.clist.by_columns);
+        if r.no_fields {
             return self.set_status("N names form fields; this entry isn't one.");
         }
-        if jobs.is_empty() {
-            return self.set_status(if nothing > 0 { "No name was found for this field: Enter types one." } else { "Every field here has a name already." });
+        if r.named.is_empty() {
+            return self.set_status(if r.nothing > 0 { "No name was found for this field: Enter types one." } else { "Every field here has a name already." });
         }
-        // the radio groups named here: each button's widget, its choice and the text beside it
-        let mut groups: Vec<(ObjectId, Vec<(ObjectId, String, String)>)> = vec![];
-        if let Some(c) = &self.clist.cache {
-            for (e, _, _) in &jobs {
-                let f = e.field.as_ref().unwrap();
-                if f.kind != crate::forms::FieldKind::Radio || groups.iter().any(|(g, _)| *g == f.field) {
-                    continue;
-                }
-                let members: Vec<(ObjectId, String, String)> = c.pages.iter().flatten().filter_map(|x| x.field.as_ref().filter(|g| g.field == f.field).map(|g| (g, x.label.clone()))).filter_map(|(g, l)| Some((g.annot, g.choice.clone()?, l?))).collect();
-                let all = c.pages.iter().flatten().filter(|x| x.field.as_ref().is_some_and(|g| g.field == f.field)).count();
-                if members.len() == all && all > 1 {
-                    groups.push((f.field, members));
-                }
-            }
+        let last = r.named.last().map(|(e, _)| (e.page, e.items[0])).unwrap();
+        let mut msg = if r.named.len() == 1 { with_stop(&format!("Named: {}", r.named[0].1)) } else { format!("{} fields named.", r.named.len()) };
+        if r.tagged > 0 {
+            msg.push_str(&if r.tagged == 1 { " It is in a Form tag now.".to_string() } else { format!(" {} of them put in Form tags.", r.tagged) });
         }
-        let Some(d) = self.doc.as_mut() else { return };
-        let mut tagged = 0;
-        let mut renamed = 0;
-        d.one_step(|d| {
-            d.snapshot();
-            for (e, n, (target, pos)) in &jobs {
-                let f = e.field.as_ref().unwrap();
-                crate::forms::name_field(d, f.field, n, None);
-                if f.owner.is_none() {
-                    crate::forms::tag_field(d, f.annot, f.page, *target, *pos);
-                    tagged += 1;
-                }
-            }
-            // radio buttons whose choices say nothing ("Choice1"): named after the text beside
-            // them, when every button in the group has one and they differ
-            for (group, members) in &groups {
-                let names: Vec<&str> = members.iter().map(|(_, _, l)| l.as_str()).collect();
-                let mut uniq = names.clone();
-                uniq.sort_unstable();
-                uniq.dedup();
-                if uniq.len() != names.len() {
-                    continue;
-                }
-                for (annot, old, new) in members {
-                    if crate::forms::choice_is_blank(old) && old != new {
-                        crate::forms::rename_choice(d, *annot, *group, old, new);
-                        renamed += 1;
-                    }
-                }
-            }
-            d.touched();
-        });
-        let last = jobs.last().map(|(e, _, _)| (e.page, e.items[0])).unwrap();
-        let mut msg = if jobs.len() == 1 { with_stop(&format!("Named: {}", jobs[0].1)) } else { format!("{} fields named.", jobs.len()) };
-        if tagged > 0 {
-            msg.push_str(&if tagged == 1 { " It is in a Form tag now.".to_string() } else { format!(" {tagged} of them put in Form tags.") });
+        if r.renamed > 0 {
+            msg.push_str(&format!(" {} radio button choices named after the text beside them.", r.renamed));
         }
-        if renamed > 0 {
-            msg.push_str(&format!(" {renamed} radio button choices named after the text beside them."));
-        }
-        if nothing > 0 {
-            msg.push_str(&format!(" {nothing} had nothing to name them from: Enter types a name."));
+        if r.nothing > 0 {
+            msg.push_str(&format!(" {} had nothing to name them from: Enter types a name.", r.nothing));
         }
         if all {
-            if kept > 0 {
-                msg.push_str(&format!(" {kept} already had a name."));
+            if r.kept > 0 {
+                msg.push_str(&format!(" {} already had a name.", r.kept));
             }
             msg.push_str(" The list now shows the form fields, to check each name.");
             self.clist.filter = ClistFilter::Fields;
@@ -3620,70 +3489,33 @@ impl App {
     /// from the text beside it (or, for one blank from its dialog, the name and kind given), in
     /// a Form tag after its label's. One undo step.
     fn clist_make_fields(&mut self, keys: Vec<(usize, usize)>, fillable: bool, one: Option<(String, bool)>) {
-        let es = self.clist_entries(&keys);
-        let mut jobs: Vec<(crate::forms::Blank, String, (Option<ObjectId>, InsertPos))> = vec![];
-        let mut unnamed = 0;
-        for e in es.iter().filter(|e| e.blank.is_some()) {
-            let mut b = (**e.blank.as_ref().unwrap()).clone();
-            let name = match &one {
-                Some((n, check)) => {
-                    b.kind = if *check { crate::forms::BlankKind::Box } else { crate::forms::BlankKind::Line };
-                    n.clone()
-                }
-                None => e.label.clone().unwrap_or_default(),
-            };
-            if name.trim().is_empty() {
-                unnamed += 1;
-            }
-            jobs.push((b, name, self.field_place(e)));
-        }
-        if jobs.is_empty() {
+        let (Some(d), Some(c)) = (self.doc.as_mut(), &self.clist.cache) else { return };
+        let r = c.make_fields(d, &keys, fillable, one, self.clist.by_columns);
+        if r.made.is_empty() {
             return self.set_status("M makes form fields from blanks (lines to write on, boxes to tick); this entry isn't one.");
         }
-        let Some(d) = self.doc.as_mut() else { return };
-        let mut errors = 0;
-        d.one_step(|d| {
-            d.snapshot();
-            for (b, n, (target, pos)) in &jobs {
-                if fillable {
-                    crate::forms::make_field(d, b, n, *target, *pos);
-                } else if crate::forms::print_field(d, b, n, *target, *pos).is_err() {
-                    errors += 1;
-                }
-            }
-            d.refresh_content();
-            d.touched();
-        });
-        let (texts, boxes) = (jobs.iter().filter(|j| j.0.kind == crate::forms::BlankKind::Line).count(), jobs.iter().filter(|j| j.0.kind == crate::forms::BlankKind::Box).count());
-        let count = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
-        let kinds = match (texts, boxes) {
-            (1, 0) => "a text field".to_string(),
-            (0, 1) => "a check box".to_string(),
-            (t, 0) => count(t, "text field", "text fields"),
-            (0, b) => count(b, "check box", "check boxes"),
-            (t, b) => format!("{} and {}", count(t, "text field", "text fields"), count(b, "check box", "check boxes")),
-        };
+        let kinds = r.kinds();
         let mut msg = if fillable { format!("Made {kinds}") } else { format!("Tagged {kinds} of a printed form") };
-        if jobs.len() == 1 && !jobs[0].1.trim().is_empty() {
-            msg.push_str(&format!(": {}", jobs[0].1.trim()));
+        if r.made.len() == 1 && !r.made[0].1.trim().is_empty() {
+            msg.push_str(&format!(": {}", r.made[0].1.trim()));
         }
         let mut msg = with_stop(&msg);
-        if unnamed > 0 {
-            msg.push_str(&format!(" {unnamed} had no text beside them to name them from: Enter on each gives it a name."));
+        if r.unnamed > 0 {
+            msg.push_str(&format!(" {} had no text beside them to name them from: Enter on each gives it a name.", r.unnamed));
         }
-        if errors > 0 {
-            msg.push_str(&format!(" {errors} couldn't be tagged."));
+        if r.errors > 0 {
+            msg.push_str(&format!(" {} couldn't be tagged.", r.errors));
         }
-        let first = jobs.first().map(|(b, _, _)| (b.page, 0)).unwrap();
+        let first = (r.made[0].0.page, 0);
         self.after_field(first, msg);
     }
 
     fn clist_tag_dialog(&mut self, keys: Vec<(usize, usize)>) {
-        match self.clist_items(&keys) {
+        match self.clist_parts(&keys) {
             Err(e) => self.set_status(e),
             Ok((parts, es)) => {
                 let page = parts[0].0;
-                let suggested = self.clist.cache.as_ref().and_then(|c| es.first().filter(|e| e.state.untagged()).map(|e| c.hints.suggest(e, &c.boxes[e.page]).0));
+                let suggested = self.clist.cache.as_ref().and_then(|c| es.first().filter(|e| e.state.untagged()).map(|e| c.suggest(e).0));
                 let s = match suggested {
                     Some(crate::contentlist::Suggest::Role(r)) => r.to_string(),
                     Some(crate::contentlist::Suggest::List) => "LI".to_string(),
@@ -3699,37 +3531,16 @@ impl App {
     /// Tags the chosen entries at once (a quick key): in reading order, then on to the next
     /// untagged entry.
     fn clist_tag(&mut self, keys: Vec<(usize, usize)>, how: QuickTag) {
-        let (parts, es) = match self.clist_items(&keys) {
-            Ok(x) => x,
-            Err(e) => return self.set_status(e),
-        };
-        let (page, first) = (parts[0].0, parts[0].1[0]);
-        let (last_page, last) = parts.last().map(|(p, v)| (*p, *v.last().unwrap())).unwrap();
         let shapes = self.clist.shapes;
-        let first_key = es.first().map(|e| (e.page, e.items[0])).unwrap_or((page, first));
-        let (target, pos) = self.clist_place(first_key);
-        let Some(d) = self.doc.as_mut() else { return };
-        let result = match how {
-            QuickTag::Role(s) => d.tag_parts(&parts, s, false, target, pos),
-            QuickTag::Artifact => d.tag_parts(&parts, "", true, None, InsertPos::Inside),
-            QuickTag::List => {
-                let lines: Vec<(usize, Vec<usize>)> = es.iter().flat_map(|e| if e.lines.len() > 1 { e.lines.iter().map(|l| (e.page, l.clone())).collect::<Vec<_>>() } else { vec![(e.page, e.items.clone())] }).collect();
-                d.tag_list(&lines, target, pos)
-            }
-        };
-        match result {
-            Ok((id, _)) => {
-                let what = match how {
-                    QuickTag::Role(s) => format!("Tagged as {s}."),
-                    QuickTag::Artifact => "Marked as an artifact.".to_string(),
-                    QuickTag::List => format!("Tagged as a list of {} items.", es.iter().map(|e| e.lines.len().max(1)).sum::<usize>()),
-                };
-                self.after_clist_tag(last_page, last, id, shapes, what);
-                if let (Some(id), QuickTag::Role("Figure")) = (id, how) {
+        let (Some(d), Some(c)) = (self.doc.as_mut(), &self.clist.cache) else { return };
+        match c.tag(d, &keys, how, self.clist.by_columns) {
+            Ok(t) => {
+                self.after_clist_tag(t.last.0, t.last.1, t.id, shapes, t.what);
+                if let (Some(id), QuickTag::Role("Figure")) = (t.id, how) {
                     self.dialog = Some(Dialog::AltText { id, text: String::new() });
                 }
             }
-            Err(e) => self.set_status(if e == crate::model::NOTHING_TO_TAG { "Nothing here can be tagged.".to_string() } else { e }),
+            Err(e) => self.set_status(e),
         }
     }
 
@@ -3746,12 +3557,7 @@ impl App {
         self.clist.anchor = None;
         self.clist.after_tag = Some((page, last));
         let left = self.doc.as_ref().map(|d| crate::contentlist::all_entries(d, &crate::contentlist::owners(d), shapes).get(page).map(|es| es.iter().filter(|e| e.state.untagged()).count()).unwrap_or(0)).unwrap_or(0);
-        let left = match left {
-            0 => "Nothing left untagged on this page.".to_string(),
-            1 => "1 untagged entry left on this page.".to_string(),
-            k => format!("{k} untagged entries left on this page."),
-        };
-        self.changed(format!("{what} {left}"));
+        self.changed(format!("{what} {}", crate::contentlist::left_words(left)));
     }
 
     fn bottom_panel(&mut self, ui: &mut egui::Ui, rect: Rect) {

@@ -137,10 +137,23 @@ Help such as "date as month, day, year" is typed into the name in Form Field rat
   - This keeps false finds to a handful in figures across all the test files.
   - Fields TagCraft makes carry an annotation name (NM) starting "tagcraft-blank-", so they don't stop the rest of the page's blanks being found.
 
-## Step 6: The same for assistants (MCP)
+## Step 6: The same for assistants (MCP) — built, 2026-12-20
 
 - New MCP tools: read a page's content items, tag a set of items, and name a form field.
 - Assistants can then do the same work, or help a blind user do it. Accessible PDFs are also easier for AI to read.
+- **What was built:**
+  - `list_content`: the Content list as text, each entry with an id ("3:12"), its tag, look, place and suggestion; one page, a filter, and column order;
+  - `tag_content`: a tag type, a list, an artifact or the suggestion, in reading order; alt text for a Figure; every copy of a running header or footer;
+  - `name_field` and `name_all_fields`, with the names given listed to check;
+  - `make_fields` for blanks, fillable or printed;
+  - `keep_only_regular_form` in `run_tool`, and the form's counts in `document_info`.
+- The window and the MCP server now tag, name and make fields through the same code (`Listing` in `contentlist.rs`), so they follow the same rules.
+- **My calls:**
+  - ids are "page:item", as the Content list knows entries;
+  - after a tool that can renumber content (`make_fields`, OCR, Insert Spaces, Undo, the repair tools), ids are refused until `list_content` runs again, so a stale id can't hit the wrong item;
+  - `make_fields` needs the blanks' ids: lines and boxes in charts can look like blanks (5 false finds in one paper);
+  - no choice of where a new tag goes: always reading order.
+- **Found while testing on the 13 test PDFs:** "mark as artifact" leaves drawn shapes that carry an MCID no tag points to (56 on page 1 of the IRS 1040, also on the W-4). The window's A key goes through the same code, so 0.5.0 has it too. Not fixed yet.
 
 ---
 

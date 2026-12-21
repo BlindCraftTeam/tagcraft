@@ -747,18 +747,333 @@ pub fn place_among(d: &PdfDoc, states: &[State], at: usize) -> (Option<ObjectId>
     (None, InsertPos::Inside)
 }
 
+/// What tagging from the list makes of its entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickTag<'a> {
+    Role(&'a str),
+    List,
+    Artifact,
+}
+
+/// The tag a suggestion makes.
+pub fn quick_for(s: Suggest) -> QuickTag<'static> {
+    match s {
+        Suggest::Role(r) => QuickTag::Role(r),
+        Suggest::List => QuickTag::List,
+        Suggest::Artifact => QuickTag::Artifact,
+    }
+}
+
+/// What tagging from the list did: the new tag (none for artifacts), what it did in words, and
+/// the last entry's page and item (where the list goes on from).
+pub struct Tagged {
+    pub id: Option<ObjectId>,
+    pub what: String,
+    pub last: (usize, usize),
+}
+
+/// What naming fields did: each field named (its entry and name), how many were put in a Form
+/// tag, radio choices renamed, fields with nothing to name them from, fields that kept the name
+/// they had, and whether the entries held any field at all.
+#[derive(Default)]
+pub struct Named {
+    pub named: Vec<(Entry, String)>,
+    pub tagged: usize,
+    pub renamed: usize,
+    pub nothing: usize,
+    pub kept: usize,
+    pub no_fields: bool,
+}
+
+/// What making fields from blanks did: each blank and its name, text fields and check boxes
+/// made, blanks with no name, and blanks that couldn't be tagged.
+#[derive(Default)]
+pub struct Made {
+    pub made: Vec<(crate::forms::Blank, String)>,
+    pub texts: usize,
+    pub boxes: usize,
+    pub unnamed: usize,
+    pub errors: usize,
+}
+
+/// The Content list of a whole document, worked out once: every page's entries, the hints that
+/// suggest tags, each page's entries top to bottom by column and whether the file draws it out
+/// of order, and the page boxes. The window and the MCP server both tag through it, so they
+/// follow the same rules. Entries are known by key: (page, first item).
+pub struct Listing {
+    pub shapes: bool,
+    pub hints: Hints,
+    pub pages: Vec<Vec<Entry>>,
+    pub visual: Vec<Vec<usize>>,
+    pub scrambled: Vec<bool>,
+    pub boxes: Vec<[f64; 4]>,
+}
+
+impl Listing {
+    pub fn new(d: &PdfDoc, shapes: bool) -> Listing {
+        let pages = all_entries(d, &owners(d), shapes);
+        let boxes: Vec<[f64; 4]> = (0..d.pages.len()).map(|p| page_box(d, p)).collect();
+        let hints = hints(&pages, &boxes, body_size(d));
+        let visual = pages.iter().zip(&boxes).map(|(es, b)| visual_order(es, b)).collect();
+        let scrambled = pages.iter().zip(&boxes).map(|(es, b)| out_of_order(es, b) > 0.25).collect();
+        Listing { shapes, hints, pages, visual, scrambled, boxes }
+    }
+
+    /// The entry with this key.
+    pub fn entry(&self, k: (usize, usize)) -> Option<&Entry> {
+        self.pages.get(k.0).and_then(|es| es.iter().find(|e| e.items[0] == k.1))
+    }
+
+    /// The entries with these keys, in list order (keys that match nothing are left out).
+    pub fn entries(&self, keys: &[(usize, usize)]) -> Vec<Entry> {
+        let mut out: Vec<Entry> = keys.iter().filter_map(|k| self.entry(*k)).cloned().collect();
+        out.sort_by_key(|e| (e.page, e.items[0]));
+        out.dedup_by_key(|e| (e.page, e.items[0]));
+        out
+    }
+
+    /// The entries with these keys, and their items a page at a time (in reading order).
+    pub fn parts(&self, keys: &[(usize, usize)]) -> Result<(Vec<(usize, Vec<usize>)>, Vec<Entry>), String> {
+        let es = self.entries(keys);
+        if es.is_empty() {
+            return Err("Choose an entry first.".into());
+        }
+        let mut parts: Vec<(usize, Vec<usize>)> = vec![];
+        for e in &es {
+            match parts.last_mut() {
+                Some((p, items)) if *p == e.page => items.extend(e.items.iter().copied()),
+                _ => parts.push((e.page, e.items.clone())),
+            }
+        }
+        for (_, items) in parts.iter_mut() {
+            items.sort_unstable();
+            items.dedup();
+        }
+        Ok((parts, es))
+    }
+
+    /// Where a new tag for the entry with this key belongs: among the entries top to bottom by
+    /// column when `by_columns`, else by the file's order.
+    pub fn place(&self, d: &PdfDoc, k: (usize, usize), by_columns: bool) -> (Option<ObjectId>, crate::model::InsertPos) {
+        if !by_columns {
+            return reading_order_place(d, k.0, k.1);
+        }
+        let mut states = vec![];
+        let mut at = 0;
+        for (p, order) in self.visual.iter().enumerate() {
+            for i in order {
+                let e = &self.pages[p][*i];
+                if (e.page, e.items[0]) == k {
+                    at = states.len();
+                }
+                states.push(e.state);
+            }
+        }
+        place_among(d, &states, at)
+    }
+
+    /// Where a field's Form tag goes: after the tag holding the text that labels it, else where
+    /// its label (or the field itself) belongs in reading order.
+    pub fn field_place(&self, d: &PdfDoc, e: &Entry, by_columns: bool) -> (Option<ObjectId>, crate::model::InsertPos) {
+        let label = e.label.as_ref().and_then(|l| self.pages[e.page].iter().find(|x| x.what == What::Text && crate::forms::clean_label(&x.text) == *l));
+        match label {
+            Some(l) => match l.state {
+                State::Tagged(t) => (Some(block_of(d, t)), crate::model::InsertPos::After),
+                _ => self.place(d, (l.page, l.items[0]), by_columns),
+            },
+            None => self.place(d, (e.page, e.items[0]), by_columns),
+        }
+    }
+
+    /// The suggestion for an entry.
+    pub fn suggest(&self, e: &Entry) -> (Suggest, String) {
+        self.hints.suggest(e, &self.boxes[e.page])
+    }
+
+    /// Tags the entries with these keys in one go, in reading order (artifacts need no place).
+    /// One undo step.
+    pub fn tag(&self, d: &mut PdfDoc, keys: &[(usize, usize)], how: QuickTag, by_columns: bool) -> Result<Tagged, String> {
+        use crate::model::InsertPos;
+        let (parts, es) = self.parts(keys)?;
+        let last = parts.last().map(|(p, v)| (*p, *v.last().unwrap())).unwrap();
+        let first = es.first().map(|e| (e.page, e.items[0])).unwrap();
+        let (target, pos) = self.place(d, first, by_columns);
+        let r = match how {
+            QuickTag::Role(s) => d.tag_parts(&parts, s, false, target, pos),
+            QuickTag::Artifact => d.tag_parts(&parts, "", true, None, InsertPos::Inside),
+            QuickTag::List => {
+                let lines: Vec<(usize, Vec<usize>)> = es.iter().flat_map(|e| if e.lines.len() > 1 { e.lines.iter().map(|l| (e.page, l.clone())).collect::<Vec<_>>() } else { vec![(e.page, e.items.clone())] }).collect();
+                d.tag_list(&lines, target, pos)
+            }
+        };
+        let (id, _) = r.map_err(|e| if e == crate::model::NOTHING_TO_TAG { "Nothing here can be tagged.".to_string() } else { e })?;
+        let what = match how {
+            QuickTag::Role(s) => format!("Tagged as {s}."),
+            QuickTag::Artifact => "Marked as an artifact.".to_string(),
+            QuickTag::List => format!("Tagged as a list of {} items.", es.iter().map(|e| e.lines.len().max(1)).sum::<usize>()),
+        };
+        Ok(Tagged { id, what, last })
+    }
+
+    /// Names one field (an empty name takes it off) and puts it in a Form tag if it isn't in
+    /// one, as one undo step. Returns whether it was put in a Form tag, None when the key isn't a
+    /// field.
+    pub fn set_field(&self, d: &mut PdfDoc, k: (usize, usize), name: &str, required: Option<bool>, by_columns: bool) -> Option<bool> {
+        let e = self.entry(k)?;
+        let f = e.field.as_ref()?;
+        let (target, pos) = self.field_place(d, e, by_columns);
+        d.one_step(|d| {
+            d.snapshot();
+            crate::forms::name_field(d, f.field, name, required);
+            if f.owner.is_none() {
+                crate::forms::tag_field(d, f.annot, f.page, target, pos);
+            }
+            d.touched();
+        });
+        Some(f.owner.is_none())
+    }
+
+    /// Names fields from what the form offers, else the text beside them, and puts each in a
+    /// Form tag. With `all` (or several keys), fields that have a name keep it. Radio buttons
+    /// whose choices say nothing ("Choice1") are named after the text beside them, when every
+    /// button in the group has one and they differ. One undo step.
+    pub fn name_fields(&self, d: &mut PdfDoc, keys: &[(usize, usize)], all: bool, by_columns: bool) -> Named {
+        let es = self.entries(keys);
+        let mut out = Named { no_fields: es.iter().all(|e| e.field.is_none()), ..Default::default() };
+        let mut jobs: Vec<(Entry, String, (Option<ObjectId>, crate::model::InsertPos))> = vec![];
+        for e in es.iter().filter(|e| e.field.is_some()) {
+            let f = e.field.as_ref().unwrap();
+            if f.tu.is_some() && (all || keys.len() > 1) {
+                out.kept += 1;
+                continue;
+            }
+            match crate::forms::offer(f, e.label.as_deref()) {
+                Some(n) => jobs.push((e.clone(), n, self.field_place(d, e, by_columns))),
+                None => out.nothing += 1,
+            }
+        }
+        if jobs.is_empty() {
+            return out;
+        }
+        // the radio groups named here: each button's widget, its choice and the text beside it
+        let mut groups: Vec<(ObjectId, Vec<(ObjectId, String, String)>)> = vec![];
+        for (e, _, _) in &jobs {
+            let f = e.field.as_ref().unwrap();
+            if f.kind != crate::forms::FieldKind::Radio || groups.iter().any(|(g, _)| *g == f.field) {
+                continue;
+            }
+            let in_group = |x: &&Entry| x.field.as_ref().is_some_and(|g| g.field == f.field);
+            let members: Vec<(ObjectId, String, String)> = self.pages.iter().flatten().filter(in_group).filter_map(|x| { let g = x.field.as_ref().unwrap(); Some((g.annot, g.choice.clone()?, x.label.clone()?)) }).collect();
+            let count = self.pages.iter().flatten().filter(in_group).count();
+            if members.len() == count && count > 1 {
+                groups.push((f.field, members));
+            }
+        }
+        d.one_step(|d| {
+            d.snapshot();
+            for (e, n, (target, pos)) in &jobs {
+                let f = e.field.as_ref().unwrap();
+                crate::forms::name_field(d, f.field, n, None);
+                if f.owner.is_none() {
+                    crate::forms::tag_field(d, f.annot, f.page, *target, *pos);
+                    out.tagged += 1;
+                }
+            }
+            for (group, members) in &groups {
+                let mut names: Vec<&str> = members.iter().map(|(_, _, l)| l.as_str()).collect();
+                names.sort_unstable();
+                names.dedup();
+                if names.len() != members.len() {
+                    continue;
+                }
+                for (annot, old, new) in members {
+                    if crate::forms::choice_is_blank(old) && old != new {
+                        crate::forms::rename_choice(d, *annot, *group, old, new);
+                        out.renamed += 1;
+                    }
+                }
+            }
+            d.touched();
+        });
+        out.named = jobs.into_iter().map(|(e, n, _)| (e, n)).collect();
+        out
+    }
+
+    /// Makes form fields from blanks: fillable fields, or fields of a printed form; each named
+    /// from the text beside it (or, with `one`, the name given and whether it is a check box),
+    /// in a Form tag after its label's. One undo step.
+    pub fn make_fields(&self, d: &mut PdfDoc, keys: &[(usize, usize)], fillable: bool, one: Option<(String, bool)>, by_columns: bool) -> Made {
+        use crate::forms::BlankKind;
+        let mut out = Made::default();
+        let mut jobs: Vec<(crate::forms::Blank, String, (Option<ObjectId>, crate::model::InsertPos))> = vec![];
+        for e in self.entries(keys).iter().filter(|e| e.blank.is_some()) {
+            let mut b = (**e.blank.as_ref().unwrap()).clone();
+            let name = match &one {
+                Some((n, check)) => {
+                    b.kind = if *check { BlankKind::Box } else { BlankKind::Line };
+                    n.clone()
+                }
+                None => e.label.clone().unwrap_or_default(),
+            };
+            if name.trim().is_empty() {
+                out.unnamed += 1;
+            }
+            jobs.push((b, name, self.field_place(d, e, by_columns)));
+        }
+        if jobs.is_empty() {
+            return out;
+        }
+        d.one_step(|d| {
+            d.snapshot();
+            for (b, n, (target, pos)) in &jobs {
+                if fillable {
+                    crate::forms::make_field(d, b, n, *target, *pos);
+                } else if crate::forms::print_field(d, b, n, *target, *pos).is_err() {
+                    out.errors += 1;
+                }
+            }
+            d.refresh_content();
+            d.touched();
+        });
+        out.texts = jobs.iter().filter(|j| j.0.kind == BlankKind::Line).count();
+        out.boxes = jobs.iter().filter(|j| j.0.kind == BlankKind::Box).count();
+        out.made = jobs.into_iter().map(|(b, n, _)| (b, n)).collect();
+        out
+    }
+}
+
+impl Made {
+    /// What was made, in words: "a text field", "3 text fields and 1 check box".
+    pub fn kinds(&self) -> String {
+        let count = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+        match (self.texts, self.boxes) {
+            (1, 0) => "a text field".to_string(),
+            (0, 1) => "a check box".to_string(),
+            (t, 0) => count(t, "text field", "text fields"),
+            (0, b) => count(b, "check box", "check boxes"),
+            (t, b) => format!("{} and {}", count(t, "text field", "text fields"), count(b, "check box", "check boxes")),
+        }
+    }
+}
+
+/// How many entries on a page are still untagged, in words.
+pub fn left_words(left: usize) -> String {
+    match left {
+        0 => "Nothing left untagged on this page.".to_string(),
+        1 => "1 untagged entry left on this page.".to_string(),
+        k => format!("{k} untagged entries left on this page."),
+    }
+}
+
 /// The whole list as text, a page at a time (`tagcraft --content file.pdf`).
 pub fn text(d: &PdfDoc) -> String {
-    let o = owners(d);
-    let pages: Vec<Vec<Entry>> = all_entries(d, &o, false);
-    let boxes: Vec<[f64; 4]> = (0..d.pages.len()).map(|p| page_box(d, p)).collect();
-    let h = hints(&pages, &boxes, body_size(d));
+    let l = Listing::new(d, false);
     let mut s = String::new();
-    for (p, es) in pages.iter().enumerate() {
-        let off = out_of_order(es, &boxes[p]);
+    for (p, es) in l.pages.iter().enumerate() {
+        let off = out_of_order(es, &l.boxes[p]);
         s.push_str(&format!("== page {}{}\n", p + 1, if off > 0.25 { format!(" (drawn out of reading order: {:.0}% of steps go backwards)", off * 100.0) } else { String::new() }));
         for e in es {
-            s.push_str(&format!("  {}\n", label(d, e, &h, &boxes[p])));
+            s.push_str(&format!("  {}\n", label(d, e, &l.hints, &l.boxes[p])));
         }
     }
     s
