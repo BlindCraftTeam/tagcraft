@@ -1194,6 +1194,41 @@ mod tests {
     }
 
     #[test]
+    fn marked_content_no_tag_points_to_becomes_an_artifact() {
+        // a tagged paragraph; shapes marked with MCIDs no tag points to (one with its
+        // properties inline, one named in the page's Properties); and a marked sequence holding
+        // a shape and text, of which only the shape is chosen
+        let c = "/P <</MCID 0>> BDC BT /F1 12 Tf 50 700 Td (Kept) Tj ET EMC \
+                 /Span <</MCID 1>> BDC 50 650 m 200 650 l S EMC \
+                 /Span /MC2 BDC 50 640 m 200 640 l S EMC \
+                 /Span <</MCID 3>> BDC 50 600 m 200 600 l S BT /F1 12 Tf 50 580 Td (Mixed) Tj ET EMC";
+        let mut d = build(&[c], Some(vec![el("Document", vec![mc("P", 0, 0)])]), Some("en-US"));
+        let page = d.pages[0];
+        let mut props = lopdf::Dictionary::new();
+        props.set("MCID", lopdf::Object::Integer(2));
+        let mut pd = d.doc.get_dictionary(page).unwrap().clone();
+        let mut res = pd.get(b"Resources").unwrap().as_dict().unwrap().clone();
+        res.set("Properties", lopdf::dictionary! { "MC2" => props });
+        pd.set("Resources", res);
+        d.doc.objects.insert(page, lopdf::Object::Dictionary(pd));
+        let mut d = PdfDoc::load(d.to_bytes().unwrap(), None).unwrap();
+        let l = Listing::new(&d, false);
+        let shapes = l.pages[0].iter().find(|e| matches!(e.what, What::Shapes(3))).expect("the shapes summed up");
+        assert_eq!(shapes.state, State::Untagged);
+        let t = l.tag(&mut d, &[(0, shapes.items[0])], QuickTag::Artifact, false).unwrap();
+        assert_eq!(t.what, "Marked as an artifact.");
+        let es = page_entries(&d, 0, &owners(&d), true);
+        let st = |text: &str| es.iter().find(|e| e.text == text).unwrap().state;
+        assert!(matches!(st("Kept"), State::Tagged(_)));
+        assert_eq!(st("Mixed"), State::Unowned, "a sequence with text that wasn't chosen stays as it was");
+        let left: Vec<(What, State)> = es.iter().filter(|e| matches!(e.what, What::Shapes(_))).map(|e| (e.what, e.state)).collect();
+        assert_eq!(left, vec![(What::Shapes(2), State::Artifact), (What::Shapes(1), State::Unowned)]);
+        // undo puts it back
+        d.undo();
+        assert_eq!(Listing::new(&d, false).pages[0].iter().find(|e| matches!(e.what, What::Shapes(3))).unwrap().state, State::Untagged);
+    }
+
+    #[test]
     fn words_for_place_and_unreadable_text() {
         let page = [0.0, 0.0, 612.0, 792.0];
         assert_eq!(place_words(&[50.0, 700.0, 560.0, 720.0], &page), "top of page");

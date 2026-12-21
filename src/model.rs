@@ -1015,6 +1015,19 @@ impl PdfDoc {
                 _ => {}
             }
         }
+        // marked content no tag points to (an MCID left behind): as an artifact, its whole
+        // marked sequence becomes one, when everything in it that shows was chosen
+        let mut unowned: HashSet<i64> = HashSet::new();
+        if artifact {
+            let owned: HashSet<i64> = crate::contentlist::owners(self).into_keys().filter(|(p, stm, _)| *p == page && stm.is_none()).map(|(_, _, m)| m).collect();
+            unowned = items.iter().filter_map(|i| pc.items.get(*i)).filter(|it| !it.in_artifact).filter_map(|it| match it.mcid {
+                Some((None, m)) if !owned.contains(&m) => Some(m),
+                _ => None,
+            }).collect();
+            let shows = |it: &content::Item| it.kind != content::Kind::Text || !it.text.trim().is_empty();
+            unowned.retain(|m| pc.items.iter().enumerate().all(|(j, it)| it.mcid != Some((None, *m)) || chosen.contains(&j) || !shows(it)));
+        }
+        let unowned_items = items.iter().filter(|i| pc.items.get(**i).is_some_and(|it| !it.in_artifact && matches!(it.mcid, Some((None, m)) if unowned.contains(&m)))).count();
         let mut ops: Option<Vec<Operation>> = None;
         let mut deleted: HashSet<usize> = HashSet::new();
         let mut rewrap: Vec<(usize, (usize, usize))> = vec![];
@@ -1074,18 +1087,34 @@ impl PdfDoc {
         let mut moved: Vec<i64> = tagged.iter().map(|(_, m)| *m).collect();
         moved.sort();
         moved.dedup();
-        if wrap.is_empty() && moved.is_empty() {
+        if wrap.is_empty() && moved.is_empty() && unowned.is_empty() {
             return Err(NOTHING_TO_TAG.into());
         }
         let mut next = pc.declared.iter().filter(|(st, _)| st.is_none()).map(|(_, m)| *m).max().map(|m| m + 1).unwrap_or(0);
         let mut new_mcids: Vec<(usize, i64)> = vec![];
-        if !wrap.is_empty() {
+        if !wrap.is_empty() || !unowned.is_empty() {
             let ops = match ops {
                 Some(o) => o,
                 None => {
                     let data = self.doc.get_page_content(page_id);
                     Content::decode(&data).map_err(|e| format!("The page content can't be read: {e}"))?.operations
                 }
+            };
+            // the BDC operators that open the sequences becoming artifacts (their MCID inline or
+            // in the page's Properties)
+            let retag: HashSet<usize> = if unowned.is_empty() {
+                HashSet::new()
+            } else {
+                let res = content::page_resources(&self.doc, page_id);
+                let props = get_dict(&self.doc, &res, b"Properties");
+                ops.iter().enumerate().filter(|(_, op)| op.operator == "BDC").filter_map(|(k, op)| {
+                    let m = match op.operands.get(1)? {
+                        Object::Dictionary(d) => get_int(&self.doc, d, b"MCID"),
+                        Object::Name(n) => props.and_then(|p| get_dict(&self.doc, p, n)).and_then(|d| get_int(&self.doc, d, b"MCID")),
+                        _ => None,
+                    }?;
+                    unowned.contains(&m).then_some(k)
+                }).collect()
             };
             // what goes before and after which operator, built into a new list in one pass
             let mut before: HashMap<usize, Vec<Operation>> = HashMap::new();
@@ -1117,7 +1146,9 @@ impl PdfDoc {
                 if let Some(v) = before.remove(&k) {
                     out.extend(v);
                 }
-                if !deleted.contains(&k) {
+                if retag.contains(&k) {
+                    out.push(Operation::new("BMC", vec![name_obj("Artifact")]));
+                } else if !deleted.contains(&k) {
                     out.push(op);
                 }
                 if let Some(v) = after.remove(&k) {
@@ -1134,7 +1165,7 @@ impl PdfDoc {
             self.content_changed = true;
             self.render_dirty = true;
         }
-        let count = wrap.len() + moved.len();
+        let count = wrap.len() + moved.len() + unowned_items;
         // take already tagged content away from its current owners
         if !moved.is_empty() {
             let set: HashSet<i64> = moved.iter().copied().collect();

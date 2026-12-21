@@ -153,7 +153,8 @@ Help such as "date as month, day, year" is typed into the name in Form Field rat
   - after a tool that can renumber content (`make_fields`, OCR, Insert Spaces, Undo, the repair tools), ids are refused until `list_content` runs again, so a stale id can't hit the wrong item;
   - `make_fields` needs the blanks' ids: lines and boxes in charts can look like blanks (5 false finds in one paper);
   - no choice of where a new tag goes: always reading order.
-- **Found while testing on the 13 test PDFs:** "mark as artifact" leaves drawn shapes that carry an MCID no tag points to (56 on page 1 of the IRS 1040, also on the W-4). The window's A key goes through the same code, so 0.5.0 has it too. Not fixed yet.
+- **Found while testing on the 13 test PDFs:** "mark as artifact" leaves drawn shapes that carry an MCID no tag points to (56 on page 1 of the IRS 1040, also on the W-4). The window's A key goes through the same code, so 0.5.0 has it too. Fixed: a marked sequence no tag points to becomes an artifact when everything in it that shows was chosen (a sequence that also holds other content is left as it is). On the test forms every shape is an artifact now, and PDF/UA errors drop (1040: 466 to 211; SF-15: 711 to 308; VA 21-526EZ: 89 to 16).
+- **Still open:** in the two research papers, shapes drawn inside form XObjects (their figures) stay untagged when marked as artifacts from the list, since only the page's own content is changed. Artifact Untagged Content does reach into form XObjects.
 
 ---
 
