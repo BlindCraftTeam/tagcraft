@@ -41,6 +41,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.0" date="2026-12-21">
+      <description>
+        <p>AI assistants connected through TagCraft's MCP server can tag a PDF's content and fix its forms the way the Content list does: list each page's content with suggestions, tag it in reading order, name form fields and turn blanks into fields. Marking drawn shapes as artifacts now also covers marked content no tag points to, as on many government forms.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-20">
       <description>
         <p>Make PDF forms accessible from the keyboard: form fields appear in the Content list after their labels, are named from their labels or the form's own descriptions and tagged in one step, and the blanks of forms made for printing become fillable fields named from their labels.</p>
