@@ -1478,6 +1478,9 @@ mod tests {
         let es = &Listing::new(&d, false).pages[0];
         let at = es.iter().position(|e| e.what == What::Field && e.field.as_ref().and_then(|f| f.tu.clone()).as_deref() == Some("Name")).expect("the Name field");
         assert!(at > 0 && es[at - 1].what == What::Text && es[at - 1].text.starts_with("Name"), "{:?}", es.iter().map(|e| (e.what, e.text.clone())).collect::<Vec<_>>());
+        // each Form tag placed as a block among the document's blocks
+        let issues = crate::checks::run(&d, Default::default()).issues;
+        assert!(!issues.iter().any(|i| i.msg.contains("use of a \"Form\"")), "{:?}", issues.iter().map(|i| &i.msg).collect::<Vec<_>>());
     }
 
     #[test]

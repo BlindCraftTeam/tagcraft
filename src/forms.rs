@@ -482,6 +482,7 @@ pub fn tag_field(d: &mut PdfDoc, annot: ObjectId, page: usize, target: Option<Ob
     d.touched();
     d.rebuild_parent_tree();
     d.refresh_tree();
+    d.lay_out(form);
     form
 }
 

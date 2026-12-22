@@ -880,11 +880,13 @@ impl PdfDoc {
         }
     }
 
-    /// A new Figure's or Formula's layout, as PDF/UA's checks ask: its bounding box when it is
-    /// on one page, and Placement Block when it stands among blocks (in a Document, Sect, Div…).
+    /// A new Figure's, Formula's or Form's layout, as PDF/UA's checks ask: Placement Block when
+    /// it stands among blocks (in a Document, Sect, Div…), and for a Figure or Formula its
+    /// bounding box when it is on one page.
     pub(crate) fn lay_out(&mut self, id: ObjectId) {
         let boxes = self.element_boxes(id);
-        if boxes.len() == 1 {
+        let pictured = self.tree.nodes.get(&id).is_some_and(|n| matches!(n.role(), "Figure" | "Formula"));
+        if pictured && boxes.len() == 1 {
             let b = boxes.values().next().copied().unwrap();
             self.set_attr_inner(id, "Layout", "BBox", Some(Object::Array(b.iter().map(|v| Object::Real(*v as f32)).collect())));
         }
@@ -1009,7 +1011,7 @@ impl PdfDoc {
         }
         self.refresh_content();
         self.touched();
-        if matches!(s, "Figure" | "Formula") {
+        if matches!(s, "Figure" | "Formula" | "Form") {
             self.lay_out(id);
         }
         Ok((Some(id), count))
