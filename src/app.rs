@@ -3416,16 +3416,20 @@ impl App {
                     let it = &pc.items[e.items[0]];
                     let inside = |b: &[f64; 4]| { let (x, y) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0); x >= e.bbox[0] && x <= e.bbox[2] && y >= e.bbox[1] && y <= e.bbox[3] };
                     let old: Vec<usize> = pc.items.iter().filter(|t| t.kind == crate::content::Kind::Text && t.mcid.is_none() && !t.in_artifact && !t.text.trim().is_empty() && inside(&t.bbox)).filter_map(|t| t.ops.map(|o| o.0)).collect();
-                    areas.push(crate::ocr::Region { page: e.page, rect: e.bbox, owner: None, mcids: vec![], untagged_op: it.ops.map(|o| o.0), old_text: old });
+                    let in_form = match (it.ops, it.form) {
+                        (None, Some(f)) => Some((e.items[0], f)),
+                        _ => None,
+                    };
+                    areas.push(crate::ocr::Region { page: e.page, rect: e.bbox, owner: None, mcids: vec![], untagged_op: it.ops.map(|o| o.0), old_text: old, in_form });
                 }
                 (What::Picture, State::Tagged(t)) => {
                     let mcids: Vec<i64> = e.items.iter().filter_map(|i| pc.items[*i].mcid.filter(|k| k.0.is_none()).map(|k| k.1)).collect();
-                    areas.push(crate::ocr::Region { page: e.page, rect: e.bbox, owner: Some(t), mcids, untagged_op: None, old_text: vec![] });
+                    areas.push(crate::ocr::Region { page: e.page, rect: e.bbox, owner: Some(t), mcids, untagged_op: None, old_text: vec![], in_form: None });
                 }
                 (What::Text, State::Untagged) if e.unreadable => {
                     let b = e.bbox;
                     let old: Vec<usize> = e.items.iter().filter_map(|i| pc.items[*i].ops.map(|o| o.0)).collect();
-                    areas.push(crate::ocr::Region { page: e.page, rect: [b[0] - 2.0, b[1] - 2.0, b[2] + 2.0, b[3] + 2.0], owner: None, mcids: vec![], untagged_op: None, old_text: old });
+                    areas.push(crate::ocr::Region { page: e.page, rect: [b[0] - 2.0, b[1] - 2.0, b[2] + 2.0, b[3] + 2.0], owner: None, mcids: vec![], untagged_op: None, old_text: old, in_form: None });
                 }
                 _ => skipped += 1,
             }

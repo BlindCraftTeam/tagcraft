@@ -292,6 +292,10 @@ pub struct Region {
     pub untagged_op: Option<usize>,
     /// Untagged text already over the picture, to become an artifact (reading again).
     pub old_text: Vec<usize>,
+    /// An untagged picture drawn inside a form XObject: its item on the page and the page's Do
+    /// that paints the form. The form goes into the page's own content first, so the picture
+    /// can become an artifact.
+    pub in_form: Option<(usize, usize)>,
 }
 
 /// The page's visible area (CropBox within MediaBox) and its turn.
@@ -408,7 +412,7 @@ pub fn plan(d: &PdfDoc, target: &Target, redo: bool) -> (Vec<Region>, Vec<String
                         Kid::Mcr { mcid, pg, stm: None, .. } if pg.or(n.pg) == Some(page_id) => Some(*mcid),
                         _ => None,
                     }).collect();
-                    regions.push(Region { page, rect, owner: Some(*id), mcids, untagged_op: None, old_text: vec![] });
+                    regions.push(Region { page, rect, owner: Some(*id), mcids, untagged_op: None, old_text: vec![], in_form: None });
                 }
             }
         }
@@ -427,7 +431,7 @@ pub fn plan(d: &PdfDoc, target: &Target, redo: bool) -> (Vec<Region>, Vec<String
                     if !any_text {
                         if let Some(g) = page_box(d, page) {
                             whole_pages += 1;
-                            regions.push(Region { page, rect: g.cb, owner: None, mcids: vec![], untagged_op: None, old_text: vec![] });
+                            regions.push(Region { page, rect: g.cb, owner: None, mcids: vec![], untagged_op: None, old_text: vec![], in_form: None });
                         }
                     }
                     continue;
@@ -448,7 +452,11 @@ pub fn plan(d: &PdfDoc, target: &Target, redo: bool) -> (Vec<Region>, Vec<String
                         None if it.in_artifact => (None, vec![], None),
                         None => (None, vec![], it.ops.map(|o| o.0)),
                     };
-                    regions.push(Region { page, rect: it.bbox, owner, mcids, untagged_op, old_text: old });
+                    let in_form = match (it.mcid, it.in_artifact, it.ops, it.form) {
+                        (None, false, None, Some(f)) => pc.items.iter().position(|x| std::ptr::eq(x, it)).map(|i| (i, f)),
+                        _ => None,
+                    };
+                    regions.push(Region { page, rect: it.bbox, owner, mcids, untagged_op, old_text: old, in_form });
                 }
             }
         }
@@ -735,6 +743,29 @@ pub fn apply(d: &mut PdfDoc, regions: &[Region], results: &[Vec<Para>], mode: Mo
             }
         }
         for (page, list) in by_page {
+            // pictures inside forms: the forms go into the page's own content, and every operator
+            // the regions point at is found again through its content item
+            let dos: HashSet<usize> = list.iter().filter_map(|(r, _)| r.in_form.map(|f| f.1)).collect();
+            let mut owned: Vec<(Region, &Vec<Para>)> = list.iter().map(|(r, p)| ((*r).clone(), *p)).collect();
+            if !dos.is_empty() {
+                let old = d.content[page].clone();
+                if crate::extra::flatten_at(d, page, &dos) > 0 {
+                    let again = crate::content::analyze_page(&d.doc, d.pages[page]);
+                    if again.items.len() == old.items.len() {
+                        let item_of = |op: usize| old.items.iter().position(|it| it.ops.map(|o| o.0) == Some(op));
+                        let new_op = |i: usize| again.items.get(i).and_then(|it| it.ops).map(|o| o.0);
+                        for (r, _) in owned.iter_mut() {
+                            r.untagged_op = match r.in_form {
+                                Some((i, _)) => new_op(i),
+                                None => r.untagged_op.and_then(item_of).and_then(new_op),
+                            };
+                            r.old_text = r.old_text.iter().filter_map(|o| item_of(*o).and_then(new_op)).collect();
+                        }
+                    }
+                    d.content[page] = again;
+                }
+            }
+            let list: Vec<(&Region, &Vec<Para>)> = owned.iter().map(|(r, p)| (r, *p)).collect();
             paras_total += write_page(d, page, &list, font);
         }
         d.rebuild_parent_tree();

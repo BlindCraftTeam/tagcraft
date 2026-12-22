@@ -210,3 +210,35 @@ fn a_wrong_text_layer_can_be_read_again() {
     let t = ocr_text(&d);
     assert!(t.contains("Spring") && !t.contains("Spnng"), "{t:?}");
 }
+
+#[test]
+fn a_picture_inside_a_form_becomes_an_artifact() {
+    if !ready() {
+        eprintln!("Tesseract with English isn't available here: OCR test skipped");
+        return;
+    }
+    // the scan painted through a form XObject, untagged, with a line of real text after it
+    let mut d = page_with_picture("q /Fm0 Do Q BT /F1 12 Tf 60 500 Td (Page text after the scan) Tj ET", None, vec![], |d, im, res| {
+        let form = Stream::new(
+            dict(vec![
+                ("Type", name_obj("XObject")),
+                ("Subtype", name_obj("Form")),
+                ("BBox", Object::Array(vec![0.into(), 0.into(), 595.into(), 842.into()])),
+                ("Resources", Object::Dictionary(dict(vec![("XObject", Object::Dictionary(dict(vec![("Im0", Object::Reference(im))])))]))),
+            ]),
+            b"q 420 0 0 77.6 60 600 cm /Im0 Do Q".to_vec(),
+        );
+        let fid = d.doc.add_object(form);
+        res.set("XObject", Object::Dictionary(dict(vec![("Fm0", Object::Reference(fid))])));
+    });
+    let img = d.content[0].items.iter().find(|i| i.kind == Kind::Image).unwrap();
+    assert!(img.ops.is_none() && img.form.is_some(), "the picture is inside the form");
+    let msg = d.one_step(|d| run(d, &Target::Page(0), "eng", Mode::TextTags, false).unwrap());
+    assert!(msg.contains("paragraphs were added"), "{msg}");
+    let d = PdfDoc::load(d.to_bytes().unwrap(), None).unwrap();
+    let img = d.content[0].items.iter().find(|i| i.kind == Kind::Image).unwrap();
+    assert!(img.in_artifact, "the picture is an artifact under the text OCR found");
+    assert!(ocr_text(&d).contains("garden"));
+    let after = d.content[0].items.iter().find(|i| i.text.contains("Page text after")).unwrap();
+    assert!(after.mcid.is_none() && !after.in_artifact, "the page's own text is left as it was");
+}
