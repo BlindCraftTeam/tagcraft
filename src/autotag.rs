@@ -48,6 +48,8 @@ struct Line {
     /// Its place in reading order.
     id: usize,
     col: u8,
+    /// A part of a line with wide gaps in it (a table's row): read on its own, never joined.
+    cell: bool,
     pieces: Vec<Piece>,
     top: f64,
     bottom: f64,
@@ -93,7 +95,7 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> Vec<Line> {
     let (sideways, pieces): (Vec<Piece>, Vec<Piece>) = pieces.into_iter().partition(|p| p.sideways() || p.hint == Some(Suggest::Artifact));
     let stamps: Vec<Line> = sideways.into_iter().map(|mut p| {
         p.blank = true;
-        Line { id: 0, col: 9, top: p.bbox[3], bottom: p.bbox[1], size: 0.0, pieces: vec![p] }
+        Line { id: 0, cell: false, col: 9, top: p.bbox[3], bottom: p.bbox[1], size: 0.0, pieces: vec![p] }
     }).collect();
     let mut lines: Vec<Line> = vec![];
     for p in pieces {
@@ -116,13 +118,31 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> Vec<Line> {
             }
             None => {
                 let size = if p.blank { 0.0 } else { p.size };
-                lines.push(Line { id: 0, col: p.col, top: p.bbox[3], bottom: p.bbox[1], size, pieces: vec![p] });
+                lines.push(Line { id: 0, cell: false, col: p.col, top: p.bbox[3], bottom: p.bbox[1], size, pieces: vec![p] });
             }
         }
     }
     for l in lines.iter_mut() {
         l.pieces.sort_by(|a, b| a.bbox[0].partial_cmp(&b.bbox[0]).unwrap_or(std::cmp::Ordering::Equal));
     }
+    // a line with gaps wider than two letters' height in it (a table's row) is split there, so
+    // each part is read on its own
+    let mut split: Vec<Line> = Vec::with_capacity(lines.len());
+    for l in lines {
+        let mut parts: Vec<Vec<Piece>> = vec![vec![]];
+        for p in l.pieces {
+            let gap = parts.last().unwrap().iter().rev().find(|q| !q.blank).map(|q| p.bbox[0] - q.bbox[2]);
+            if !p.blank && gap.is_some_and(|g| g > 2.0 * l.size.max(1.0)) {
+                parts.push(vec![]);
+            }
+            parts.last_mut().unwrap().push(p);
+        }
+        let cell = parts.len() > 1;
+        for ps in parts {
+            split.push(Line { id: 0, cell, col: l.col, top: l.top, bottom: l.bottom, size: l.size, pieces: ps });
+        }
+    }
+    let mut lines = split;
     lines.sort_by(|a, b| b.top.partial_cmp(&a.top).unwrap_or(std::cmp::Ordering::Equal));
     if gutter.is_some() {
         // bands between lines set across both columns: the left column, the right, then the
@@ -265,7 +285,7 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
             let role = if l.form_field() || l.text().trim().chars().count() > 120 { "P" } else { heading.unwrap_or("P") };
             let h = (l.top - l.bottom).max(1.0);
             let joins = match (prev, paras.last()) {
-                (Some(p), Some((r, _))) => *r == role && role == "P" && p.col == l.col && !l.field_line() && !p.field_line() && (p.bottom - l.top) < 0.8 * h && (p.bottom - l.top) > -0.5 * h && (p.size - l.size).abs() < 0.6,
+                (Some(p), Some((r, _))) => *r == role && role == "P" && p.col == l.col && !p.cell && !l.cell && !l.field_line() && !p.field_line() && (p.bottom - l.top) < 0.8 * h && (p.bottom - l.top) > -0.5 * h && (p.size - l.size).abs() < 0.6,
                 _ => false,
             };
             if joins {
@@ -412,7 +432,13 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
     d.content_changed = true;
     d.render_dirty = true;
     d.dirty = true;
+    // a space wherever words drawn apart (or a line break) have none, so screen readers don't
+    // read them joined
+    let spaces = crate::spaces::insert_spaces(d, crate::spaces::SpaceOptions::default());
     let mut msg = format!("Tagged the text on {pages_done} pages: {tags} tags ({heads} headings, {} paragraphs).", tags - heads);
+    if !spaces.starts_with('0') && !spaces.starts_with("No ") {
+        msg.push_str(&format!(" {spaces}"));
+    }
     if blanks > 0 {
         msg.push_str(&format!(" {blanks} pieces of blank filler became artifacts."));
     }
@@ -490,5 +516,41 @@ mod tests {
         assert_eq!(roles, vec!["H1", "P"]);
         let stamp = d.content[0].items.iter().find(|i| i.text.starts_with("arXiv")).unwrap();
         assert!(stamp.in_artifact, "the stamp is an artifact");
+    }
+
+    #[test]
+    fn a_table_row_is_not_joined_and_lines_get_their_spaces() {
+        // a paragraph over two lines with no space at the break, then a table's rows right under it
+        let c = "BT /F1 10 Tf 50 700 Td (The table lists when each bed was) Tj ET BT /F1 10 Tf 50 688 Td (planted and harvested.) Tj ET \
+                 BT /F1 10 Tf 50 674 Td (Bed) Tj ET BT /F1 10 Tf 150 674 Td (Crop) Tj ET BT /F1 10 Tf 250 674 Td (Planted) Tj ET \
+                 BT /F1 10 Tf 50 662 Td (North) Tj ET BT /F1 10 Tf 150 662 Td (Tomatoes) Tj ET BT /F1 10 Tf 250 662 Td (April 2) Tj ET";
+        let mut d = crate::measure::build(&[c], None, Some("en-US"));
+        let before = crate::checks::run(&d, Default::default());
+        assert!(!before.issues.iter().any(|i| i.check == "Words run together"), "untagged text isn't counted");
+        let msg = d.one_step(tag_text);
+        assert!(msg.contains("spaces inserted"), "{msg}");
+        let d = PdfDoc::load(d.to_bytes().unwrap(), None).unwrap();
+        let texts: Vec<String> = d.tree.order.iter().skip(1).map(|i| d.full_text(*i).trim().to_string()).collect();
+        assert_eq!(texts[0].split_whitespace().collect::<Vec<_>>().join(" "), "The table lists when each bed was planted and harvested.");
+        assert_eq!(&texts[1..], &["Bed", "Crop", "Planted", "North", "Tomatoes", "April 2"], "each cell on its own: {texts:?}");
+        // the strings themselves carry the space at the line break, as a PDF reader reads them
+        let strings: String = d.content[0].items.iter().map(|i| i.text.clone()).collect::<Vec<_>>().join("|");
+        assert!(strings.contains("was |") || strings.contains("was|  ") || strings.contains("was "), "{strings}");
+        let r = crate::checks::run(&d, Default::default());
+        assert!(!r.issues.iter().any(|i| i.check == "Words run together"), "{:?}", r.issues.iter().filter(|i| i.check == "Words run together").map(|i| &i.msg).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_checker_tells_of_words_run_together() {
+        // two tagged lines of one paragraph with no space at the break
+        let c = "/P <</MCID 0>> BDC BT /F1 10 Tf 50 700 Td (what we planted) Tj ET BT /F1 10 Tf 50 688 Td (and what grew.) Tj ET EMC";
+        let mut d = crate::measure::build(&[c], Some(vec![crate::measure::el("Document", vec![crate::measure::mc("P", 0, 0)])]), Some("en-US"));
+        let r = crate::checks::run(&d, Default::default());
+        let found: Vec<&str> = r.issues.iter().filter(|i| i.check == "Words run together").map(|i| i.msg.as_str()).collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("1 lines"), "{found:?}");
+        crate::spaces::insert_spaces(&mut d, crate::spaces::SpaceOptions::default());
+        let r = crate::checks::run(&d, Default::default());
+        assert!(!r.issues.iter().any(|i| i.check == "Words run together"));
     }
 }

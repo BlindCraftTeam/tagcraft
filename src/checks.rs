@@ -971,8 +971,13 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
                 c.q(g, "Table completeness", Sev::Warn, "\"Table\" structure is possibly incomplete due to a missing \"TH\" or \"TD\" element", Some(*id), None);
             }
         }
-        for ch in ["First heading level", "Generated alternative text", "Generated title", "Artifacted body text", "Whitespace-only tags", "Text with alternative text", "Captions", "Table of contents", "Notes", "Bookmark destinations"] {
+        for ch in ["First heading level", "Generated alternative text", "Generated title", "Artifacted body text", "Whitespace-only tags", "Text with alternative text", "Captions", "Table of contents", "Notes", "Bookmark destinations", "Words run together"] {
             c.ran(CheckSet::Quality, g, ch);
+        }
+        // a tag's text going on to a new line with no space at the break: screen readers read
+        // the two words as one
+        for (pi, n) in crate::spaces::missing_spaces(d) {
+            c.q(g, "Words run together", Sev::Warn, format!("{n} lines of tagged text end with no space before the next line's first word, so screen readers read the two words as one: Insert Spaces adds the spaces"), None, Some(pi));
         }
         // First heading: only the first numbered heading counts
         if let Some((id, t)) = heads.iter().find(|(_, t)| t != "H") {

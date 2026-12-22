@@ -212,7 +212,9 @@ The **WCAG** branch orders the findings by WCAG principle and success criterion
 The **Quality** branch lists things that are allowed but probably wrong, such as a
 document whose first heading isn't H1, alternative text or a title that looks
 machine-generated (for example a file name like `image001.png`), a Caption in the wrong
-place, or text tagged as an artifact in the middle of the page:
+place, text tagged as an artifact in the middle of the page, or a tag's lines that end with no
+space before the next line's first word (screen readers read the two words as one; **Insert
+Spaces** fixes it):
 
 ![Quality results](images/quality.png)
 
@@ -617,6 +619,10 @@ Automatically** (also on the Content tab) gives every untagged text a tag:
 - each field line of a form (a label ending in a colon, or a line of underscores) becomes a
   paragraph of its own, and the blank writing lines become artifacts;
 - words a program wrote in pieces are kept whole;
+- a line with wide gaps in it (a table's row) is split there, so each part is read on its own,
+  and is never joined to the paragraph above;
+- a space is added where a line of a paragraph ends with no space before the next line's first
+  word (as **Insert Spaces** does), so screen readers don't read the two words as one;
 - a font that says a space is several blank characters (macOS writes it as tab, line break,
   space and no-break space) is corrected, so a space reads as one space.
 

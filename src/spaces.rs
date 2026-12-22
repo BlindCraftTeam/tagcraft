@@ -68,6 +68,8 @@ struct Piece {
     space_code: Option<(Vec<u8>, f64)>,
     text: String,
     tagged: bool,
+    /// The innermost marked content's MCID.
+    mcid: Option<i64>,
     font_name: Vec<u8>,
     font_size: f64,
 }
@@ -127,8 +129,8 @@ fn pieces(d: &PdfDoc, ops: &[Operation], res: &Dictionary, opt: &SpaceOptions) -
     let (mut tc, mut tw, mut th, mut tl, mut ts, mut fs) = (0.0, 0.0, 1.0, 0.0, 0.0, 0.0f64);
     let mut font = FontInfo { default_w: 500.0, ..Default::default() };
     let mut font_name: Vec<u8> = vec![];
-    // marked content: (has MCID, is artifact)
-    let mut marks: Vec<(bool, bool)> = vec![];
+    // marked content: (its MCID, is artifact)
+    let mut marks: Vec<(Option<i64>, bool)> = vec![];
     let n = |o: &Object| num_of(o).unwrap_or(0.0);
     for (oi, op) in ops.iter().enumerate() {
         let a = &op.operands;
@@ -136,13 +138,13 @@ fn pieces(d: &PdfDoc, ops: &[Operation], res: &Dictionary, opt: &SpaceOptions) -
             "q" => stack.push(ctm),
             "Q" => ctm = stack.pop().unwrap_or(ID),
             "cm" if a.len() == 6 => ctm = mul(&[n(&a[0]), n(&a[1]), n(&a[2]), n(&a[3]), n(&a[4]), n(&a[5])], &ctm),
-            "BMC" => marks.push((false, a.first().and_then(name_of).as_deref() == Some("Artifact"))),
+            "BMC" => marks.push((None, a.first().and_then(name_of).as_deref() == Some("Artifact"))),
             "BDC" => {
                 let art = a.first().and_then(name_of).as_deref() == Some("Artifact");
                 let mcid = match a.get(1) {
-                    Some(Object::Dictionary(p)) => p.has(b"MCID"),
-                    Some(Object::Name(nm)) => get_dict(doc, &props, nm).map(|p| p.has(b"MCID")).unwrap_or(false),
-                    _ => false,
+                    Some(Object::Dictionary(p)) => get_int(doc, p, b"MCID"),
+                    Some(Object::Name(nm)) => get_dict(doc, &props, nm).and_then(|p| get_int(doc, p, b"MCID")),
+                    _ => None,
                 };
                 marks.push((mcid, art));
             }
@@ -205,7 +207,8 @@ fn pieces(d: &PdfDoc, ops: &[Operation], res: &Dictionary, opt: &SpaceOptions) -
                     tlm = mul(&[1.0, 0.0, 0.0, 1.0, 0.0, -tl], &tlm);
                     tm = tlm;
                 }
-                let tagged = marks.iter().any(|m| m.0) && !marks.iter().any(|m| m.1);
+                let tagged = marks.iter().any(|m| m.0.is_some()) && !marks.iter().any(|m| m.1);
+                let mcid = marks.iter().rev().find_map(|m| m.0);
                 let parts: Vec<(usize, Object)> = match op.operator.as_str() {
                     "TJ" => match a.first() {
                         Some(Object::Array(v)) => v.iter().cloned().enumerate().collect(),
@@ -241,6 +244,7 @@ fn pieces(d: &PdfDoc, ops: &[Operation], res: &Dictionary, opt: &SpaceOptions) -
                                 space_code: sc.clone(),
                                 text,
                                 tagged,
+                                mcid,
                                 font_name: font_name.clone(),
                                 font_size: fs,
                             });
@@ -300,6 +304,42 @@ fn space_font(doc: &mut lopdf::Document) -> lopdf::ObjectId {
     f.set("Resources", Object::Dictionary(Dictionary::new()));
     f.set("ToUnicode", Object::Reference(tu));
     doc.add_object(Object::Dictionary(f))
+}
+
+/// Where one tag's text goes on to a new line with no space between the last word and the
+/// next (Insert Spaces would add one): the count on each page that has any, as (page, count).
+/// PDF readers read such words joined. (Words a gap apart on one line, as LaTeX sets them, are
+/// read apart; so are words in two tags.)
+pub fn missing_spaces(d: &PdfDoc) -> Vec<(usize, usize)> {
+    let opt = SpaceOptions::default();
+    let owners = crate::contentlist::owners(d);
+    let mut out = vec![];
+    for pi in 0..d.pages.len() {
+        let page = d.pages[pi];
+        // only pages with tagged text can have any
+        if d.content.get(pi).is_none_or(|pc| !pc.items.iter().any(|it| it.mcid.is_some() && it.kind == crate::content::Kind::Text)) {
+            continue;
+        }
+        let Ok(c) = Content::decode(&d.doc.get_page_content(page)) else { continue };
+        let res = page_resources(&d.doc, page);
+        let ps = pieces(d, &c.operations, &res, &opt);
+        let tagged: Vec<&Piece> = ps.iter().filter(|p| p.tagged && !p.text.is_empty()).collect();
+        let owner = |p: &Piece| p.mcid.and_then(|m| owners.get(&(pi, None, m)));
+        let n = tagged.windows(2).filter(|w| {
+            let (a, b) = (w[0], w[1]);
+            if owner(a).is_none() || owner(a) != owner(b) {
+                return false;
+            }
+            let new_line = (b.start.1 - a.end.1).abs() > (a.height * opt.baseline / 100.0).max(b.height * opt.baseline / 100.0);
+            let ends = a.text.chars().last().map(is_break).unwrap_or(true);
+            let starts = b.text.chars().next().map(is_break).unwrap_or(true);
+            new_line && !ends && !starts && needs_space(a, b, &opt)
+        }).count();
+        if n > 0 {
+            out.push((pi, n));
+        }
+    }
+    out
 }
 
 pub fn insert_spaces(d: &mut PdfDoc, opt: SpaceOptions) -> String {
