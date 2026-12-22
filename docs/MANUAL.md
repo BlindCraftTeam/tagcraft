@@ -619,8 +619,8 @@ Automatically** (also on the Content tab) gives every untagged text a tag:
 - each field line of a form (a label ending in a colon, or a line of underscores) becomes a
   paragraph of its own, and the blank writing lines become artifacts;
 - words a program wrote in pieces are kept whole;
-- a line with wide gaps in it (a table's row) is split there, so each part is read on its own,
-  and is never joined to the paragraph above;
+- a table's row (cells lined up in columns down three rows or more) is split into its cells,
+  so each is read on its own, and is never joined to the paragraph above;
 - a space is added where a line of a paragraph ends with no space before the next line's first
   word (as **Insert Spaces** does), so screen readers don't read the two words as one;
 - a font that says a space is several blank characters (macOS writes it as tab, line break,

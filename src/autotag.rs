@@ -125,17 +125,58 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> Vec<Line> {
     for l in lines.iter_mut() {
         l.pieces.sort_by(|a, b| a.bbox[0].partial_cmp(&b.bbox[0]).unwrap_or(std::cmp::Ordering::Equal));
     }
-    // a line with gaps wider than two letters' height in it (a table's row) is split there, so
-    // each part is read on its own
+    // a table's row is split into its cells, so each is read on its own: where a piece starts
+    // after a gap wider than a letter's height, at the same place as such a piece in the lines
+    // around it, three lines in a row at least (a table's column runs down its rows; words
+    // spread out in a line line up with the next only now and then); and only a row with two
+    // such columns or more, or whose parts are all short (three words or fewer), as prose with
+    // a gap that happens to line up has long parts
+    let starts: Vec<Vec<f64>> = lines.iter().map(|l| {
+        let mut v = vec![];
+        let mut last: Option<f64> = None;
+        for p in l.pieces.iter().filter(|p| !p.blank) {
+            if last.is_some_and(|e| p.bbox[0] - e > l.size.max(1.0)) {
+                v.push(p.bbox[0]);
+            }
+            last = Some(last.map_or(p.bbox[2], |e: f64| e.max(p.bbox[2])));
+        }
+        v
+    }).collect();
     let mut split: Vec<Line> = Vec::with_capacity(lines.len());
-    for l in lines {
+    for (k, l) in lines.iter().enumerate() {
+        // the lines above and below it, nearest first, each within three letters' height of
+        // the one before
+        let step = 3.0 * l.size.max(1.0);
+        let run = |up: bool| -> Vec<usize> {
+            let mut out = vec![];
+            let mut at = l.top;
+            loop {
+                let next = (0..lines.len()).filter(|o| *o != k && !out.contains(o) && lines[*o].col == l.col && if up { lines[*o].top > at } else { lines[*o].top < at })
+                    .min_by(|a, b| (lines[*a].top - at).abs().total_cmp(&(lines[*b].top - at).abs()));
+                match next {
+                    Some(o) if (lines[o].top - at).abs() < step => {
+                        out.push(o);
+                        at = lines[o].top;
+                    }
+                    _ => break,
+                }
+            }
+            out
+        };
+        let (above, below) = (run(true), run(false));
+        let has = |o: usize, x: f64| starts[o].iter().any(|y| (x - y).abs() < 2.0);
+        let rows = |side: &[usize], x: f64| side.iter().take_while(|o| has(**o, x)).count();
+        let cuts: Vec<f64> = starts[k].iter().copied().filter(|x| 1 + rows(&above, *x) + rows(&below, *x) >= 3).collect();
         let mut parts: Vec<Vec<Piece>> = vec![vec![]];
-        for p in l.pieces {
-            let gap = parts.last().unwrap().iter().rev().find(|q| !q.blank).map(|q| p.bbox[0] - q.bbox[2]);
-            if !p.blank && gap.is_some_and(|g| g > 2.0 * l.size.max(1.0)) {
+        for p in l.pieces.iter().cloned() {
+            if !p.blank && cuts.iter().any(|x| (p.bbox[0] - x).abs() < 0.01) && !parts.last().unwrap().is_empty() {
                 parts.push(vec![]);
             }
             parts.last_mut().unwrap().push(p);
+        }
+        let words = |ps: &Vec<Piece>| ps.iter().map(|p| p.text.split_whitespace().count()).sum::<usize>();
+        if parts.len() == 2 && parts.iter().any(|ps| words(ps) > 3) {
+            parts = vec![parts.concat()];
         }
         let cell = parts.len() > 1;
         for ps in parts {
@@ -521,9 +562,11 @@ mod tests {
     #[test]
     fn a_table_row_is_not_joined_and_lines_get_their_spaces() {
         // a paragraph over two lines with no space at the break, then a table's rows right under it
+        // (its columns line up; "Bed" and "Crop" are closer than Insert Spaces' widest space)
         let c = "BT /F1 10 Tf 50 700 Td (The table lists when each bed was) Tj ET BT /F1 10 Tf 50 688 Td (planted and harvested.) Tj ET \
-                 BT /F1 10 Tf 50 674 Td (Bed) Tj ET BT /F1 10 Tf 150 674 Td (Crop) Tj ET BT /F1 10 Tf 250 674 Td (Planted) Tj ET \
-                 BT /F1 10 Tf 50 662 Td (North) Tj ET BT /F1 10 Tf 150 662 Td (Tomatoes) Tj ET BT /F1 10 Tf 250 662 Td (April 2) Tj ET";
+                 BT /F1 10 Tf 50 674 Td (Bed) Tj ET BT /F1 10 Tf 100 674 Td (Crop) Tj ET BT /F1 10 Tf 175 674 Td (Planted) Tj ET \
+                 BT /F1 10 Tf 50 662 Td (North) Tj ET BT /F1 10 Tf 100 662 Td (Tomatoes) Tj ET BT /F1 10 Tf 175 662 Td (April 2) Tj ET \
+                 BT /F1 10 Tf 50 650 Td (South) Tj ET BT /F1 10 Tf 100 650 Td (Beans) Tj ET BT /F1 10 Tf 175 650 Td (April 9) Tj ET";
         let mut d = crate::measure::build(&[c], None, Some("en-US"));
         let before = crate::checks::run(&d, Default::default());
         assert!(!before.issues.iter().any(|i| i.check == "Words run together"), "untagged text isn't counted");
@@ -532,7 +575,7 @@ mod tests {
         let d = PdfDoc::load(d.to_bytes().unwrap(), None).unwrap();
         let texts: Vec<String> = d.tree.order.iter().skip(1).map(|i| d.full_text(*i).trim().to_string()).collect();
         assert_eq!(texts[0].split_whitespace().collect::<Vec<_>>().join(" "), "The table lists when each bed was planted and harvested.");
-        assert_eq!(&texts[1..], &["Bed", "Crop", "Planted", "North", "Tomatoes", "April 2"], "each cell on its own: {texts:?}");
+        assert_eq!(&texts[1..], &["Bed", "Crop", "Planted", "North", "Tomatoes", "April 2", "South", "Beans", "April 9"], "each cell on its own: {texts:?}");
         // the strings themselves carry the space at the line break, as a PDF reader reads them
         let strings: String = d.content[0].items.iter().map(|i| i.text.clone()).collect::<Vec<_>>().join("|");
         assert!(strings.contains("was |") || strings.contains("was|  ") || strings.contains("was "), "{strings}");
