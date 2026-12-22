@@ -636,10 +636,16 @@ impl<'a> Interp<'a> {
                     };
                     let start = tm;
                     let mut x = 0.0f64;
+                    // where the first letter starts: a TJ can begin with a move (as a row of a
+                    // table cut at its column gaps does), which is no part of what it shows
+                    let mut first_x: Option<f64> = None;
                     let mut text = String::new();
                     for p in &parts {
                         match p {
                             Object::String(bytes, _) => {
+                                if !bytes.is_empty() {
+                                    first_x.get_or_insert(x);
+                                }
                                 let codes: Vec<u32> = if font.two_byte {
                                     bytes.chunks(2).map(|c| if c.len() == 2 { (c[0] as u32) << 8 | c[1] as u32 } else { c[0] as u32 }).collect()
                                 } else {
@@ -666,7 +672,7 @@ impl<'a> Interp<'a> {
                                     // a gap of more than 0.16 em is a word space: kerning stays
                                     // well inside that (measured on LaTeX and Word output, where
                                     // kerning runs to about -0.1 em and word gaps from -0.2 em)
-                                    if v < -160.0 && !text.ends_with(' ') {
+                                    if v < -160.0 && !text.is_empty() && !text.ends_with(' ') {
                                         text.push(' ');
                                     }
                                 }
@@ -674,7 +680,8 @@ impl<'a> Interp<'a> {
                         }
                     }
                     let m = mul(&start, &gs.ctm);
-                    let bbox = bbox_pts(&m, &[(0.0, ts - 0.22 * fs), (x, ts - 0.22 * fs), (0.0, ts + 0.9 * fs), (x, ts + 0.9 * fs)]);
+                    let x0 = first_x.unwrap_or(0.0);
+                    let bbox = bbox_pts(&m, &[(x0, ts - 0.22 * fs), (x, ts - 0.22 * fs), (x0, ts + 0.9 * fs), (x, ts + 0.9 * fs)]);
                     // rendered size in points: the font size times the vertical scale of text matrix and CTM
                     let scale = (m[2] * m[2] + m[3] * m[3]).sqrt() * fs;
                     tm = mul(&[1.0, 0.0, 0.0, 1.0, x, 0.0], &tm);

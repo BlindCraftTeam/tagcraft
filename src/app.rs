@@ -3034,7 +3034,7 @@ impl App {
                             // Shift+A before A: a key asked for with no modifiers also matches it with Shift
                             let all_copies = ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::A));
                             let quick = ui.input_mut(|i| {
-                                let keys = [(Key::Num1, QuickTag::Role("H1")), (Key::Num2, QuickTag::Role("H2")), (Key::Num3, QuickTag::Role("H3")), (Key::Num4, QuickTag::Role("H4")), (Key::Num5, QuickTag::Role("H5")), (Key::Num6, QuickTag::Role("H6")), (Key::P, QuickTag::Role("P")), (Key::F, QuickTag::Role("Figure")), (Key::L, QuickTag::List), (Key::A, QuickTag::Artifact)];
+                                let keys = [(Key::Num1, QuickTag::Role("H1")), (Key::Num2, QuickTag::Role("H2")), (Key::Num3, QuickTag::Role("H3")), (Key::Num4, QuickTag::Role("H4")), (Key::Num5, QuickTag::Role("H5")), (Key::Num6, QuickTag::Role("H6")), (Key::P, QuickTag::Role("P")), (Key::F, QuickTag::Role("Figure")), (Key::L, QuickTag::List), (Key::T, QuickTag::Table), (Key::A, QuickTag::Artifact)];
                                 keys.into_iter().find(|(k, _)| i.consume_key(none, *k)).map(|(_, q)| q)
                             });
                             let suggested = ui.input_mut(|i| i.consume_key(none, Key::S));
@@ -3546,6 +3546,10 @@ impl App {
                 self.after_clist_tag(t.last.0, t.last.1, t.id, shapes, t.what);
                 if let (Some(id), QuickTag::Role("Figure")) = (t.id, how) {
                     self.dialog = Some(Dialog::AltText { id, text: String::new() });
+                }
+                // the table's cells right away, to check which are headers
+                if let (Some(table), QuickTag::Table) = (t.id, how) {
+                    self.dialog = Some(Dialog::Table { table });
                 }
             }
             Err(e) => self.set_status(e),
@@ -4801,9 +4805,18 @@ impl App {
                         };
                         let shapes = self.clist.shapes;
                         if let Some(d) = self.doc.as_mut() {
-                            let result = match &its {
-                                Some(v) => d.tag_parts(v, &st, art, target, pos),
-                                None => d.tag_region(pg, r, &st, art, target, pos),
+                            let result = if st == "Table" && !art {
+                                // a table: rows of cells from the chosen content (or the box)
+                                let items: Vec<(usize, usize)> = match &its {
+                                    Some(v) => v.iter().flat_map(|(p, is)| is.iter().map(move |i| (*p, *i))).collect(),
+                                    None => d.content.get(pg).map(|pc| pc.items.iter().enumerate().filter(|(_, b)| b.bbox[0] <= r[2] && b.bbox[2] >= r[0] && b.bbox[1] <= r[3] && b.bbox[3] >= r[1]).map(|(i, _)| (pg, i)).collect()).unwrap_or_default(),
+                                };
+                                crate::contentlist::tag_items_as_table(d, &items, target, pos)
+                            } else {
+                                match &its {
+                                    Some(v) => d.tag_parts(v, &st, art, target, pos),
+                                    None => d.tag_region(pg, r, &st, art, target, pos),
+                                }
                             };
                             match result {
                                 Ok((id, _)) if its.is_some() => {
@@ -4811,6 +4824,9 @@ impl App {
                                     self.after_clist_tag(lp, last, id, shapes, if art { "Marked as an artifact.".to_string() } else { format!("Tagged as {st}.") });
                                     if let (Some(id), "Figure", false) = (id, st.as_str(), art) {
                                         next = Some(Dialog::AltText { id, text: String::new() });
+                                    }
+                                    if let (Some(table), "Table", false) = (id, st.as_str(), art) {
+                                        next = Some(Dialog::Table { table });
                                     }
                                 }
                                 Ok((id, n)) => {
@@ -4822,6 +4838,9 @@ impl App {
                                         self.scroll_tree_to = Some(id);
                                     }
                                     self.changed(if art { format!("{n} content objects marked as artifacts.") } else { format!("{n} content objects tagged as {st}.") });
+                                    if let (Some(table), "Table", false) = (id, st.as_str(), art) {
+                                        next = Some(Dialog::Table { table });
+                                    }
                                 }
                                 Err(e) => next = Some(Dialog::Message { title: "Tag Selection".into(), text: if e == crate::model::NOTHING_TO_TAG { "Nothing here can be tagged.".into() } else { e } }),
                             }

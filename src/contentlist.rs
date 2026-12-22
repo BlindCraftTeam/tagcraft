@@ -176,6 +176,82 @@ fn text_entry(page: usize, pc: &PageContent, state: State, lines: Vec<Vec<usize>
     Entry { page, what: What::Text, state, bbox: bbox_of(pc, &items), items, lines, text, size, bold, unreadable, list_marker, field: None, label: None, blank: None }
 }
 
+/// Tags page items as a table (see `table_rows` and `PdfDoc::tag_table`), as one undo step:
+/// text that one operator draws across a column gap is first cut there, so each cell is a
+/// piece of its own (as LaTeX draws a row's numbers).
+pub fn tag_items_as_table(d: &mut PdfDoc, items: &[(usize, usize)], target: Option<ObjectId>, pos: crate::model::InsertPos) -> Result<(Option<ObjectId>, usize), String> {
+    d.one_step(|d| {
+        let mut by_page: BTreeMap<usize, HashSet<usize>> = BTreeMap::new();
+        for (p, i) in items {
+            by_page.entry(*p).or_default().insert(*i);
+        }
+        let mut now: Vec<(usize, usize)> = vec![];
+        for (p, set) in by_page {
+            match d.split_wide_text(p, Some(&set)) {
+                Some(map) => now.extend(set.iter().flat_map(|i| map.get(*i).cloned().unwrap_or_default()).map(|i| (p, i))),
+                None => now.extend(set.into_iter().map(|i| (p, i))),
+            }
+        }
+        let rows = table_rows(d, &now);
+        d.tag_table(&rows, true, target, pos)
+    })
+}
+
+/// Page items laid out as a table, as rows of cells: the text is grouped into lines (a row
+/// each, top to bottom, a page at a time), and the columns are the stretches of the page that
+/// some row's text covers, split where a gap wider than the text's height runs down through
+/// every row. Each row is (page, cells), each cell the row's items in that column (possibly
+/// none).
+pub fn table_rows(d: &PdfDoc, items: &[(usize, usize)]) -> Vec<(usize, Vec<Vec<usize>>)> {
+    let mut by_page: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (p, i) in items {
+        if d.content.get(*p).and_then(|pc| pc.items.get(*i)).is_some_and(|it| it.kind == Kind::Text && !it.text.trim().is_empty()) {
+            by_page.entry(*p).or_default().push(*i);
+        }
+    }
+    // rows: the lines of each page, top to bottom
+    let mut rows: Vec<(usize, Vec<usize>)> = vec![];
+    for (p, mut v) in by_page {
+        let pc = &d.content[p];
+        v.sort_by(|a, b| pc.items[*b].bbox[3].total_cmp(&pc.items[*a].bbox[3]));
+        let mut lines: Vec<Vec<usize>> = vec![];
+        for i in v {
+            match lines.iter_mut().find(|l| same_line(&pc.items[l[0]].bbox, &pc.items[i].bbox)) {
+                Some(l) => l.push(i),
+                None => lines.push(vec![i]),
+            }
+        }
+        for mut l in lines {
+            l.sort_by(|a, b| pc.items[*a].bbox[0].total_cmp(&pc.items[*b].bbox[0]));
+            rows.push((p, l));
+        }
+    }
+    if rows.is_empty() {
+        return vec![];
+    }
+    // columns: what the rows' text covers across the page, joined where less than the text's
+    // height apart
+    let it = |p: usize, i: usize| &d.content[p].items[i];
+    let mut spans: Vec<(f64, f64, f64)> = rows.iter().flat_map(|(p, l)| l.iter().map(move |i| (it(*p, *i).bbox[0], it(*p, *i).bbox[2], it(*p, *i).font_size.max(1.0)))).collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut cols: Vec<(f64, f64)> = vec![];
+    for (x0, x1, size) in spans {
+        match cols.last_mut() {
+            Some(c) if x0 - c.1 < size => c.1 = c.1.max(x1),
+            _ => cols.push((x0, x1)),
+        }
+    }
+    let col_of = |x: f64| cols.iter().position(|c| x >= c.0 - 0.5 && x <= c.1 + 0.5).unwrap_or(cols.len().saturating_sub(1));
+    rows.into_iter().map(|(p, l)| {
+        let mut cells: Vec<Vec<usize>> = vec![vec![]; cols.len()];
+        for i in l {
+            let b = it(p, i).bbox;
+            cells[col_of((b[0] + b[2]) / 2.0)].push(i);
+        }
+        (p, cells)
+    }).collect()
+}
+
 /// What a page draws as one picture (a chart, a diagram), each as its items in the file's
 /// order: what form XObjects draw (see `form_drawings`), and charts drawn straight onto the page
 /// (see `page_charts`).
@@ -982,6 +1058,8 @@ pub fn place_among(d: &PdfDoc, states: &[State], at: usize) -> (Option<ObjectId>
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuickTag<'a> {
     Role(&'a str),
+    /// A table: rows of cells, the first row its column headers.
+    Table,
     List,
     Artifact,
 }
@@ -1136,12 +1214,24 @@ impl Listing {
                 let lines: Vec<(usize, Vec<usize>)> = es.iter().flat_map(|e| if e.lines.len() > 1 { e.lines.iter().map(|l| (e.page, l.clone())).collect::<Vec<_>>() } else { vec![(e.page, e.items.clone())] }).collect();
                 d.tag_list(&lines, target, pos)
             }
+            QuickTag::Table => {
+                let items: Vec<(usize, usize)> = parts.iter().flat_map(|(p, v)| v.iter().map(move |i| (*p, *i))).collect();
+                tag_items_as_table(d, &items, target, pos)
+            }
         };
         let (id, _) = r.map_err(|e| if e == crate::model::NOTHING_TO_TAG { "Nothing here can be tagged.".to_string() } else { e })?;
         let what = match how {
             QuickTag::Role(s) => format!("Tagged as {s}."),
             QuickTag::Artifact => "Marked as an artifact.".to_string(),
             QuickTag::List => format!("Tagged as a list of {} items.", es.iter().map(|e| e.lines.len().max(1)).sum::<usize>()),
+            QuickTag::Table => {
+                let (rows, cols) = id.and_then(|t| d.tree.nodes.get(&t)).map(|t| {
+                    let trs: Vec<ObjectId> = t.elem_kids().collect();
+                    let cols = trs.first().and_then(|r| d.tree.nodes.get(r)).map(|r| r.elem_kids().count()).unwrap_or(0);
+                    (trs.len(), cols)
+                }).unwrap_or((0, 0));
+                format!("Tagged as a table of {rows} rows and {cols} columns; the first row is its column headers.")
+            }
         };
         Ok(Tagged { id, what, last })
     }
@@ -1537,5 +1627,80 @@ mod tests {
         let o = order(&d);
         let at = o.iter().position(|t| t == "Address").unwrap();
         assert_eq!((o[at - 1].as_str(), o[at + 1].as_str()), ("Form", "Form"), "after the Name field, before its own: {o:?}");
+    }
+
+    #[test]
+    fn chosen_lines_become_a_table() {
+        // a paragraph, a table of three rows and three columns (each cell its own piece, the
+        // second row missing its middle cell), and a paragraph after
+        let c = "BT /F1 10 Tf 50 720 Td (The beds and their crops.) Tj ET \
+                 BT /F2 10 Tf 50 700 Td (Bed) Tj ET BT /F2 10 Tf 120 700 Td (Crop) Tj ET BT /F2 10 Tf 200 700 Td (Harvest) Tj ET \
+                 BT /F1 10 Tf 50 686 Td (North) Tj ET BT /F1 10 Tf 200 686 Td (July 20) Tj ET \
+                 BT /F1 10 Tf 50 672 Td (South) Tj ET BT /F1 10 Tf 120 672 Td (Beans) Tj ET BT /F1 10 Tf 200 672 Td (June 30) Tj ET \
+                 BT /F1 10 Tf 50 640 Td (Thank you to everyone.) Tj ET";
+        let mut d = build(&[c], None, Some("en-US"));
+        let l = Listing::new(&d, false);
+        let es = &l.pages[0];
+        let first = es.iter().position(|e| e.text.starts_with("Bed")).unwrap();
+        let last = es.iter().position(|e| e.text.contains("June")).unwrap();
+        let keys: Vec<(usize, usize)> = es[first..=last].iter().map(|e| (0, e.items[0])).collect();
+        let t = l.tag(&mut d, &keys, QuickTag::Table, false).unwrap();
+        assert_eq!(t.what, "Tagged as a table of 3 rows and 3 columns; the first row is its column headers.");
+        let table = t.id.unwrap();
+        let grid: Vec<Vec<(String, String)>> = d.tree.nodes[&table].elem_kids().map(|tr| {
+            d.tree.nodes[&tr].elem_kids().map(|c| (d.tree.nodes[&c].role().to_string(), d.full_text(c).trim().to_string())).collect()
+        }).collect();
+        let cell = |r: &str, t: &str| (r.to_string(), t.to_string());
+        assert_eq!(grid, vec![
+            vec![cell("TH", "Bed"), cell("TH", "Crop"), cell("TH", "Harvest")],
+            vec![cell("TD", "North"), cell("TD", ""), cell("TD", "July 20")],
+            vec![cell("TD", "South"), cell("TD", "Beans"), cell("TD", "June 30")],
+        ]);
+        let th = d.tree.nodes[&table].elem_kids().next().and_then(|tr| d.tree.nodes[&tr].elem_kids().next()).unwrap();
+        assert_eq!(d.attr(th, "Table", b"Scope").and_then(|o| crate::util::name_of(&o)).as_deref(), Some("Column"));
+        // in reading order between the paragraphs, and nothing about it for the checker to find
+        let d2 = crate::model::PdfDoc::load(d.to_bytes().unwrap(), None).unwrap();
+        let issues = crate::checks::run(&d2, Default::default()).issues;
+        assert!(!issues.iter().any(|i| i.msg.contains("Table") || i.msg.contains("\"TD\"") || i.msg.contains("\"TH\"") || i.msg.contains("\"TR\"")), "{:?}", issues.iter().map(|i| &i.msg).collect::<Vec<_>>());
+        let l = Listing::new(&d, false);
+        let p_after = l.pages[0].iter().find(|e| e.text.starts_with("Thank")).map(|e| (0, e.items[0])).unwrap();
+        l.tag(&mut d, &[p_after], QuickTag::Role("P"), false).unwrap();
+        let p_before = Listing::new(&d, false).pages[0].iter().find(|e| e.text.starts_with("The beds")).map(|e| (0, e.items[0])).unwrap();
+        Listing::new(&d, false).tag(&mut d, &[p_before], QuickTag::Role("P"), false).unwrap();
+        let root = d.tree.roots[0];
+        let order: Vec<String> = d.tree.nodes[&root].elem_kids().map(|k| d.tree.nodes[&k].role().to_string()).collect();
+        assert_eq!(order, vec!["P", "Table", "P"]);
+        // one undo step takes the table back
+        let tables = |d: &PdfDoc| d.tree.order.iter().filter(|i| d.tree.nodes[i].role() == "Table").count();
+        assert!(d.undo() && d.undo() && d.undo());
+        assert_eq!(tables(&d), 0);
+    }
+
+    #[test]
+    fn a_row_drawn_by_one_operator_is_cut_into_its_cells() {
+        // as LaTeX draws a table: each row one TJ, its columns a big jump apart
+        let c = "BT /F1 10 Tf 50 700 Td [(Bed) -6000 (Crop) -5000 (Harvest)] TJ ET \
+                 BT /F1 10 Tf 50 686 Td [(North) -4700 (Tomatoes) -2300 (July 20)] TJ ET \
+                 BT /F1 10 Tf 50 672 Td [(South) -4700 (Beans) -4200 (June 30)] TJ ET";
+        let mut d = build(&[c], None, Some("en-US"));
+        let before: Vec<[f64; 4]> = d.content[0].items.iter().map(|i| i.bbox).collect();
+        let l = Listing::new(&d, false);
+        let keys: Vec<(usize, usize)> = l.pages[0].iter().filter(|e| e.what == What::Text).map(|e| (0, e.items[0])).collect();
+        let t = l.tag(&mut d, &keys, QuickTag::Table, false).unwrap();
+        assert!(t.what.starts_with("Tagged as a table of 3 rows and 3 columns"), "{}", t.what);
+        let table = t.id.unwrap();
+        let grid: Vec<Vec<String>> = d.tree.nodes[&table].elem_kids().map(|tr| d.tree.nodes[&tr].elem_kids().map(|c| d.full_text(c).trim().to_string()).collect()).collect();
+        assert_eq!(grid, vec![vec!["Bed", "Crop", "Harvest"], vec!["North", "Tomatoes", "July 20"], vec!["South", "Beans", "June 30"]]);
+        // the same text in the same places: each row's pieces cover what its one piece did
+        let after = &d.content[0].items;
+        assert_eq!(after.len(), 9);
+        for (k, b) in before.iter().enumerate() {
+            let row: Vec<&crate::content::Item> = after.iter().filter(|i| (i.bbox[1] - b[1]).abs() < 0.01).collect();
+            assert_eq!(row.len(), 3, "row {k}");
+            assert!((row[0].bbox[0] - b[0]).abs() < 0.01 && (row[2].bbox[2] - b[2]).abs() < 0.01, "row {k}: {:?} vs {b:?}", row.iter().map(|i| i.bbox).collect::<Vec<_>>());
+        }
+        // one undo step puts the page back as it was
+        assert!(d.undo());
+        assert_eq!(d.content[0].items.len(), 3);
     }
 }

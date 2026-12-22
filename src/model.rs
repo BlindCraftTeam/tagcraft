@@ -1298,6 +1298,126 @@ impl PdfDoc {
         Ok((Some(list), count))
     }
 
+    /// Splits the TJ operators of a page's own content at gaps of a letter's width or more (a
+    /// number of -1000 or less between two strings, as LaTeX writes the gap between a table's
+    /// columns), so the text on each side is a piece of its own. What the page shows doesn't
+    /// change: each new TJ goes on where the one before ended. `only`: the page's items to split
+    /// (None: all). Returns, for each item as it was, the items it is now (the page is read
+    /// again); None when nothing was split.
+    pub(crate) fn split_wide_text(&mut self, page: usize, only: Option<&HashSet<usize>>) -> Option<Vec<Vec<usize>>> {
+        use lopdf::content::{Content, Operation};
+        let pc = self.content.get(page)?.clone();
+        let page_id = self.pages[page];
+        let ops = Content::decode(&self.doc.get_page_content(page_id)).ok()?.operations;
+        // the operators to split: each item's TJ, cut before each wide gap with a string on both sides
+        let mut cuts: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, it) in pc.items.iter().enumerate() {
+            if it.kind != content::Kind::Text || only.is_some_and(|s| !s.contains(&i)) {
+                continue;
+            }
+            let Some((o, _)) = it.ops else { continue };
+            let Some(Object::Array(v)) = ops.get(o).filter(|op| op.operator == "TJ").and_then(|op| op.operands.first()) else { continue };
+            let is_str = |x: &Object| matches!(x, Object::String(..));
+            let at: Vec<usize> = (1..v.len()).filter(|j| num_of(&v[*j]).is_some_and(|n| n <= -1000.0) && v[..*j].iter().any(is_str) && v[*j + 1..].iter().any(is_str)).collect();
+            if !at.is_empty() {
+                cuts.insert(o, at);
+            }
+        }
+        if cuts.is_empty() {
+            return None;
+        }
+        let mut out: Vec<Operation> = Vec::with_capacity(ops.len() + cuts.len());
+        for (k, op) in ops.into_iter().enumerate() {
+            match (cuts.get(&k), op.operands.first()) {
+                (Some(at), Some(Object::Array(v))) => {
+                    let mut from = 0;
+                    for &j in at.iter().chain(std::iter::once(&v.len())) {
+                        out.push(Operation::new("TJ", vec![Object::Array(v[from..j].to_vec())]));
+                        from = j;
+                    }
+                }
+                _ => out.push(op),
+            }
+        }
+        let old = (self.doc.get_dictionary(page_id).ok()?.get(b"Contents").ok()?.clone(), pc.items.len());
+        let bytes = (Content { operations: out }).encode().ok()?;
+        let mut st = Stream::new(Dictionary::new(), bytes);
+        let _ = st.compress();
+        let sid = self.doc.add_object(Object::Stream(st));
+        if let Ok(pd) = self.doc.get_dictionary_mut(page_id) {
+            pd.set("Contents", Object::Reference(sid));
+        }
+        let again = content::analyze_page(&self.doc, page_id);
+        // each old item, and the pieces it was cut into
+        let mut map: Vec<Vec<usize>> = Vec::with_capacity(old.1);
+        let mut next = 0;
+        for it in &pc.items {
+            let n = match it.ops {
+                Some((o, _)) if it.kind == content::Kind::Text => cuts.get(&o).map(|c| c.len() + 1).unwrap_or(1),
+                _ => 1,
+            };
+            map.push((next..next + n).collect());
+            next += n;
+        }
+        if next != again.items.len() {
+            // the pieces didn't come out as counted: put the page back as it was
+            if let Ok(pd) = self.doc.get_dictionary_mut(page_id) {
+                pd.set("Contents", old.0);
+            }
+            return None;
+        }
+        self.content[page] = again;
+        self.content_changed = true;
+        self.render_dirty = true;
+        self.dirty = true;
+        Some(map)
+    }
+
+    /// Tags rows of cells as a table: a Table with a TR for each row and a TH (with Scope Column)
+    /// or TD for each cell, the first row's cells TH when `header`. Rows are (page, cells), each
+    /// cell its page items; rows with fewer cells than the widest get empty TDs, so every row
+    /// has the same number of columns. One undo step. Returns the Table and how many content
+    /// objects were tagged.
+    pub fn tag_table(&mut self, rows: &[(usize, Vec<Vec<usize>>)], header: bool, target: Option<ObjectId>, pos: InsertPos) -> Result<(Option<ObjectId>, usize), String> {
+        let rows: Vec<&(usize, Vec<Vec<usize>>)> = rows.iter().filter(|(_, cells)| cells.iter().any(|c| !c.is_empty())).collect();
+        if rows.is_empty() {
+            return Err(NOTHING_TO_TAG.into());
+        }
+        let width = rows.iter().map(|(_, c)| c.len()).max().unwrap_or(0);
+        self.snapshot();
+        let tgt = match target {
+            Some(t) => Some(t),
+            None => self.document_root(),
+        };
+        let p = if target.is_none() { InsertPos::Inside } else { pos };
+        let table = self.insert_inner(tgt, p, "Table");
+        let mut count = 0;
+        for (r, (page, cells)) in rows.iter().enumerate() {
+            let tr = self.insert_inner(Some(table), InsertPos::Inside, "TR");
+            for k in 0..width {
+                let th = header && r == 0;
+                let items = cells.get(k).cloned().unwrap_or_default();
+                let cell = match self.tag_items_inner(*page, &items, if th { "TH" } else { "TD" }, false, Some(tr), InsertPos::Inside) {
+                    Ok((Some(c), n)) => {
+                        count += n;
+                        c
+                    }
+                    // an empty cell (or nothing taggable in it) keeps its place in the row
+                    _ => self.insert_inner(Some(tr), InsertPos::Inside, if th { "TH" } else { "TD" }),
+                };
+                if th {
+                    self.set_attr_inner(cell, "Table", "Scope", Some(name_obj("Column")));
+                }
+            }
+        }
+        if let Ok(t) = self.doc.get_dictionary_mut(table) {
+            t.set("Pg", Object::Reference(self.pages[rows[0].0]));
+        }
+        self.refresh_content();
+        self.touched();
+        Ok((Some(table), count))
+    }
+
     /// The element that holds the whole document, to add new elements at its end: the single
     /// grouping element at the top (Document, Part, Sect…), or a new Document when there are no
     /// tags yet. None when the top holds other elements: new ones then go at the top too.
