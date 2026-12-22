@@ -977,7 +977,7 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
         // a tag's text going on to a new line with no space at the break: screen readers read
         // the two words as one
         for (pi, n) in crate::spaces::missing_spaces(d) {
-            c.q(g, "Words run together", Sev::Warn, format!("{n} lines of tagged text end with no space before the next line's first word, so screen readers read the two words as one: Insert Spaces adds the spaces"), None, Some(pi));
+            c.q(g, "Words run together", Sev::Warn, format!("{n} places in the tagged text have two words with no space between them (at a line break, or marked apart across a gap), so screen readers read them as one: Insert Spaces adds the spaces"), None, Some(pi));
         }
         // First heading: only the first numbered heading counts
         if let Some((id, t)) = heads.iter().find(|(_, t)| t != "H") {

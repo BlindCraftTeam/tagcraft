@@ -436,3 +436,36 @@ fn links_go_in_link_tags_inside_their_text() {
     assert_eq!(contents[0], "example.org");
     assert!(!contents[1].trim().is_empty(), "{contents:?}");
 }
+
+
+#[test]
+fn links_after_the_same_text_keep_their_order() {
+    // "[22, 21]" in one piece of text, its two links listed backwards on the page
+    let mut d = build(
+        vec![("BT /F1 12 Tf 50 700 Td (networks [22, 21] have led) Tj ET", Box::new(font_res))],
+        |doc, _, pages| {
+            let link = |doc: &mut Document, x0: i64, x1: i64, n: &str| {
+                let a = dict(vec![("Type", name_obj("Action")), ("S", name_obj("URI")), ("URI", Object::string_literal(format!("http://example.org/{n}")))]);
+                doc.add_object(dict(vec![("Type", name_obj("Annot")), ("Subtype", name_obj("Link")), ("Rect", Object::Array(vec![x0.into(), 695.into(), x1.into(), 712.into()])), ("A", Object::Dictionary(a))]))
+            };
+            let first = link(doc, 105, 122, "22");
+            let second = link(doc, 126, 143, "21");
+            if let Ok(p) = doc.get_dictionary_mut(pages[0]) {
+                p.set("Annots", Object::Array(vec![Object::Reference(second), Object::Reference(first)]));
+            }
+        },
+    );
+    let items: Vec<usize> = (0..d.content[0].items.len()).collect();
+    d.tag_items(0, &items, "P", false, None, crate::model::InsertPos::Inside).unwrap();
+    d.one_step(crate::tools::tag_links);
+    let d = reload(&mut d);
+    let p = d.tree.order.iter().copied().find(|i| d.tree.nodes[i].s == "P").unwrap();
+    let uris: Vec<String> = d.tree.nodes[&p].kids.iter().filter_map(|k| match k {
+        crate::model::Kid::Elem(e) => d.tree.nodes[e].kids.iter().find_map(|k| match k {
+            crate::model::Kid::Objr { obj: Some(a), .. } => d.doc.get_dictionary(*a).ok().and_then(|ad| get_dict(&d.doc, ad, b"A")).and_then(|a| get_text(&d.doc, a, b"URI")),
+            _ => None,
+        }),
+        _ => None,
+    }).collect();
+    assert_eq!(uris, vec!["http://example.org/22", "http://example.org/21"]);
+}

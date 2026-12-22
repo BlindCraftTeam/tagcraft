@@ -475,7 +475,9 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
     d.dirty = true;
     // a space wherever words drawn apart (or a line break) have none, so screen readers don't
     // read them joined
-    let spaces = crate::spaces::insert_spaces(d, crate::spaces::SpaceOptions::default());
+    // (words a wide gap apart, as "Yes      No" in a form's heading row, too: PDF readers read
+    // two marked pieces with no space between them as one word, however far apart)
+    let spaces = crate::spaces::insert_spaces(d, crate::spaces::SpaceOptions { extent: 1e6, ..Default::default() });
     let mut msg = format!("Tagged the text on {pages_done} pages: {tags} tags ({heads} headings, {} paragraphs).", tags - heads);
     if !spaces.starts_with('0') && !spaces.starts_with("No ") {
         msg.push_str(&format!(" {spaces}"));
@@ -591,7 +593,7 @@ mod tests {
         let r = crate::checks::run(&d, Default::default());
         let found: Vec<&str> = r.issues.iter().filter(|i| i.check == "Words run together").map(|i| i.msg.as_str()).collect();
         assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].starts_with("1 lines"), "{found:?}");
+        assert!(found[0].starts_with("1 places"), "{found:?}");
         crate::spaces::insert_spaces(&mut d, crate::spaces::SpaceOptions::default());
         let r = crate::checks::run(&d, Default::default());
         assert!(!r.issues.iter().any(|i| i.check == "Words run together"));

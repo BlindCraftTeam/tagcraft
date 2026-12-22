@@ -306,9 +306,10 @@ fn space_font(doc: &mut lopdf::Document) -> lopdf::ObjectId {
     doc.add_object(Object::Dictionary(f))
 }
 
-/// Where one tag's text goes on to a new line with no space between the last word and the
-/// next (Insert Spaces would add one): the count on each page that has any, as (page, count).
-/// PDF readers read such words joined. (Words a gap apart on one line, as LaTeX sets them, are
+/// Where one tag's text runs two words together: a line ends with no space before the next
+/// line's first word, or two pieces marked apart sit a gap apart with no space between them
+/// (Insert Spaces adds one). The count on each page that has any, as (page, count). PDF readers
+/// read such words joined. (Words a gap apart in one marked piece, as LaTeX sets a line, are
 /// read apart; so are words in two tags.)
 pub fn missing_spaces(d: &PdfDoc) -> Vec<(usize, usize)> {
     let opt = SpaceOptions::default();
@@ -333,7 +334,8 @@ pub fn missing_spaces(d: &PdfDoc) -> Vec<(usize, usize)> {
             let new_line = (b.start.1 - a.end.1).abs() > (a.height * opt.baseline / 100.0).max(b.height * opt.baseline / 100.0);
             let ends = a.text.chars().last().map(is_break).unwrap_or(true);
             let starts = b.text.chars().next().map(is_break).unwrap_or(true);
-            new_line && !ends && !starts && needs_space(a, b, &opt)
+            let apart = a.mcid != b.mcid && (b.start.0 - a.end.0) > a.space.max(b.space) * opt.truncation / 100.0;
+            !ends && !starts && ((new_line && needs_space(a, b, &opt)) || (!new_line && apart))
         }).count();
         if n > 0 {
             out.push((pi, n));

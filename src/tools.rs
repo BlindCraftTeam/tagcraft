@@ -683,6 +683,15 @@ pub fn tag_links(d: &mut PdfDoc) -> String {
             .filter(|r| !held.contains_key(r))
             .filter_map(|r| d.doc.get_dictionary(r).ok().filter(|ad| get_name(&d.doc, ad, b"Subtype").as_deref() == Some("Link")).and_then(|ad| ad.get(b"Rect").ok().and_then(|x| rect_of(&d.doc, x))).map(|rect| (r, rect)))
             .collect();
+        // in the order their text is read (the page's list of links can be in any order), so
+        // links after the same text keep that order
+        let first_under = |r: &[f64; 4]| d.content.get(pi).and_then(|pc| pc.items.iter().enumerate().find(|(_, it)| {
+            let cy = (it.bbox[1] + it.bbox[3]) / 2.0;
+            it.kind == Kind::Text && !it.text.trim().is_empty() && cy >= r[1] && cy <= r[3] && it.bbox[0] < r[2] && it.bbox[2] > r[0]
+        }).map(|(i, _)| i)).unwrap_or(usize::MAX);
+        let mut annots = annots;
+        annots.sort_by(|a, b| first_under(&a.1).cmp(&first_under(&b.1)).then(a.1[0].total_cmp(&b.1[0])));
+        let mut new_links: HashSet<ObjectId> = HashSet::new();
         for (aid, r) in annots {
             let Some(pc) = d.content.get(pi) else { continue };
             // the text under the link: pieces whose middle height is inside it and that reach into it
@@ -756,7 +765,13 @@ pub fn tag_links(d: &mut PdfDoc) -> String {
             if let Ok(x) = d.doc.get_dictionary_mut(link) {
                 x.set("Pg", Object::Reference(page));
             }
-            rest.insert(place.unwrap_or(rest.len()).min(rest.len()), Object::Reference(link));
+            // after the links already put after the same text
+            let mut at_place = place.unwrap_or(rest.len()).min(rest.len());
+            while at_place < rest.len() && matches!(&rest[at_place], Object::Reference(x) if new_links.contains(x)) {
+                at_place += 1;
+            }
+            rest.insert(at_place, Object::Reference(link));
+            new_links.insert(link);
             d.set_k(owner, rest);
             // a description for the link
             let uri = d.doc.get_dictionary(aid).ok().and_then(|ad| get_dict(&d.doc, ad, b"A")).and_then(|a| get_text(&d.doc, a, b"URI"));
