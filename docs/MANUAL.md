@@ -461,7 +461,11 @@ and column: *"Owns a car: Yes"*.
 
 Content that is already tagged moves into the new tag, and an artifact stops being one
 (anything else in the same artifact stays an artifact). Entries chosen on two pages become
-one tag: a paragraph that runs onto the next page is one paragraph. Tagging a picture as a
+one tag: a paragraph that runs onto the next page is one paragraph. **T** tags the chosen
+lines as a **table**: a row for each line, a cell for each column (the columns are found from
+the gaps that run down through every row), the first row as column headers. The **Table**
+dialog opens right away to check which cells are headers. Choosing **Table** in **Tag as…**,
+or drawing a box around a table, does the same. Tagging a picture as a
 **Figure** asks for its alternative text right away, and gives the Figure its place on the
 page (its bounding box), as PDF/UA asks.
 - **Show** chooses **All content**, **Untagged content** or **Artifacts**.
@@ -619,15 +623,18 @@ Automatically** (also on the Content tab) gives every untagged text a tag:
 - each field line of a form (a label ending in a colon, or a line of underscores) becomes a
   paragraph of its own, and the blank writing lines become artifacts;
 - words a program wrote in pieces are kept whole;
-- a table's row (cells lined up in columns down three rows or more) is split into its cells,
-  so each is read on its own, and is never joined to the paragraph above;
+- a **table** (cells lined up in columns down three rows or more, short, and seldom empty)
+  becomes a Table, with the line above it as its header row when that line is one; the first
+  row is column headers unless it holds numbers (and isn't bold). Check each
+  table's header cells in the Table dialog;
 - a space is added where a line of a paragraph ends with no space before the next line's first
   word (as **Insert Spaces** does), so screen readers don't read the two words as one;
 - a font that says a space is several blank characters (macOS writes it as tab, line break,
   space and no-break space) is corrected, so a space reads as one space.
 
 Pictures and drawings (charts with their labels) are left for you to tag as figures, with
-alternative text; tables and lists aren't recognised. Read the result in **Preview**, change any
+alternative text; lists aren't recognised, and a table it isn't sure of is left as text (tag it
+with **T**). Read the result in **Preview**, change any
 tag type in Properties (for example a line of choices that came out as a heading), and set
 the document's title and language in **Settings**. **Undo** takes the whole run back.
 
@@ -757,6 +764,7 @@ the tree have spoken names, for example *"H1 tag: Spring at the Garden, collapse
 | In the Content list: **Right / Left** | Open / close a page or an entry's lines |
 | In the Content list: **Space**, **Ctrl+Space**, **Shift+Up / Down** | Choose an entry, add or take one out, choose a run |
 | In the Content list: **1**–**6**, **P**, **L**, **F**, **A** | Tag the chosen entries as a heading, paragraph, list, figure or artifact |
+| In the Content list: **T** | Tag the chosen lines as a table (the Table dialog opens to check its header cells) |
 | In the Content list: **S**, **Shift+A**, **O** | Tag as suggested; a repeated header or footer as an artifact on every page; read with OCR |
 | In the Content list, on a form field: **N**, **Enter** | Name it (and put it in a Form tag); type its name and mark it required |
 | In the Content list, on a blank: **M**, **Enter** | Make it a fillable field; choose its name, kind, and fillable or printed |

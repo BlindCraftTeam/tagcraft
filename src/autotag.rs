@@ -284,8 +284,7 @@ fn span(ops: &[Operation], op: usize) -> (usize, usize) {
 /// two columns or more, every cell short (six words, 40 characters at most), no more than a
 /// third of the cells empty, and fewer than a quarter of them starting with a little word
 /// ("and", "the", "of"): prose whose gaps happen to line up has long parts, holes and little
-/// words. Its first row is column headers when it looks like them: bold, or words over rows
-/// with numbers. A run that is no table has each line's parts put back together, to be read as
+/// words. Its first row is column headers unless it holds numbers and isn't bold. A run that is no table has each line's parts put back together, to be read as
 /// prose. Returns the lines (each cell a line of its own, `table` set) and, for each table, its
 /// rows, columns and whether it has a header row.
 fn find_tables(d: &PdfDoc, page: usize, lines: Vec<Line>) -> (Vec<Line>, Vec<(usize, usize, bool)>) {
@@ -413,9 +412,19 @@ fn table_cells(d: &PdfDoc, page: usize, head: Option<&Line>, rows: &[Vec<&Line>]
     if !(rows.len() >= 3 && head_ok && cols.len() >= 2 && short && holes * 3 <= total && prose * 4 < filled.len()) {
         return None;
     }
-    let numbers = |r: &Vec<Vec<&Piece>>| r.iter().any(|c| text(c).chars().any(|ch| ch.is_ascii_digit()));
+    // a cell that is a number: mostly digits and the signs around them ("28.07", "2.5M", "$40"),
+    // not a word with a digit in it ("top-1 err.")
+    let number = |t: &str| {
+        let chars: Vec<char> = t.chars().filter(|c| !c.is_whitespace()).collect();
+        let digits = chars.iter().filter(|c| c.is_ascii_digit()).count();
+        let signs = chars.iter().filter(|c| ".,%$€£+-–×·()/±".contains(**c)).count();
+        digits > 0 && (digits + signs) * 2 >= chars.len()
+    };
+    let numbers = |r: &Vec<Vec<&Piece>>| r.iter().any(|c| number(&text(c)));
     let bold = |r: &Vec<Vec<&Piece>>| r.iter().flatten().all(|p| d.content[page].items.get(p.item).is_some_and(|it| it.bold));
-    let header = bold(&cells[0]) || (!numbers(&cells[0]) && cells[1..].iter().any(|r| numbers(r)));
+    // a table's first row is nearly always its headers: unless it holds numbers itself (and
+    // isn't bold), as a table whose headers run down its first column does
+    let header = bold(&cells[0]) || !numbers(&cells[0]);
     let row_lines: Vec<(f64, f64, f64, u8)> = head.iter().map(|h| (h.top, h.bottom, h.size, h.col)).chain(rows.iter().map(|r| (r[0].top, r[0].bottom, r[0].size, r[0].col))).collect();
     let mut made: Vec<Line> = vec![];
     for (ri, r) in cells.iter().enumerate() {

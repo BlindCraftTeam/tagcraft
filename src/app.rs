@@ -4927,6 +4927,11 @@ impl App {
         if self.dialog.is_none() {
             self.dialog_open = false;
             if let Some(back) = self.dialog_back.take() {
+                // an entry of the Content list: the list scrolls to it too (it only builds the
+                // rows in view, and the entry can be out of it after a big change, as a table)
+                if self.clist.stop == Some(back) {
+                    self.clist.focus = Some(back);
+                }
                 ctx.memory_mut(|m| m.request_focus(back));
                 self.focus_back = Some((back, 2));
             }

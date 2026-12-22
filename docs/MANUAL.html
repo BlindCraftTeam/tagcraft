@@ -429,7 +429,11 @@ come from the XFA part.</li>
 </ul>
 <p>Content that is already tagged moves into the new tag, and an artifact stops being one
 (anything else in the same artifact stays an artifact). Entries chosen on two pages become
-one tag: a paragraph that runs onto the next page is one paragraph. Tagging a picture as a
+one tag: a paragraph that runs onto the next page is one paragraph. <strong>T</strong> tags the chosen
+lines as a <strong>table</strong>: a row for each line, a cell for each column (the columns are found from
+the gaps that run down through every row), the first row as column headers. The <strong>Table</strong>
+dialog opens right away to check which cells are headers. Choosing <strong>Table</strong> in <strong>Tag as…</strong>,
+or drawing a box around a table, does the same. Tagging a picture as a
 <strong>Figure</strong> asks for its alternative text right away, and gives the Figure its place on the
 page (its bounding box), as PDF/UA asks.</p>
 <ul>
@@ -574,15 +578,18 @@ set sideways in the margin become artifacts;</li>
 <li>each field line of a form (a label ending in a colon, or a line of underscores) becomes a
 paragraph of its own, and the blank writing lines become artifacts;</li>
 <li>words a program wrote in pieces are kept whole;</li>
-<li>a table's row (cells lined up in columns down three rows or more) is split into its cells,
-so each is read on its own, and is never joined to the paragraph above;</li>
+<li>a <strong>table</strong> (cells lined up in columns down three rows or more, short, and seldom empty)
+becomes a Table, with the line above it as its header row when that line is one; the first
+row is column headers unless it holds numbers (and isn't bold). Check each
+table's header cells in the Table dialog;</li>
 <li>a space is added where a line of a paragraph ends with no space before the next line's first
 word (as <strong>Insert Spaces</strong> does), so screen readers don't read the two words as one;</li>
 <li>a font that says a space is several blank characters (macOS writes it as tab, line break,
 space and no-break space) is corrected, so a space reads as one space.</li>
 </ul>
 <p>Pictures and drawings (charts with their labels) are left for you to tag as figures, with
-alternative text; tables and lists aren't recognised. Read the result in <strong>Preview</strong>, change any
+alternative text; lists aren't recognised, and a table it isn't sure of is left as text (tag it
+with <strong>T</strong>). Read the result in <strong>Preview</strong>, change any
 tag type in Properties (for example a line of choices that came out as a heading), and set
 the document's title and language in <strong>Settings</strong>. <strong>Undo</strong> takes the whole run back.</p>
 <h3 id="font-tab">Font tab</h3>
@@ -688,6 +695,7 @@ the tree have spoken names, for example <em>"H1 tag: Spring at the Garden, colla
 <tr><td>In the Content list: <strong>Right / Left</strong></td><td>Open / close a page or an entry's lines</td></tr>
 <tr><td>In the Content list: <strong>Space</strong>, <strong>Ctrl+Space</strong>, <strong>Shift+Up / Down</strong></td><td>Choose an entry, add or take one out, choose a run</td></tr>
 <tr><td>In the Content list: <strong>1</strong>–<strong>6</strong>, <strong>P</strong>, <strong>L</strong>, <strong>F</strong>, <strong>A</strong></td><td>Tag the chosen entries as a heading, paragraph, list, figure or artifact</td></tr>
+<tr><td>In the Content list: <strong>T</strong></td><td>Tag the chosen lines as a table (the Table dialog opens to check its header cells)</td></tr>
 <tr><td>In the Content list: <strong>S</strong>, <strong>Shift+A</strong>, <strong>O</strong></td><td>Tag as suggested; a repeated header or footer as an artifact on every page; read with OCR</td></tr>
 <tr><td>In the Content list, on a form field: <strong>N</strong>, <strong>Enter</strong></td><td>Name it (and put it in a Form tag); type its name and mark it required</td></tr>
 <tr><td>In the Content list, on a blank: <strong>M</strong>, <strong>Enter</strong></td><td>Make it a fillable field; choose its name, kind, and fillable or printed</td></tr>
