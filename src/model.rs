@@ -1006,6 +1006,46 @@ impl PdfDoc {
         let mut wrap: Vec<(usize, (usize, usize))> = vec![];
         let mut tagged: Vec<(usize, i64)> = vec![];
         let mut from_artifact: Vec<usize> = vec![];
+        // what form XObjects draw (a chart): a form whose whole drawing was chosen is marked as
+        // one, around the page's Do; a form only part of which was chosen goes into the page's
+        // own content first, as Flatten FormXObjects does, so its pieces can be marked
+        let plain = |it: &content::Item| it.mcid.is_none() && !it.in_artifact;
+        let shows = |it: &content::Item| it.kind != content::Kind::Text || !it.text.trim().is_empty();
+        let mut forms: Vec<usize> = items.iter().filter_map(|i| pc.items.get(*i)).filter(|it| plain(it) && it.ops.is_none()).filter_map(|it| it.form).collect();
+        forms.sort_unstable();
+        forms.dedup();
+        let mut split: HashSet<usize> = HashSet::new();
+        for f in forms {
+            let of: Vec<(usize, &content::Item)> = pc.items.iter().enumerate().filter(|(_, it)| it.form == Some(f)).collect();
+            if of.iter().all(|(_, it)| plain(it)) && of.iter().all(|(j, it)| chosen.contains(j) || !shows(it)) {
+                wrap.push((of[0].0, (f, f)));
+            } else {
+                split.insert(f);
+            }
+        }
+        if !split.is_empty() {
+            let kept = |k: &[u8]| self.doc.get_dictionary(page_id).ok().and_then(|p| p.get(k).ok().cloned());
+            let (contents, resources) = (kept(b"Contents"), kept(b"Resources"));
+            if crate::extra::flatten_at(self, page, &split) > 0 {
+                let again = content::analyze_page(&self.doc, page_id);
+                // the same pieces in the same order, now in the page's own content
+                if again.items.len() == pc.items.len() && again.items.iter().zip(&pc.items).all(|(a, b)| a.kind == b.kind && a.text == b.text) {
+                    self.content[page] = again;
+                    return self.mark_page(page, items, s, artifact);
+                }
+                if let Ok(pd) = self.doc.get_dictionary_mut(page_id) {
+                    for (k, v) in [(&b"Contents"[..], contents), (&b"Resources"[..], resources)] {
+                        match v {
+                            Some(v) => pd.set(k.to_vec(), v),
+                            None => {
+                                pd.remove(k);
+                            }
+                        }
+                    }
+                }
+                return Err("Part of this drawing can't be tagged on its own: choose all of it.".into());
+            }
+        }
         for &i in items {
             let Some(it) = pc.items.get(i) else { continue };
             match (it.mcid, it.in_artifact, it.ops) {

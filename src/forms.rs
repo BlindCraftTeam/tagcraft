@@ -5,7 +5,7 @@
 use crate::model::{InsertPos, Kid, PdfDoc};
 use crate::util::*;
 use lopdf::{dictionary, Dictionary, Object, ObjectId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldKind {
@@ -588,7 +588,12 @@ pub fn blanks(d: &PdfDoc, page: usize, fields: &[Field]) -> Vec<Blank> {
         .filter(|ad| get_name(&d.doc, ad, b"Subtype").as_deref() == Some("Link"))
         .filter_map(|ad| ad.get(b"Rect").ok().and_then(|r| rect_of(&d.doc, r)))
         .collect();
+    // a chart's lines and boxes aren't places to write
+    let drawn: HashSet<usize> = crate::contentlist::drawings(pc, &crate::contentlist::page_box(d, page)).into_iter().flatten().collect();
     for (i, it) in pc.items.iter().enumerate() {
+        if drawn.contains(&i) {
+            continue;
+        }
         match it.kind {
             Kind::Text => {
                 let chars: Vec<char> = it.text.chars().collect();

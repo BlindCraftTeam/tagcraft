@@ -468,6 +468,11 @@ one tag: a paragraph that runs onto the next page is one paragraph. Tagging a pi
   of reading order"*.
 - Drawn lines and shapes are summed up in one entry per page (*"14 lines and shapes"*).
   **List lines and shapes** shows them where they come.
+- A chart or diagram the file keeps as one drawing (a form object) is one entry, with the
+  words in it: *"Drawing, 52 lines and shapes, with the words: training error (%), test
+  error (%)"*. It looks like a figure: **F** tags all of it as one Figure, and **A** marks
+  it as an artifact. Choosing only part of a drawing (by dragging over the page) moves that
+  drawing into the page's own content first, so the part can be tagged.
 - **Suggestions:** an untagged entry says what it looks like, as Tag Text Automatically
   sees it: *"Looks like heading 1 (larger text)"*, *"Looks like a list item (it starts with
   a bullet or number)"*, *"Looks like an artifact (a page number)"*. Text repeated at the top

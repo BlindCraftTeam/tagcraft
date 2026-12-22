@@ -30,6 +30,8 @@ pub struct Item {
     pub bold: bool,
     /// Operator index range (first, last) in the page content stream; None inside forms.
     pub ops: Option<(usize, usize)>,
+    /// Inside a form XObject: the page's operator (a Do) that paints the form.
+    pub form: Option<usize>,
     /// Strings a text item shows (a TJ can show several): the checker counts text objects so.
     pub strings: usize,
     /// Text rendering mode (Tr): 0 fill, 1 stroke, 2 fill and stroke, 3 invisible, 4-7 clip.
@@ -462,10 +464,12 @@ struct Interp<'a> {
     fonts: HashMap<ObjectId, FontInfo>,
     stack: Vec<Marked>,
     depth: usize,
+    /// The page's Do operator whose form is being read.
+    top_do: Option<usize>,
 }
 
 pub fn analyze_page(doc: &Document, page: ObjectId) -> PageContent {
-    let mut it = Interp { doc, out: PageContent::default(), fonts: HashMap::new(), stack: vec![], depth: 0 };
+    let mut it = Interp { doc, out: PageContent::default(), fonts: HashMap::new(), stack: vec![], depth: 0, top_do: None };
     let data = doc.get_page_content(page);
     let res = page_resources(doc, page);
     match Content::decode(&data) {
@@ -494,8 +498,8 @@ impl<'a> Interp<'a> {
     fn push_item_b(&mut self, kind: Kind, bbox: [f64; 4], text: String, fill: [f32; 3], fs: f64, stm: Option<ObjectId>, ops: (usize, usize), bold: bool) {
         let mcid = self.current_mcid(stm);
         let idx = self.out.items.len();
-        let ops = if self.depth == 0 { Some(ops) } else { None };
-        self.out.items.push(Item { kind, bbox, text, mcid, in_artifact: self.in_artifact(), fill, font_size: fs, lang: self.lang(), bold, ops, strings: 1, render_mode: 0 });
+        let (ops, form) = if self.depth == 0 { (Some(ops), None) } else { (None, self.top_do) };
+        self.out.items.push(Item { kind, bbox, text, mcid, in_artifact: self.in_artifact(), fill, font_size: fs, lang: self.lang(), bold, ops, form, strings: 1, render_mode: 0 });
         if let Some(k) = mcid {
             self.out.by_mcid.entry(k).or_default().push(idx);
         }
@@ -733,6 +737,9 @@ impl<'a> Interp<'a> {
                         let fres = get_dict(doc, &s.dict, b"Resources").cloned().unwrap_or_else(|| res.clone());
                         let data = s.decompressed_content().unwrap_or_else(|_| s.content.clone());
                         if let Ok(c) = Content::decode(&data) {
+                            if self.depth == 0 {
+                                self.top_do = Some(oi);
+                            }
                             self.depth += 1;
                             // Marked content inside a form with its own StructParents belongs to that stream.
                             let own = s.dict.has(b"StructParents");

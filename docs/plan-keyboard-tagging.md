@@ -154,7 +154,7 @@ Help such as "date as month, day, year" is typed into the name in Form Field rat
   - `make_fields` needs the blanks' ids: lines and boxes in charts can look like blanks (5 false finds in one paper);
   - no choice of where a new tag goes: always reading order.
 - **Found while testing on the 13 test PDFs:** "mark as artifact" leaves drawn shapes that carry an MCID no tag points to (56 on page 1 of the IRS 1040, also on the W-4). The window's A key goes through the same code, so 0.5.0 has it too. Fixed: a marked sequence no tag points to becomes an artifact when everything in it that shows was chosen (a sequence that also holds other content is left as it is). On the test forms every shape is an artifact now, and PDF/UA errors drop (1040: 466 to 211; SF-15: 711 to 308; VA 21-526EZ: 89 to 16).
-- **Still open:** in the two research papers, shapes drawn inside form XObjects (their figures) stay untagged when marked as artifacts from the list, since only the page's own content is changed. Artifact Untagged Content does reach into form XObjects.
+- **Fixed after 0.6.0 (2026-12-21):** charts and diagrams drawn as form XObjects (7 in the ResNet paper) couldn't be tagged as a Figure or an artifact from the list, came as about 50 entries each, and their axes were offered as blanks to fill in. Now each is one "Drawing" entry with its words, tagged at the page's Do; a part chosen alone gets its form flattened first (one undo step, put back if the pieces don't match). **My calls:** a form is a drawing when it draws lines, shapes or pictures, has no piece of text seven words long, and covers less than 60% of the page, so a form holding a page of text stays text; a drawing with words looks like a Figure, one with none like decoration.
 
 ---
 

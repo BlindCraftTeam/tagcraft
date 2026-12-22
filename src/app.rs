@@ -3186,6 +3186,7 @@ impl App {
                                     What::Blank => e.blank.as_ref().map(|b| format!("{}{}", if b.kind == crate::forms::BlankKind::Box { "Box to tick" } else { "Blank to fill in" }, e.label.as_ref().map(|l| format!(" (next to \u{201c}{l}\u{201d})")).unwrap_or_default())).unwrap_or_default(),
                                     What::Field => e.field.as_ref().map(|f| match &f.tu { Some(tu) => format!("{}: {tu}", f.kind.words()), None => format!("{}, no name{}", f.kind.words(), e.label.as_ref().map(|l| format!(" (next to \u{201c}{l}\u{201d})")).unwrap_or_default()) }).unwrap_or_default(),
                                     What::Shapes(k) => if k == 1 { "1 line or shape".to_string() } else { format!("{k} lines and shapes") },
+                                    What::Drawing(_) => cl::alt_of(d, e).map(|a| format!("Drawing: {a}")).unwrap_or_else(|| cl::drawing_words(e, 80)),
                                     };
                                 if e.what == What::Text { RichText::new(words) } else { RichText::new(words).italics() }
                             }

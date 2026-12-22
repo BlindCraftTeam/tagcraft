@@ -7,7 +7,7 @@ use crate::model::PdfDoc;
 use crate::util::*;
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Object, ObjectId, Stream};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// Characters Insert Spaces treats as a word break already: spaces of every width, the soft hyphen and the hyphen-minus.
 pub fn is_break(c: char) -> bool {
@@ -150,9 +150,33 @@ struct Flatten<'a> {
     inlined: usize,
     kept: usize,
     serial: usize,
+    /// The page's resource names, so new names never take one (a page flattened before has
+    /// F1_ names already).
+    taken: Vec<Vec<u8>>,
 }
 
-impl Flatten<'_> {
+impl<'a> Flatten<'a> {
+    fn new(doc: &'a lopdf::Document, res: &Dictionary) -> Self {
+        let taken = res.iter().filter_map(|(_, v)| match deref(doc, v) {
+            Object::Dictionary(k) => Some(k.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>()),
+            _ => None,
+        }).flatten().collect();
+        Flatten { doc, out_res: BTreeMap::new(), inlined: 0, kept: 0, serial: 0, taken }
+    }
+
+    /// The resources of `res` with everything the inlined forms use under their new names.
+    fn resources(&mut self, res: &Dictionary) -> Dictionary {
+        let mut new_res = res.clone();
+        for (kind, entries) in std::mem::take(&mut self.out_res) {
+            let mut k = get_dict(self.doc, res, &kind).cloned().unwrap_or_default();
+            for (n, v) in entries.iter() {
+                k.set(n.clone(), v.clone());
+            }
+            new_res.set(kind, Object::Dictionary(k));
+        }
+        new_res
+    }
+
     fn add_res(&mut self, kind: &[u8], name: &[u8], obj: Object) {
         self.out_res.entry(kind.to_vec()).or_default().set(name.to_vec(), obj);
     }
@@ -197,8 +221,17 @@ impl Flatten<'_> {
                         if let Some(form_ops) = form_ops {
                             let fres = form_res.clone().unwrap_or_else(|| res.clone());
                             if !group && !form_has_mcid(doc, &form_ops, &fres) {
-                                self.serial += 1;
-                                let p = if form_res.is_some() { format!("{prefix}F{}_", self.serial) } else { prefix.to_string() };
+                                let p = if form_res.is_some() {
+                                    loop {
+                                        self.serial += 1;
+                                        let p = format!("{prefix}F{}_", self.serial);
+                                        if !self.taken.iter().any(|n| n.starts_with(p.as_bytes())) {
+                                            break p;
+                                        }
+                                    }
+                                } else {
+                                    prefix.to_string()
+                                };
                                 out.push(Operation::new("q", vec![]));
                                 if let Some(Object::Array(m)) = get(doc, &s.dict, b"Matrix").cloned() {
                                     if m.len() == 6 {
@@ -242,22 +275,14 @@ pub fn flatten_forms(d: &mut PdfDoc) -> String {
             continue;
         }
         let res = page_resources(&d.doc, d.pages[pi]);
-        let mut f = Flatten { doc: &d.doc, out_res: BTreeMap::new(), inlined: 0, kept: 0, serial: 0 };
+        let mut f = Flatten::new(&d.doc, &res);
         let new_ops = f.expand(ops, &res, "", 0);
         kept += f.kept;
         if f.inlined == 0 {
             continue;
         }
         inlined += f.inlined;
-        // the page's resources, plus everything the inlined forms use under their new names
-        let mut new_res = res.clone();
-        for (kind, entries) in std::mem::take(&mut f.out_res) {
-            let mut k = get_dict(&d.doc, &res, &kind).cloned().unwrap_or_default();
-            for (n, v) in entries.iter() {
-                k.set(n.clone(), v.clone());
-            }
-            new_res.set(kind, Object::Dictionary(k));
-        }
+        let new_res = f.resources(&res);
         if write_page(d, pi, new_ops, Some(new_res)) {
             pages += 1;
         }
@@ -269,6 +294,29 @@ pub fn flatten_forms(d: &mut PdfDoc) -> String {
         msg.push_str(&format!(" {kept} were kept because they hold tagged content or a transparency group."));
     }
     msg
+}
+
+/// Flattens the forms painted by these Do operators of a page (indices into its content), for
+/// tagging part of what a form draws. Returns how many were inlined; the caller reads the page
+/// content again.
+pub(crate) fn flatten_at(d: &mut PdfDoc, pi: usize, at: &HashSet<usize>) -> usize {
+    let Some(ops) = page_ops(d, pi) else { return 0 };
+    let res = page_resources(&d.doc, d.pages[pi]);
+    let mut f = Flatten::new(&d.doc, &res);
+    let mut out = Vec::with_capacity(ops.len());
+    for (k, op) in ops.into_iter().enumerate() {
+        if at.contains(&k) && op.operator == "Do" {
+            out.extend(f.expand(vec![op], &res, "", 0));
+        } else {
+            out.push(op);
+        }
+    }
+    let n = f.inlined;
+    if n > 0 {
+        let new_res = f.resources(&res);
+        write_page(d, pi, out, Some(new_res));
+    }
+    n
 }
 
 // ---------------------------------------------------------------------------------------------

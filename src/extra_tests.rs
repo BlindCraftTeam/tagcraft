@@ -308,3 +308,87 @@ fn every_tool_is_one_undo_step() {
     while d.undo() {}
     assert!(format!("{:?}", d.doc.objects) == before, "undo brings the document back");
 }
+
+/// A page with a chart drawn as a form XObject (axes, a line, two labels) between two lines of
+/// text, and a form holding a line of running text.
+fn chart_page() -> PdfDoc {
+    build(
+        vec![(
+            "BT /F1 12 Tf 50 750 Td (Before the chart) Tj ET q /Fm1 Do Q BT /F1 12 Tf 50 380 Td (Figure 1. A chart) Tj ET q /Fm2 Do Q",
+            Box::new(|doc: &mut Document| {
+                let fr = font_res(doc);
+                let form = |doc: &mut Document, m: [i64; 2], bbox: [i64; 4], c: &str| {
+                    let s = Stream::new(dict(vec![("Type", name_obj("XObject")), ("Subtype", name_obj("Form")), ("BBox", Object::Array(bbox.iter().map(|v| Object::Integer(*v)).collect())), ("Matrix", Object::Array(vec![1.into(), 0.into(), 0.into(), 1.into(), m[0].into(), m[1].into()])), ("Resources", Object::Dictionary(fr.clone()))]), c.as_bytes().to_vec());
+                    doc.add_object(s)
+                };
+                let fm1 = form(doc, [100, 420], [0, -20, 300, 200], "0 0 m 300 0 l S 0 0 m 0 200 l S 20 20 m 100 120 l 200 60 l S BT /F1 8 Tf 120 -12 Td (iterations) Tj ET BT /F1 8 Tf 5 190 Td (error) Tj ET");
+                let fm2 = form(doc, [50, 200], [0, 0, 500, 40], "BT /F1 12 Tf 0 10 Td (This line of running text sits in a form) Tj ET");
+                dict(vec![("Font", fr.get(b"Font").unwrap().clone()), ("XObject", Object::Dictionary(dict(vec![("Fm1", Object::Reference(fm1)), ("Fm2", Object::Reference(fm2))])))])
+            }),
+        )],
+        |_, _, _| {},
+    )
+}
+
+fn page_ops_of(d: &PdfDoc) -> Vec<String> {
+    Content::decode(&d.doc.get_page_content(d.pages[0])).unwrap().operations.iter().map(|o| o.operator.clone()).collect()
+}
+
+#[test]
+fn a_chart_drawn_as_a_form_is_one_entry_and_can_be_tagged() {
+    use crate::contentlist::{Listing, QuickTag, State, What};
+    let mut d = chart_page();
+    let l = Listing::new(&d, false);
+    let es = &l.pages[0];
+    let seen: Vec<(String, What)> = es.iter().map(|e| (e.text.clone(), e.what)).collect();
+    assert_eq!(seen, vec![
+        ("Before the chart".to_string(), What::Text),
+        ("iterations, error".to_string(), What::Drawing(3)),
+        ("Figure 1. A chart".to_string(), What::Text),
+        ("This line of running text sits in a form".to_string(), What::Text),
+    ], "the chart is one entry, its axis no blank to fill in; running text in a form stays text");
+    let chart = (0, es[1].items[0]);
+    assert_eq!(l.suggest(&es[1]).0, crate::contentlist::Suggest::Role("Figure"));
+
+    // the whole chart as a Figure: marked once, around the page's Do
+    let t = l.tag(&mut d, &[chart], QuickTag::Role("Figure"), false).unwrap();
+    let fig = t.id.unwrap();
+    let ops = page_ops_of(&d);
+    let at = ops.iter().position(|o| o == "Do").unwrap();
+    assert_eq!(&ops[at - 1..=at + 1], &["BDC", "Do", "EMC"]);
+    let d2 = reload(&mut d);
+    let e = Listing::new(&d2, false).pages[0][1].clone();
+    assert_eq!((e.what, matches!(e.state, State::Tagged(_))), (What::Drawing(3), true), "still one entry, now tagged");
+    assert_eq!(d2.full_text(d2.tree.order.iter().copied().find(|i| d2.tree.nodes[i].s == "Figure").unwrap()), d.full_text(fig));
+    assert!(d.undo());
+    assert!(!page_ops_of(&d).contains(&"BDC".to_string()));
+
+    // as an artifact
+    let l = Listing::new(&d, false);
+    l.tag(&mut d, &[chart], QuickTag::Artifact, false).unwrap();
+    let ops = page_ops_of(&d);
+    let at = ops.iter().position(|o| o == "Do").unwrap();
+    assert_eq!(&ops[at - 1..=at + 1], &["BMC", "Do", "EMC"]);
+    assert_eq!(Listing::new(&d, false).pages[0][1].state, State::Artifact);
+    assert!(d.undo());
+
+    // the running text's entry, which is all its form draws
+    let l = Listing::new(&d, false);
+    let run = (0, l.pages[0][3].items[0]);
+    l.tag(&mut d, &[run], QuickTag::Role("P"), false).unwrap();
+    assert!(matches!(Listing::new(&d, false).pages[0][3].state, State::Tagged(_)));
+    assert!(d.undo());
+
+    // part of the chart (a drag over one label): the chart goes into the page's own content
+    // first, and only the label is tagged; one undo step puts the form back
+    let label = d.content[0].items.iter().position(|i| i.text == "error").unwrap();
+    d.tag_items(0, &[label], "P", false, None, crate::model::InsertPos::Inside).unwrap();
+    assert_eq!(page_ops_of(&d).iter().filter(|o| *o == "Do").count(), 1, "only the chart's form was flattened");
+    let it = &d.content[0].items[label];
+    assert!(it.text == "error" && it.mcid.is_some() && it.form.is_none());
+    assert!(d.content[0].items.iter().filter(|i| i.text == "iterations").all(|i| i.mcid.is_none()));
+    let d2 = reload(&mut d);
+    assert_eq!(d2.content[0].items.len(), d.content[0].items.len());
+    assert!(d.undo());
+    assert_eq!(page_ops_of(&d).iter().filter(|o| *o == "Do").count(), 2);
+}

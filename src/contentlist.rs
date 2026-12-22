@@ -4,13 +4,14 @@
 //! Content comes in the file's order (the order the page draws it, which is the reading order
 //! most programs write). Untagged text is grouped into lines, since PDFs often store a word or a
 //! single letter as one piece; tagged text is grouped by its tag, so a tagged paragraph reads as
-//! one entry. Pictures are entries of their own. Drawn lines and shapes are many and seldom
-//! matter, so they're summed up in one entry per page unless asked for.
+//! one entry. Pictures are entries of their own, and so is a drawing made in one piece (a chart
+//! or diagram drawn as a form XObject). Other drawn lines and shapes are many and seldom matter,
+//! so they're summed up in one entry per page unless asked for.
 
 use crate::content::{Item, Kind, PageContent};
 use crate::model::{Kid, PdfDoc};
 use lopdf::ObjectId;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What an entry's content is, as far as tagging goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +39,9 @@ pub enum What {
     Blank,
     /// Drawn lines and shapes: how many.
     Shapes(usize),
+    /// A drawing made in one piece (a chart or diagram drawn as a form XObject): how many lines
+    /// and shapes; the words in it are its `text`.
+    Drawing(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -172,12 +176,66 @@ fn text_entry(page: usize, pc: &PageContent, state: State, lines: Vec<Vec<usize>
     Entry { page, what: What::Text, state, bbox: bbox_of(pc, &items), items, lines, text, size, bold, unreadable, list_marker, field: None, label: None, blank: None }
 }
 
+/// What form XObjects on a page draw as one picture (a chart, a diagram), each as its items in
+/// the file's order: forms with lines, shapes or pictures in them, no running text (no piece of
+/// text seven words long) and less than 60% of the page's area, so a form holding a page of
+/// text stays text.
+pub fn drawings(pc: &PageContent, page_box: &[f64; 4]) -> Vec<Vec<usize>> {
+    let mut by: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, it) in pc.items.iter().enumerate() {
+        if let Some(f) = it.form {
+            by.entry(f).or_default().push(i);
+        }
+    }
+    let page_area = ((page_box[2] - page_box[0]) * (page_box[3] - page_box[1])).max(1.0);
+    by.into_values()
+        .filter(|v| {
+            let drawn = v.iter().any(|i| pc.items[*i].kind != Kind::Text);
+            let prose = v.iter().any(|i| pc.items[*i].kind == Kind::Text && pc.items[*i].text.split_whitespace().count() >= 7);
+            let b = bbox_of(pc, v);
+            let area = (b[2] - b[0]).max(0.0) * (b[3] - b[1]).max(0.0);
+            drawn && !prose && area < 0.6 * page_area
+        })
+        .collect()
+}
+
+/// A drawing's entry: its words a piece at a time (pieces on one line joined), each once.
+fn drawing_entry(page: usize, pc: &PageContent, state: State, items: &[usize]) -> Entry {
+    let shapes = items.iter().filter(|i| matches!(pc.items[**i].kind, Kind::Path | Kind::Shading)).count();
+    let mut runs: Vec<Vec<usize>> = vec![];
+    for &i in items.iter().filter(|i| pc.items[**i].kind == Kind::Text && !pc.items[**i].text.is_empty()) {
+        match runs.last_mut() {
+            Some(r) if continues_line(&pc.items[*r.last().unwrap()], &pc.items[i]) => r.push(i),
+            _ => runs.push(vec![i]),
+        }
+    }
+    let mut words: Vec<String> = vec![];
+    for r in &runs {
+        let t = clean_text(pc, r);
+        if t.chars().any(char::is_alphabetic) && !words.contains(&t) {
+            words.push(t);
+        }
+    }
+    let what = if shapes == 0 && items.iter().any(|i| pc.items[*i].kind == Kind::Image) { What::Picture } else { What::Drawing(shapes) };
+    Entry { page, what, state, items: items.to_vec(), lines: vec![], bbox: bbox_of(pc, items), text: words.join(", "), size: 0.0, bold: false, unreadable: false, list_marker: false, field: None, label: None, blank: None }
+}
+
 /// A page's entries. With `shapes`, drawn lines and shapes are listed where they come (runs of
 /// them as one entry); without, they're summed up in one entry at the end of the page. Shapes
-/// that belong to a tag (a drawing tagged as a Figure) are always listed.
+/// that belong to a tag (a drawing tagged as a Figure) are always listed. A drawing made in one
+/// piece is one entry, where it starts, when all of it is tagged the same way.
 pub fn page_entries(d: &PdfDoc, page: usize, owners: &HashMap<(usize, Option<ObjectId>, i64), ObjectId>, shapes: bool) -> Vec<Entry> {
     let Some(pc) = d.content.get(page) else { return vec![] };
     let mut out: Vec<Entry> = vec![];
+    let mut drawing_at: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut in_drawing: HashSet<usize> = HashSet::new();
+    for g in drawings(pc, &page_box(d, page)) {
+        let st = state_of(page, &pc.items[g[0]], owners);
+        if g.iter().all(|i| state_of(page, &pc.items[*i], owners) == st) {
+            in_drawing.extend(g.iter().copied());
+            drawing_at.insert(g[0], g);
+        }
+    }
     // the text being gathered: its state and lines
     let mut cur: Option<(State, Vec<Vec<usize>>)> = None;
     let mut hidden: Vec<usize> = vec![];
@@ -191,6 +249,14 @@ pub fn page_entries(d: &PdfDoc, page: usize, owners: &HashMap<(usize, Option<Obj
     };
     for (i, it) in pc.items.iter().enumerate() {
         let st = state_of(page, it, owners);
+        if let Some(g) = drawing_at.get(&i) {
+            flush(&mut cur, &mut out);
+            out.push(drawing_entry(page, pc, st, g));
+            continue;
+        }
+        if in_drawing.contains(&i) {
+            continue;
+        }
         match it.kind {
             Kind::Text => {
                 if it.text.is_empty() {
@@ -435,21 +501,48 @@ fn base_label(d: &PdfDoc, e: &Entry, body: f64, page_box: &[f64; 4]) -> String {
             format!("{text}{stop} {}. {look}{place}.", cap(&state))
         }
         What::Picture => {
-            let alt = match e.state {
-                State::Tagged(t) => d.tree.nodes.get(&t).and_then(|n| n.alt.clone()).filter(|a| !a.trim().is_empty()),
-                _ => None,
-            };
-            let what = match alt {
+            let what = match alt_of(d, e) {
                 Some(a) => format!("Picture: {a}"),
                 None => "Picture".to_string(),
             };
             format!("{what}. {}. {}, {place}.", cap(&state), cap(picture_words(&e.bbox, page_box)))
+        }
+        What::Drawing(_) => {
+            let what = match alt_of(d, e) {
+                Some(a) => format!("Drawing: {a}"),
+                None => drawing_words(e, 150),
+            };
+            let stop = if what.ends_with(['.', '!', '?']) { "" } else { "." };
+            format!("{what}{stop} {}. {}, {place}.", cap(&state), cap(picture_words(&e.bbox, page_box)))
         }
         What::Shapes(n) => {
             let what = if n == 1 { "1 line or shape".to_string() } else { format!("{n} lines and shapes") };
             format!("{what}. {}.", cap(&state))
         }
     }
+}
+
+/// A tagged picture's or drawing's alternative text.
+pub fn alt_of(d: &PdfDoc, e: &Entry) -> Option<String> {
+    match e.state {
+        State::Tagged(t) => d.tree.nodes.get(&t).and_then(|n| n.alt.clone()).filter(|a| !a.trim().is_empty()),
+        _ => None,
+    }
+}
+
+/// A drawing in words: "Drawing, 52 lines and shapes, with the words: …", the words cut to
+/// about `most` characters.
+pub fn drawing_words(e: &Entry, most: usize) -> String {
+    let n = match e.what {
+        What::Drawing(n) => n,
+        _ => 0,
+    };
+    let shapes = if n == 1 { "1 line or shape".to_string() } else { format!("{n} lines and shapes") };
+    if e.text.is_empty() {
+        return format!("Drawing, {shapes}");
+    }
+    let words = if e.text.chars().count() > most { format!("{}…", e.text.chars().take(most).collect::<String>().trim_end()) } else { e.text.clone() };
+    format!("Drawing, {shapes}, with the words: {words}")
 }
 
 fn cap(s: &str) -> String {
@@ -557,6 +650,8 @@ impl Hints {
             What::Field | What::Blank => (Suggest::Role("Form"), "a form field".into()),
             What::Shapes(_) => (Suggest::Artifact, "decoration".into()),
             What::Picture => (Suggest::Role("Figure"), "a picture".into()),
+            What::Drawing(_) if !e.text.is_empty() => (Suggest::Role("Figure"), "a drawing with words in it".into()),
+            What::Drawing(_) => (Suggest::Artifact, "decoration".into()),
             What::Text => {
                 let copies = self.repeats_of(e);
                 let h = (page_box[3] - page_box[1]).max(1.0);
@@ -725,7 +820,7 @@ pub fn out_of_order(es: &[Entry], page_box: &[f64; 4]) -> f64 {
         rank[*i] = r;
     }
     // page content only: fields come where their labels are
-    let content: Vec<usize> = (0..es.len()).filter(|i| matches!(es[*i].what, What::Text | What::Picture)).collect();
+    let content: Vec<usize> = (0..es.len()).filter(|i| matches!(es[*i].what, What::Text | What::Picture | What::Drawing(_))).collect();
     if content.len() < 4 {
         return 0.0;
     }
