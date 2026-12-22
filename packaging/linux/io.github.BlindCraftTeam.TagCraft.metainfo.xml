@@ -41,6 +41,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.1" date="2026-12-21">
+      <description>
+        <p>Charts and diagrams a PDF keeps as one drawing are one entry in the Content list, with the words in them, and can be tagged as a figure with alternative text or marked as an artifact. Their lines are no longer offered as blanks to fill in.</p>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-12-21">
       <description>
         <p>AI assistants connected through TagCraft's MCP server can tag a PDF's content and fix its forms the way the Content list does: list each page's content with suggestions, tag it in reading order, name form fields and turn blanks into fields. Marking drawn shapes as artifacts now also covers marked content no tag points to, as on many government forms.</p>
