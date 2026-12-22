@@ -23,6 +23,7 @@ pub struct Item {
     /// Innermost MCID section holding this item, with the stream it lives in (None = page).
     pub mcid: Option<(Option<ObjectId>, i64)>,
     pub in_artifact: bool,
+    /// The colour it is painted in: a text's or shape's fill, a line's stroke.
     pub fill: [f32; 3],
     pub font_size: f64,
     pub lang: Option<String>,
@@ -705,7 +706,9 @@ impl<'a> Interp<'a> {
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
                     if !path.is_empty() {
                         let bbox = bbox_pts(&gs.ctm, &path);
-                        self.push_item(Kind::Path, bbox, String::new(), gs.fill, 0.0, stm, (path_start, oi));
+                        // a line only stroked shows the stroke colour
+                        let colour = if matches!(op.operator.as_str(), "S" | "s") { gs.stroke } else { gs.fill };
+                        self.push_item(Kind::Path, bbox, String::new(), colour, 0.0, stm, (path_start, oi));
                     }
                     path.clear();
                 }

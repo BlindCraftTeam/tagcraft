@@ -469,8 +469,8 @@ page (its bounding box), as PDF/UA asks.
   of reading order"*.
 - Drawn lines and shapes are summed up in one entry per page (*"14 lines and shapes"*).
   **List lines and shapes** shows them where they come.
-- A chart or diagram the file keeps as one drawing (a form object) is one entry, with the
-  words in it: *"Drawing, 52 lines and shapes, with the words: training error (%), test
+- A chart or diagram is one entry, with the words in it, when the file keeps it as one
+  drawing (a form object), or draws it on the page in colour with its labels around it: *"Drawing, 52 lines and shapes, with the words: training error (%), test
   error (%)"*. It looks like a figure: **F** tags all of it as one Figure, and **A** marks
   it as an artifact. Choosing only part of a drawing (by dragging over the page) moves that
   drawing into the page's own content first, so the part can be tagged.
@@ -620,7 +620,8 @@ Automatically** (also on the Content tab) gives every untagged text a tag:
 - a font that says a space is several blank characters (macOS writes it as tab, line break,
   space and no-break space) is corrected, so a space reads as one space.
 
-Pictures, tables and lists aren't recognised. Read the result in **Preview**, change any
+Pictures and drawings (charts with their labels) are left for you to tag as figures, with
+alternative text; tables and lists aren't recognised. Read the result in **Preview**, change any
 tag type in Properties (for example a line of choices that came out as a heading), and set
 the document's title and language in **Settings**. **Undo** takes the whole run back.
 

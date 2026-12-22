@@ -176,11 +176,128 @@ fn text_entry(page: usize, pc: &PageContent, state: State, lines: Vec<Vec<usize>
     Entry { page, what: What::Text, state, bbox: bbox_of(pc, &items), items, lines, text, size, bold, unreadable, list_marker, field: None, label: None, blank: None }
 }
 
+/// What a page draws as one picture (a chart, a diagram), each as its items in the file's
+/// order: what form XObjects draw (see `form_drawings`), and charts drawn straight onto the page
+/// (see `page_charts`).
+pub fn drawings(pc: &PageContent, page_box: &[f64; 4]) -> Vec<Vec<usize>> {
+    let mut out = form_drawings(pc, page_box);
+    out.extend(page_charts(pc, page_box));
+    out
+}
+
+/// Charts drawn straight onto the page, as report generators draw them: a cluster of lines and
+/// shapes (each within 6 points of the next), at least 50 by 40 points and under 60% of the
+/// page, painted at least partly in colour, and with little text inside it: four or more shapes
+/// with no more than three pieces of text inside (or one for every four shapes), or a few
+/// shapes in three or more colours (a pie) with no more pieces of text inside than shapes, since
+/// a table or a form holds text in its cells, and a coloured band holds a heading. Smaller
+/// clusters within 24 points of a chart, or within 80 points in the chart's own colours (a
+/// legend's swatches), are part of it, and so are short pieces of text (six words or fewer, no
+/// larger than the page's body text) with their middle within 24 points of it: its labels.
+/// Black-and-white drawings and anything less sure stay as they are listed.
+pub fn page_charts(pc: &PageContent, page_box: &[f64; 4]) -> Vec<Vec<usize>> {
+    let page_area = ((page_box[2] - page_box[0]) * (page_box[3] - page_box[1])).max(1.0);
+    let area = |b: &[f64; 4]| (b[2] - b[0]).max(0.0) * (b[3] - b[1]).max(0.0);
+    let shapes: Vec<usize> = pc.items.iter().enumerate()
+        .filter(|(_, it)| it.form.is_none() && matches!(it.kind, Kind::Path | Kind::Shading) && area(&it.bbox) < 0.6 * page_area)
+        .map(|(i, _)| i)
+        .collect();
+    if shapes.len() < 4 {
+        return vec![];
+    }
+    // clusters: shapes within 6 points of each other
+    let near = |a: &[f64; 4], b: &[f64; 4]| a[0] - 6.0 <= b[2] && b[0] - 6.0 <= a[2] && a[1] - 6.0 <= b[3] && b[1] - 6.0 <= a[3];
+    let mut group: Vec<usize> = (0..shapes.len()).collect();
+    fn root(g: &mut [usize], mut i: usize) -> usize {
+        while g[i] != i {
+            g[i] = g[g[i]];
+            i = g[i];
+        }
+        i
+    }
+    for a in 0..shapes.len() {
+        for b in a + 1..shapes.len() {
+            if near(&pc.items[shapes[a]].bbox, &pc.items[shapes[b]].bbox) {
+                let (ra, rb) = (root(&mut group, a), root(&mut group, b));
+                if ra != rb {
+                    group[ra] = rb;
+                }
+            }
+        }
+    }
+    let mut clusters: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for k in 0..shapes.len() {
+        let r = root(&mut group, k);
+        clusters.entry(r).or_default().push(shapes[k]);
+    }
+    // the page's body text size: the size most characters are set in
+    let mut sizes: HashMap<i64, usize> = HashMap::new();
+    for it in pc.items.iter().filter(|it| it.kind == Kind::Text) {
+        *sizes.entry((it.font_size * 2.0).round() as i64).or_default() += it.text.trim().chars().count();
+    }
+    let body = sizes.into_iter().max_by_key(|(s, n)| (*n, -*s)).map(|(s, _)| s as f64 / 2.0).unwrap_or(12.0);
+    let colourful = |c: [f32; 3]| c.iter().cloned().fold(f32::MIN, f32::max) - c.iter().cloned().fold(f32::MAX, f32::min) >= 0.15;
+    let texts: Vec<usize> = pc.items.iter().enumerate().filter(|(_, it)| it.form.is_none() && it.kind == Kind::Text && !it.text.trim().is_empty()).map(|(i, _)| i).collect();
+    let centre = |t: &[f64; 4]| ((t[0] + t[2]) / 2.0, (t[1] + t[3]) / 2.0);
+    let inside_of = |b: &[f64; 4]| texts.iter().filter(|i| {
+        let (x, y) = centre(&pc.items[**i].bbox);
+        x > b[0] && x < b[2] && y > b[1] && y < b[3]
+    }).count();
+    let clusters: Vec<Vec<usize>> = clusters.into_values().collect();
+    let same = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 0.02);
+    let chart = |c: &Vec<usize>| {
+        let b = bbox_of(pc, c);
+        let coloured = c.iter().filter(|i| colourful(pc.items[**i].fill)).count();
+        let mut colours: Vec<[f32; 3]> = vec![];
+        for i in c.iter().filter(|i| colourful(pc.items[**i].fill)) {
+            if !colours.iter().any(|k| same(*k, pc.items[*i].fill)) {
+                colours.push(pc.items[*i].fill);
+            }
+        }
+        let inside = inside_of(&b);
+        b[2] - b[0] >= 50.0 && b[3] - b[1] >= 40.0 && area(&b) < 0.6 * page_area && coloured > 0
+            && ((c.len() >= 4 && inside <= 3.max(c.len() / 4)) || (c.len() >= 2 && colours.len() >= 3 && inside <= c.len()))
+    };
+    let m = 24.0;
+    let within = |t: &[f64; 4], b: &[f64; 4]| t[0] >= b[0] - m && t[2] <= b[2] + m && t[1] >= b[1] - m && t[3] <= b[3] + m;
+    let charts: Vec<usize> = (0..clusters.len()).filter(|k| chart(&clusters[*k])).collect();
+    let mut taken: HashSet<usize> = charts.iter().copied().collect();
+    let mut used: HashSet<usize> = HashSet::new();
+    let mut out = vec![];
+    for k in charts {
+        let mut v = clusters[k].clone();
+        let b = bbox_of(pc, &v);
+        // smaller clusters beside it, and a legend's swatches in its colours
+        let colours: Vec<[f32; 3]> = v.iter().map(|i| pc.items[*i].fill).filter(|c| colourful(*c)).collect();
+        let far = |t: &[f64; 4]| t[0] >= b[0] - 80.0 && t[2] <= b[2] + 80.0 && t[1] >= b[1] - 80.0 && t[3] <= b[3] + 80.0;
+        for (j, o) in clusters.iter().enumerate() {
+            let ob = bbox_of(pc, o);
+            let legend = far(&ob) && o.iter().all(|i| colours.iter().any(|c| same(*c, pc.items[*i].fill)));
+            if !taken.contains(&j) && (within(&ob, &b) || legend) {
+                taken.insert(j);
+                v.extend(o.iter().copied());
+            }
+        }
+        let b = bbox_of(pc, &v);
+        let labels: Vec<usize> = texts.iter().copied().filter(|i| {
+            let it = &pc.items[*i];
+            let (x, y) = centre(&it.bbox);
+            !used.contains(i) && it.text.split_whitespace().count() <= 6 && it.font_size <= body * 1.1 && x >= b[0] - m && x <= b[2] + m && y >= b[1] - m && y <= b[3] + m
+        }).collect();
+        used.extend(labels.iter().copied());
+        v.extend(labels);
+        v.sort_unstable();
+        v.dedup();
+        out.push(v);
+    }
+    out
+}
+
 /// What form XObjects on a page draw as one picture (a chart, a diagram), each as its items in
 /// the file's order: forms with lines, shapes or pictures in them, no running text (no piece of
 /// text seven words long) and less than 60% of the page's area, so a form holding a page of
 /// text stays text.
-pub fn drawings(pc: &PageContent, page_box: &[f64; 4]) -> Vec<Vec<usize>> {
+pub fn form_drawings(pc: &PageContent, page_box: &[f64; 4]) -> Vec<Vec<usize>> {
     let mut by: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (i, it) in pc.items.iter().enumerate() {
         if let Some(f) = it.form {
@@ -1361,5 +1478,31 @@ mod tests {
         let es = &Listing::new(&d, false).pages[0];
         let at = es.iter().position(|e| e.what == What::Field && e.field.as_ref().and_then(|f| f.tu.clone()).as_deref() == Some("Name")).expect("the Name field");
         assert!(at > 0 && es[at - 1].what == What::Text && es[at - 1].text.starts_with("Name"), "{:?}", es.iter().map(|e| (e.what, e.text.clone())).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_chart_drawn_on_the_page_is_one_entry_and_a_table_is_not() {
+        // coloured bars on an axis with month labels and a title; below, a table with a blue
+        // grid and text in its cells; then the same chart in grey
+        let bars = |y: i64, colour: &str| format!(
+            "{colour} rg 100 {y} 20 80 re f 130 {y} 20 60 re f 160 {y} 20 40 re f 190 {y} 20 90 re f \
+             0 0 0 RG 95 {} m 230 {} l S 95 {} m 95 {} l S \
+             BT /F1 8 Tf 102 {} Td (Jan) Tj ET BT /F1 8 Tf 132 {} Td (Feb) Tj ET BT /F1 8 Tf 162 {} Td (Mar) Tj ET BT /F1 8 Tf 192 {} Td (Apr) Tj ET \
+             BT /F1 10 Tf 110 {} Td (Rain each month) Tj ET",
+            y - 5, y - 5, y - 5, y + 95, y - 15, y - 15, y - 15, y - 15, y + 100);
+        let table = "0.16 0.44 0.59 RG 100 300 m 300 300 l S 100 280 m 300 280 l S 100 260 m 300 260 l S 100 240 m 300 240 l S \
+                     100 240 m 100 300 l S 200 240 m 200 300 l S 300 240 m 300 300 l S \
+                     BT /F1 10 Tf 105 285 Td (Bed) Tj ET BT /F1 10 Tf 205 285 Td (Crop) Tj ET BT /F1 10 Tf 105 265 Td (North) Tj ET \
+                     BT /F1 10 Tf 205 265 Td (Tomatoes) Tj ET BT /F1 10 Tf 105 245 Td (South) Tj ET BT /F1 10 Tf 205 245 Td (Beans) Tj ET";
+        let body = "BT /F1 10 Tf 50 750 Td (A paragraph of body text above the chart, long enough to set the size.) Tj ET";
+        let c = format!("{body} {} {table} {}", bars(560, "0.16 0.44 0.59"), bars(60, "0.5 0.5 0.5"));
+        let d = build(&[c.as_str()], None, Some("en-US"));
+        let es = Listing::new(&d, false).pages[0].clone();
+        let drawings: Vec<&Entry> = es.iter().filter(|e| matches!(e.what, What::Drawing(_))).collect();
+        assert_eq!(drawings.len(), 1, "{:?}", es.iter().map(|e| (e.what, e.text.clone())).collect::<Vec<_>>());
+        assert_eq!(drawings[0].text, "Jan, Feb, Mar, Apr, Rain each month");
+        let texts: Vec<String> = es.iter().filter(|e| e.what == What::Text).map(|e| e.text.clone()).collect();
+        assert!(texts.iter().any(|t| t.contains("Tomatoes")) && texts.iter().any(|t| t.contains("South")), "the table's cells stay text: {texts:?}");
+        assert!(texts.iter().filter(|t| t.as_str() == "Jan").count() == 1, "the grey chart stays as it was listed: {texts:?}");
     }
 }

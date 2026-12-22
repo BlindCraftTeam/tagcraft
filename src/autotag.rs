@@ -5,7 +5,8 @@
 //! same size make one paragraph (P), and each line takes the Content list's suggestion: larger
 //! text a heading (H1, H2, H3 by size), and page numbers, running headers and footers and text
 //! set sideways in the margin an artifact. Untagged text that is only blank space (filler such
-//! as the lines of a form) becomes an artifact too. Pictures and drawings are left as they are.
+//! as the lines of a form) becomes an artifact too. Pictures and drawings (charts, with the
+//! words in them) are left to be tagged as figures.
 
 use crate::content::Kind;
 use crate::contentlist::{Listing, Suggest};
@@ -58,6 +59,8 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> Vec<Line> {
     let texts: Vec<&crate::contentlist::Entry> = list.pages[page].iter().filter(|e| e.what == crate::contentlist::What::Text).collect();
     let boxes: Vec<[f64; 4]> = texts.iter().map(|e| e.bbox).collect();
     let gutter = crate::contentlist::gutter(&boxes, &pb);
+    // a drawing's words are its own (it is tagged as a Figure, with alternative text)
+    let drawn: std::collections::HashSet<usize> = crate::contentlist::drawings(&d.content[page], &pb).into_iter().flatten().collect();
     let hints: std::collections::HashMap<usize, Suggest> = texts.iter().filter(|e| e.state.untagged()).flat_map(|e| {
         let s = list.suggest(e).0;
         e.items.iter().map(move |i| (*i, s))
@@ -71,7 +74,7 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> Vec<Line> {
         .items
         .iter()
         .enumerate()
-        .filter(|(_, it)| it.kind == Kind::Text && it.mcid.is_none() && !it.in_artifact && it.ops.is_some())
+        .filter(|(i, it)| it.kind == Kind::Text && it.mcid.is_none() && !it.in_artifact && it.ops.is_some() && !drawn.contains(i))
         .map(|(i, it)| Piece { op: it.ops.unwrap().0, hint: hints.get(&i).copied(), col: col_of(&it.bbox), bbox: it.bbox, size: it.font_size, blank: it.text.chars().all(|c| c.is_whitespace() || c == '\u{a0}'), text: it.text.clone() })
         .collect();
     pieces.sort_by(|a, b| b.bbox[3].partial_cmp(&a.bbox[3]).unwrap_or(std::cmp::Ordering::Equal));
