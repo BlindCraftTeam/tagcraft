@@ -460,7 +460,8 @@ and column: *"Owns a car: Yes"*.
 Content that is already tagged moves into the new tag, and an artifact stops being one
 (anything else in the same artifact stays an artifact). Entries chosen on two pages become
 one tag: a paragraph that runs onto the next page is one paragraph. Tagging a picture as a
-**Figure** asks for its alternative text right away.
+**Figure** asks for its alternative text right away, and gives the Figure its place on the
+page (its bounding box), as PDF/UA asks.
 - **Show** chooses **All content**, **Untagged content** or **Artifacts**.
 - **Order** chooses **As the file draws it** (the reading order most programs write) or
   **Top to bottom, column by column**, for files that draw their content in another order.
@@ -607,9 +608,12 @@ the empty Logical Structure Tree says so and has a **Tag the text automatically*
 a file with no text at all it offers **Read the text (OCR)** instead). **Tag Text
 Automatically** (also on the Content tab) gives every untagged text a tag:
 
-- lines are found from where the text sits, and neighbouring lines of the same size become
-  one paragraph (**P**);
-- clearly larger text becomes a heading (**H1** for the largest, then **H2**, **H3**);
+- lines are found from where the text sits, a column at a time on pages set in two columns
+  (as the Content list reads them), and neighbouring lines of the same size become one
+  paragraph (**P**);
+- each line takes the Content list's suggestion: larger text becomes a heading (**H1** for
+  the largest, then **H2**, **H3**), and page numbers, running headers and footers, and text
+  set sideways in the margin become artifacts;
 - each field line of a form (a label ending in a colon, or a line of underscores) becomes a
   paragraph of its own, and the blank writing lines become artifacts;
 - words a program wrote in pieces are kept whole;
@@ -640,6 +644,7 @@ the document's title and language in **Settings**. **Undo** takes the whole run 
 | Metadata | **Add PDF/UA identifier** | Writes the PDF/UA marker into the document's metadata. |
 | | **Remove Suspect Flag** | Clears the "tags may be wrong" flag some converters set. |
 | | **Flag as tagged** | Marks the file as a tagged PDF (needed for PDF/UA). |
+| Annotations | **Tag Links** | Puts every link in a Link tag, inside the tag that holds its text and right after that text; a link without a description gets its text. Tag the text first. |
 | Annotations | **Set Contents key of Link annotations** | Gives every link a description taken from its text. |
 | | **Delete Non-Referenced Link Annotations** | Removes links that aren't connected to the tag tree. Asks first. |
 | Navigation | **Add Bookmarks**, **Create Destinations**, **Add Links to Table of Content** | See [Workflow H](#10-workflow-h--bookmarks-destinations-and-links). |
@@ -683,9 +688,10 @@ Destinations tab, click a name to go to its page, and ✕ to delete one you don'
 
 ![Destinations tab](images/dests.png)
 
-**Links:** a link needs a Link tag, and the link itself needs a description. Use
-**Set Contents key of Link annotations** for the description; the checker lists links that
-are missing either. **Reset Zooms** stops links from changing the reader's zoom.
+**Links:** a link needs a Link tag, and the link itself needs a description. Once the text is
+tagged, **Tag Links** (Extras tab) puts every link in a Link tag and gives it its text as the
+description; **Set Contents key of Link annotations** sets descriptions alone. The checker
+lists links that are missing either. **Reset Zooms** stops links from changing the reader's zoom.
 
 **Table of contents:** for a table of contents tagged as TOC with one TOCI per entry,
 **Add Links to Table of Content** gives each entry a working link to its heading. TagCraft
@@ -793,7 +799,7 @@ start with **Content → OCR Text in Images** on all pages, so there is text to 
 4. **Fix Roles** or **Apply Standard Tags** for custom tag names.
 5. Go through the tree from top to bottom: right tag types (H1 before H2, lists as
    L/LI/Lbl/LBody, tables as Table/TR/TH/TD), **alternative text** for every figure.
-6. **Delete Empty Tags**, **Fix Placement**, **Set Tab Order**,
+6. **Delete Empty Tags**, **Fix Placement**, **Tag Links**, **Set Tab Order**,
    **Set Contents key of Link annotations**, **Add Note IDs** if there are notes.
 7. **Add Bookmarks** for longer documents.
 8. **Artifact non-tagged content** to mark everything left over as decoration.

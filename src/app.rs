@@ -1192,6 +1192,9 @@ impl App {
                                 }
                             });
                             group(ui, "Annotations", |ui| {
+                                if ic::big(ui, with(ic::LINK, Badge::Add), "Tag Links", has).on_hover_text("Put every link in a Link tag, inside the tag holding its text (tag the text first)").clicked() {
+                                    self.tool(tools::tag_links);
+                                }
                                 if ic::big(ui, with(ic::LINK, Badge::Edit), "Set Contents key of Link annotations", has).on_hover_text("Give every link annotation a description from its text").clicked() {
                                     self.tool(tools::set_link_contents);
                                 }

@@ -666,6 +666,129 @@ pub fn set_link_contents(d: &mut PdfDoc) -> String {
     format!("Contents set on {n} link annotations.")
 }
 
+/// Puts each link annotation the tag tree doesn't hold into a Link tag, as PDF/UA asks: inside
+/// the tag that holds the text under the link, right after that text. Text marked on its own
+/// that lies wholly under the link moves into the Link with it. A link with no description gets
+/// its text (else its web address) as one. Links over untagged content are left, and counted.
+pub fn tag_links(d: &mut PdfDoc) -> String {
+    use crate::content::Kind;
+    d.snapshot();
+    let held = annot_owners(d);
+    let owners = crate::contentlist::owners(d);
+    let (mut made, mut moved, mut untagged) = (0, 0, 0);
+    for pi in 0..d.pages.len() {
+        let page = d.pages[pi];
+        let annots: Vec<(ObjectId, [f64; 4])> = d.doc.get_dictionary(page).ok().and_then(|pd| pd.get(b"Annots").ok()).map(|a| as_list(&d.doc, a)).unwrap_or_default().into_iter()
+            .filter_map(|a| if let Object::Reference(r) = a { Some(r) } else { None })
+            .filter(|r| !held.contains_key(r))
+            .filter_map(|r| d.doc.get_dictionary(r).ok().filter(|ad| get_name(&d.doc, ad, b"Subtype").as_deref() == Some("Link")).and_then(|ad| ad.get(b"Rect").ok().and_then(|x| rect_of(&d.doc, x))).map(|rect| (r, rect)))
+            .collect();
+        for (aid, r) in annots {
+            let Some(pc) = d.content.get(pi) else { continue };
+            // the text under the link: pieces whose middle height is inside it and that reach into it
+            let under: Vec<usize> = pc.items.iter().enumerate().filter(|(_, it)| {
+                let cy = (it.bbox[1] + it.bbox[3]) / 2.0;
+                it.kind == Kind::Text && !it.text.trim().is_empty() && cy >= r[1] && cy <= r[3] && it.bbox[0] < r[2] && it.bbox[2] > r[0]
+            }).map(|(i, _)| i).collect();
+            let mut words = String::new();
+            for &i in &under {
+                let it = &pc.items[i];
+                let n = it.text.chars().count().max(1) as f64;
+                let w = it.bbox[2] - it.bbox[0];
+                for (k, c) in it.text.chars().enumerate() {
+                    let mid = it.bbox[0] + w * (k as f64 + 0.5) / n;
+                    if mid >= r[0] - 0.5 && mid <= r[2] + 0.5 {
+                        words.push(c);
+                    }
+                }
+                words.push(' ');
+            }
+            let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            let Some((m, owner)) = under.iter().find_map(|i| match pc.items[*i].mcid {
+                Some((None, m)) => owners.get(&(pi, None, m)).map(|o| (m, *o)),
+                _ => None,
+            }) else {
+                untagged += 1;
+                continue;
+            };
+            // marked text wholly under the link goes into it
+            let inside = |b: &[f64; 4]| b[0] >= r[0] - 1.0 && b[2] <= r[2] + 1.0 && (b[1] + b[3]) / 2.0 >= r[1] && (b[1] + b[3]) / 2.0 <= r[3];
+            let mut take: Vec<i64> = under.iter().filter_map(|i| match pc.items[*i].mcid {
+                Some((None, m)) if owners.get(&(pi, None, m)) == Some(&owner) && pc.by_mcid.get(&(None, m)).is_some_and(|v| v.iter().all(|j| inside(&pc.items[*j].bbox))) => Some(m),
+                _ => None,
+            }).collect();
+            take.sort_unstable();
+            take.dedup();
+            let opg = d.doc.get_dictionary(owner).ok().and_then(|x| ref_of(x, b"Pg"));
+            let is = |o: &Object, want: i64| match o {
+                Object::Integer(k) => *k == want && opg == Some(page),
+                Object::Dictionary(x) => get_int(&d.doc, x, b"MCID") == Some(want) && ref_of(x, b"Pg").or(opg) == Some(page) && !x.has(b"Stm"),
+                _ => false,
+            };
+            let kids = d.k_items(owner);
+            let taken: Vec<bool> = kids.iter().map(|o| take.iter().any(|t| is(o, *t))).collect();
+            let Some(at) = kids.iter().position(|o| is(o, m)) else {
+                untagged += 1;
+                continue;
+            };
+            let link = d.new_elem("Link", owner);
+            let mut lk: Vec<Object> = vec![];
+            let mut rest: Vec<Object> = vec![];
+            let mut place = None;
+            for (k, o) in kids.into_iter().enumerate() {
+                if taken[k] {
+                    place.get_or_insert(rest.len());
+                    lk.push(d.explicit(o, opg));
+                } else {
+                    rest.push(o);
+                }
+                if k == at && place.is_none() {
+                    place = Some(rest.len());
+                }
+            }
+            moved += lk.len();
+            let mut objr = Dictionary::new();
+            objr.set("Type", name_obj("OBJR"));
+            objr.set("Obj", Object::Reference(aid));
+            objr.set("Pg", Object::Reference(page));
+            lk.push(Object::Dictionary(objr));
+            d.set_k(link, lk);
+            if let Ok(x) = d.doc.get_dictionary_mut(link) {
+                x.set("Pg", Object::Reference(page));
+            }
+            rest.insert(place.unwrap_or(rest.len()).min(rest.len()), Object::Reference(link));
+            d.set_k(owner, rest);
+            // a description for the link
+            let uri = d.doc.get_dictionary(aid).ok().and_then(|ad| get_dict(&d.doc, ad, b"A")).and_then(|a| get_text(&d.doc, a, b"URI"));
+            if let Ok(ad) = d.doc.get_dictionary_mut(aid) {
+                let empty = match ad.get(b"Contents") {
+                    Ok(Object::String(b, _)) => String::from_utf8_lossy(b).trim().is_empty(),
+                    Ok(_) => false,
+                    Err(_) => true,
+                };
+                if empty {
+                    let label = if words.is_empty() { uri.unwrap_or_else(|| "Link".into()) } else { words.clone() };
+                    ad.set("Contents", text_obj(&label));
+                }
+            }
+            made += 1;
+        }
+    }
+    d.touched();
+    d.rebuild_parent_tree();
+    d.refresh_tree();
+    d.dirty = true;
+    let mut msg = format!("{made} links put in Link tags");
+    if moved > 0 {
+        msg.push_str(&format!(", {moved} pieces of their text with them"));
+    }
+    msg.push('.');
+    if untagged > 0 {
+        msg.push_str(&format!(" {untagged} links are over content that isn't tagged yet: tag it, then run this again."));
+    }
+    msg
+}
+
 pub fn delete_unreferenced_link_annots(d: &mut PdfDoc) -> String {
     d.snapshot();
     let owners = annot_owners(d);

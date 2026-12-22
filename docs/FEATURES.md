@@ -19,7 +19,7 @@ Open, Close, Save, Save as..., Undo, Product Information, License Information, Q
 | | Recognition | Tag Text Automatically, OCR Text in Images |
 | Font | Font | Fix CID to GID Mapping, Edit Unicode Mapping (each font's character codes with the text they read as, to correct) |
 | Extras | Metadata | Add PDF/UA identifier, Remove Suspect Flag, Flag as tagged |
-| | Annotations | Set Contents key of Link annotations, Delete Non-Referenced Link Annotations |
+| | Annotations | Tag Links, Set Contents key of Link annotations, Delete Non-Referenced Link Annotations |
 | | Navigation | Add Bookmarks, Set Tab Order, Create Destinations, Reset Zooms, Add Links to Table of Content |
 | | Accessibility Support Properties | Remove Language Assignments, Remove Alternate Descriptions, Remove Replacement Text, Remove Expansion Text |
 | Viewer | Navigation | Previous, page number, Next (also Page Up / Page Down) |

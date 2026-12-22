@@ -14,7 +14,7 @@ use std::io::{BufRead, Write};
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Tools that need no options, by the name an assistant uses.
-const SIMPLE_TOOLS: [(&str, fn(&mut PdfDoc) -> String, &str); 22] = [
+const SIMPLE_TOOLS: [(&str, fn(&mut PdfDoc) -> String, &str); 23] = [
     ("apply_standard_tags", tools::apply_standard_tags, "Rename custom tags to the standard tag they are role-mapped to"),
     ("remove_all_containers", tools::remove_all_containers, "Unwrap every marked-content container in the page content (cuts content from its tags: only before re-tagging)"),
     ("flag_as_tagged", tools::flag_as_tagged, "Mark the document as a tagged PDF"),
@@ -28,6 +28,7 @@ const SIMPLE_TOOLS: [(&str, fn(&mut PdfDoc) -> String, &str); 22] = [
     ("artifact_untagged_content", tools::artifact_untagged_content, "Mark all untagged page content as artifacts (do this last)"),
     ("remove_artifacts", tools::remove_artifacts, "Turn artifacts back into normal, taggable content"),
     ("set_tab_order", tools::set_tab_order, "Set every page's tab order to follow the structure"),
+    ("tag_links", tools::tag_links, "Put every link annotation in a Link tag, inside the tag holding its text (tag the text first); links without a description get their text"),
     ("set_link_contents", tools::set_link_contents, "Give every link annotation a description from its text"),
     ("delete_unreferenced_link_annotations", tools::delete_unreferenced_link_annots, "Delete link annotations that aren't in the tag tree"),
     ("add_note_ids", tools::add_note_ids, "Give every Note tag a unique ID"),

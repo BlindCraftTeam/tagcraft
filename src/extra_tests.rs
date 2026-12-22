@@ -360,6 +360,12 @@ fn a_chart_drawn_as_a_form_is_one_entry_and_can_be_tagged() {
     let e = Listing::new(&d2, false).pages[0][1].clone();
     assert_eq!((e.what, matches!(e.state, State::Tagged(_))), (What::Drawing(3), true), "still one entry, now tagged");
     assert_eq!(d2.full_text(d2.tree.order.iter().copied().find(|i| d2.tree.nodes[i].s == "Figure").unwrap()), d.full_text(fig));
+    // with its bounding box and placed as a block, as PDF/UA's checks ask
+    let b = d.bbox_attr(fig).expect("a bounding box");
+    assert!((b[0] - 100.0).abs() < 1.0 && (b[2] - 400.0).abs() < 1.0, "{b:?}");
+    assert_eq!(d.attr(fig, "Layout", b"Placement").and_then(|o| name_of(&o)).as_deref(), Some("Block"));
+    let issues = checks::run(&d, Default::default()).issues;
+    assert!(!issues.iter().any(|i| i.elem == Some(fig) && (i.msg.contains("bounding box") || i.msg.contains("use of a \"Figure\""))), "{:?}", issues.iter().filter(|i| i.elem == Some(fig)).map(|i| &i.msg).collect::<Vec<_>>());
     assert!(d.undo());
     assert!(!page_ops_of(&d).contains(&"BDC".to_string()));
 
@@ -391,4 +397,42 @@ fn a_chart_drawn_as_a_form_is_one_entry_and_can_be_tagged() {
     assert_eq!(d2.content[0].items.len(), d.content[0].items.len());
     assert!(d.undo());
     assert_eq!(page_ops_of(&d).iter().filter(|o| *o == "Do").count(), 2);
+}
+
+#[test]
+fn links_go_in_link_tags_inside_their_text() {
+    let mut d = build(
+        vec![("BT /F1 12 Tf 50 700 Td (See the site) Tj ET BT /F1 12 Tf 130 700 Td (example.org) Tj ET", Box::new(font_res))],
+        |doc, _, pages| {
+            let link = |doc: &mut Document, r: [i64; 4], uri: &str| {
+                let a = dict(vec![("Type", name_obj("Action")), ("S", name_obj("URI")), ("URI", Object::string_literal(uri))]);
+                doc.add_object(dict(vec![("Type", name_obj("Annot")), ("Subtype", name_obj("Link")), ("Rect", Object::Array(r.iter().map(|v| Object::Integer(*v)).collect())), ("A", Object::Dictionary(a))]))
+            };
+            let whole = link(doc, [128, 695, 200, 712], "http://example.org");
+            let part = link(doc, [70, 695, 90, 712], "http://example.org/the");
+            if let Ok(p) = doc.get_dictionary_mut(pages[0]) {
+                p.set("Annots", Object::Array(vec![Object::Reference(whole), Object::Reference(part)]));
+            }
+        },
+    );
+    let items: Vec<usize> = (0..d.content[0].items.len()).filter(|i| d.content[0].items[*i].kind == crate::content::Kind::Text).collect();
+    let (p, _) = d.tag_items(0, &items, "P", false, None, crate::model::InsertPos::Inside).unwrap();
+    let p = p.unwrap();
+    let msg = d.one_step(crate::tools::tag_links);
+    assert_eq!(msg, "2 links put in Link tags, 1 pieces of their text with them.");
+    let d = reload(&mut d);
+    let p = d.tree.order.iter().copied().find(|i| d.tree.nodes[i].s == "P").unwrap_or(p);
+    let kids: Vec<String> = d.tree.nodes[&p].kids.iter().map(|k| match k {
+        crate::model::Kid::Elem(e) => format!("{}:{}", d.tree.nodes[e].s, d.full_text(*e)),
+        crate::model::Kid::Mcr { .. } => "text".into(),
+        _ => "other".into(),
+    }).collect();
+    assert_eq!(kids, vec!["text", "Link:", "Link:example.org"], "the first link after the text it is in, the second holding its text");
+    let issues = checks::run(&d, Default::default()).issues;
+    assert!(!issues.iter().any(|i| i.msg.contains("Link") && i.msg.contains("annotation")), "{:?}", issues.iter().map(|i| &i.msg).collect::<Vec<_>>());
+    // descriptions from the text under each link
+    let contents: Vec<String> = d.doc.get_dictionary(d.pages[0]).unwrap().get(b"Annots").map(|a| as_list(&d.doc, a)).unwrap().iter()
+        .filter_map(|a| if let Object::Reference(r) = a { d.doc.get_dictionary(*r).ok().and_then(|ad| get_text(&d.doc, ad, b"Contents")) } else { None }).collect();
+    assert_eq!(contents[0], "example.org");
+    assert!(!contents[1].trim().is_empty(), "{contents:?}");
 }

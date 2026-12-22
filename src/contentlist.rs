@@ -346,7 +346,10 @@ pub fn with_fields(d: &PdfDoc, page: usize, mut es: Vec<Entry>, fields: &[crate:
         let mut f = f.clone();
         f.question = questions.get(&f.field).cloned().flatten();
         let f = &f;
+        // after its label; else after the text on its line before it ("Name: ____" holds the
+        // line the field sits on); else after the last entry above it
         let after = label.as_ref().and_then(|l| es.iter().position(|e| e.what == What::Text && crate::forms::clean_label(&e.text) == *l))
+            .or_else(|| es.iter().rposition(|e| e.what == What::Text && same_line(&e.bbox, &f.rect) && e.bbox[0] <= f.rect[0]))
             .or_else(|| es.iter().rposition(|e| e.what != What::Field && e.bbox[1] >= f.rect[3]));
         let state = match f.owner {
             Some(t) => State::Tagged(t),
@@ -399,7 +402,8 @@ pub fn all_entries(d: &PdfDoc, owners: &HashMap<(usize, Option<ObjectId>, i64), 
 pub fn body_size(d: &PdfDoc) -> f64 {
     let mut counts: HashMap<i64, usize> = HashMap::new();
     for pc in &d.content {
-        for it in pc.items.iter().filter(|it| it.kind == Kind::Text) {
+        // text set sideways (a margin stamp) isn't body text
+        for it in pc.items.iter().filter(|it| it.kind == Kind::Text && !(it.text.trim().chars().count() > 3 && (it.bbox[3] - it.bbox[1]) > 2.0 * (it.bbox[2] - it.bbox[0]))) {
             let n = it.text.chars().filter(|c| !c.is_whitespace()).count();
             if n > 0 {
                 *counts.entry((it.font_size * 2.0).round() as i64).or_default() += n;
@@ -740,18 +744,27 @@ pub fn reading_order_place(d: &PdfDoc, page: usize, item: usize) -> (Option<Obje
 /// the page, crossed by no narrower entry, splits it into two columns; entries wider than a
 /// column (a title, a wide figure) start a new band, and inside a band the left column is read
 /// before the right. Drawn lines and shapes stay at the end. Returns indices into `es`.
-pub fn visual_order(es: &[Entry], page_box: &[f64; 4]) -> Vec<usize> {
+/// The gutter between two columns: the free x nearest the middle of the page with narrow boxes
+/// (under 55% of the page width) on both sides, three or more each. When both sides hold lines
+/// of text (a fifth of the page wide or more, as a rule), a box across counts only with column
+/// text above and below it on both sides: a title, a line of authors or a page number set above
+/// or below the columns doesn't stop them being found. (A form's short answers at the right,
+/// "Yes" and "No", are no column.)
+pub fn gutter(boxes: &[[f64; 4]], page_box: &[f64; 4]) -> Option<f64> {
     let w = (page_box[2] - page_box[0]).max(1.0);
-    let (content, rest): (Vec<usize>, Vec<usize>) = (0..es.len()).partition(|i| !matches!(es[*i].what, What::Shapes(_)));
-    let narrow: Vec<usize> = content.iter().copied().filter(|i| es[*i].bbox[2] - es[*i].bbox[0] < 0.55 * w).collect();
-    // the gutter: the free x nearest the middle with narrow entries on both sides
+    let narrow: Vec<&[f64; 4]> = boxes.iter().filter(|b| b[2] - b[0] < 0.55 * w).collect();
     let mut gutter: Option<f64> = None;
     let mut best = f64::MAX;
     let mut x = page_box[0] + 0.3 * w;
     while x <= page_box[0] + 0.7 * w {
-        let crossed = narrow.iter().any(|i| es[*i].bbox[0] < x && es[*i].bbox[2] > x);
-        let left = narrow.iter().filter(|i| es[**i].bbox[2] <= x).count();
-        let right = narrow.iter().filter(|i| es[**i].bbox[0] >= x).count();
+        let lefts: Vec<&&[f64; 4]> = narrow.iter().filter(|b| b[2] <= x).collect();
+        let rights: Vec<&&[f64; 4]> = narrow.iter().filter(|b| b[0] >= x).collect();
+        let among = |b: &[f64; 4], side: &[&&[f64; 4]]| side.iter().any(|o| o[1] >= b[3]) && side.iter().any(|o| o[3] <= b[1]);
+        let lines = |side: &[&&[f64; 4]]| !side.is_empty() && side.iter().map(|o| o[2] - o[0]).sum::<f64>() / side.len() as f64 >= 0.2 * w;
+        let columns = lines(&lefts) && lines(&rights);
+        let crossed = narrow.iter().any(|b| b[0] < x && b[2] > x && (!columns || (among(b, &lefts) && among(b, &rights))));
+        let left = lefts.len();
+        let right = rights.len();
         let off = (x - (page_box[0] + w / 2.0)).abs();
         if !crossed && left >= 3 && right >= 3 && off < best {
             best = off;
@@ -759,6 +772,12 @@ pub fn visual_order(es: &[Entry], page_box: &[f64; 4]) -> Vec<usize> {
         }
         x += 2.0;
     }
+    gutter
+}
+
+pub fn visual_order(es: &[Entry], page_box: &[f64; 4]) -> Vec<usize> {
+    let (content, rest): (Vec<usize>, Vec<usize>) = (0..es.len()).partition(|i| !matches!(es[*i].what, What::Shapes(_)));
+    let gutter = gutter(&content.iter().map(|i| es[*i].bbox).collect::<Vec<_>>(), page_box);
     let top = |i: &usize| -es[*i].bbox[3];
     let by_top = |v: &mut Vec<usize>| v.sort_by(|a, b| top(a).total_cmp(&top(b)).then(es[*a].bbox[0].total_cmp(&es[*b].bbox[0])));
     let mut out: Vec<usize> = vec![];
@@ -1330,5 +1349,17 @@ mod tests {
         assert_eq!(place_words(&[50.0, 30.0, 150.0, 40.0], &page), "bottom left");
         assert!(unreadable("\u{fffd}\u{fffd} \u{e001}"));
         assert!(!unreadable("Plain words"));
+    }
+
+    #[test]
+    fn a_field_comes_after_the_label_on_its_line() {
+        // "Name: ____" made into a field: the field sits on the label's own line
+        let mut d = crate::tests::paper_form();
+        let l = Listing::new(&d, false);
+        let keys: Vec<(usize, usize)> = l.pages[0].iter().filter(|e| e.what == What::Blank).map(|e| (0, e.items[0])).collect();
+        l.make_fields(&mut d, &keys, true, None, false);
+        let es = &Listing::new(&d, false).pages[0];
+        let at = es.iter().position(|e| e.what == What::Field && e.field.as_ref().and_then(|f| f.tu.clone()).as_deref() == Some("Name")).expect("the Name field");
+        assert!(at > 0 && es[at - 1].what == What::Text && es[at - 1].text.starts_with("Name"), "{:?}", es.iter().map(|e| (e.what, e.text.clone())).collect::<Vec<_>>());
     }
 }

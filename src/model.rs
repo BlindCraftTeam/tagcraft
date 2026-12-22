@@ -833,6 +833,12 @@ impl PdfDoc {
     /// Sets an attribute (owner Table, List, Layout...) of an element; None removes it.
     pub fn set_attr(&mut self, id: ObjectId, owner: &str, key: &str, val: Option<Object>) {
         self.snapshot();
+        self.set_attr_inner(id, owner, key, val);
+        self.touched();
+    }
+
+    /// `set_attr` without an undo step or a tree refresh of its own, for tools.
+    pub(crate) fn set_attr_inner(&mut self, id: ObjectId, owner: &str, key: &str, val: Option<Object>) {
         let doc = &self.doc;
         let Ok(d) = doc.get_dictionary(id) else { return };
         let mut list: Vec<Object> = match d.get(b"A") {
@@ -872,7 +878,21 @@ impl PdfDoc {
                 _ => d.set("A", Object::Array(list)),
             }
         }
-        self.touched();
+    }
+
+    /// A new Figure's or Formula's layout, as PDF/UA's checks ask: its bounding box when it is
+    /// on one page, and Placement Block when it stands among blocks (in a Document, Sect, Div…).
+    pub(crate) fn lay_out(&mut self, id: ObjectId) {
+        let boxes = self.element_boxes(id);
+        if boxes.len() == 1 {
+            let b = boxes.values().next().copied().unwrap();
+            self.set_attr_inner(id, "Layout", "BBox", Some(Object::Array(b.iter().map(|v| Object::Real(*v as f32)).collect())));
+        }
+        let parent = self.tree.nodes.get(&id).and_then(|n| n.parent).and_then(|p| self.tree.nodes.get(&p)).map(|p| p.role().to_string());
+        if parent.is_some_and(|r| crate::checks::GROUPING_TYPES.contains(&r.as_str())) {
+            self.set_attr_inner(id, "Layout", "Placement", Some(name_obj("Block")));
+        }
+        self.refresh_tree();
     }
 
     pub fn set_role_map(&mut self, map: &[(String, String)]) {
@@ -989,6 +1009,9 @@ impl PdfDoc {
         }
         self.refresh_content();
         self.touched();
+        if matches!(s, "Figure" | "Formula") {
+            self.lay_out(id);
+        }
         Ok((Some(id), count))
     }
 

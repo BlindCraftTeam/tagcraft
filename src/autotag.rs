@@ -1,11 +1,14 @@
 //! Tag Text Automatically (a TagCraft addition): for PDFs that have real text but no tags
 //! (typical of "Save as PDF" from a word processor without accessibility options), every
-//! untagged piece of text is given a tag: lines are found from the text's positions,
-//! neighbouring lines of the same size make one paragraph (P), and clearly larger text becomes
-//! a heading (H1, H2, H3 by size). Untagged text that is only blank space (filler such as the
-//! lines of a form) becomes an artifact. Pictures and drawings are left as they are.
+//! untagged piece of text is given a tag: lines are found from the text's positions (a column
+//! at a time on two-column pages, as the Content list finds them), neighbouring lines of the
+//! same size make one paragraph (P), and each line takes the Content list's suggestion: larger
+//! text a heading (H1, H2, H3 by size), and page numbers, running headers and footers and text
+//! set sideways in the margin an artifact. Untagged text that is only blank space (filler such
+//! as the lines of a form) becomes an artifact too. Pictures and drawings are left as they are.
 
 use crate::content::Kind;
+use crate::contentlist::{Listing, Suggest};
 use crate::model::{InsertPos, PdfDoc};
 use crate::util::*;
 use lopdf::content::{Content, Operation};
@@ -15,6 +18,10 @@ use lopdf::{Dictionary, Object, Stream};
 #[derive(Clone, Debug)]
 struct Piece {
     op: usize,
+    /// What the Content list suggests for the entry it is in.
+    hint: Option<Suggest>,
+    /// Its column: 0 across the page (or no columns), 1 left, 2 right.
+    col: u8,
     bbox: [f64; 4],
     size: f64,
     blank: bool,
@@ -26,33 +33,72 @@ impl Piece {
     fn filler(&self) -> bool {
         self.blank && (self.bbox[2] - self.bbox[0]) > 1.5 * self.size.max(1.0)
     }
+    /// Text set sideways, as in a margin stamp (as the Content list tells it).
+    fn sideways(&self) -> bool {
+        self.text.trim().chars().count() > 3 && (self.bbox[3] - self.bbox[1]) > 2.0 * (self.bbox[2] - self.bbox[0])
+    }
 }
 
 /// A line: pieces side by side.
 #[derive(Clone, Debug)]
 struct Line {
+    /// Its place in reading order.
+    id: usize,
+    col: u8,
     pieces: Vec<Piece>,
     top: f64,
     bottom: f64,
     size: f64,
 }
 
-/// Untagged text pieces of a page, in reading order (top to bottom, left to right), as lines.
-fn lines_of(d: &PdfDoc, page: usize) -> Vec<Line> {
+/// Untagged text pieces of a page, in reading order (top to bottom, left to right; on a page in
+/// two columns, the left column before the right between anything set across both), as lines.
+fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> Vec<Line> {
+    let pb = list.boxes[page];
+    let texts: Vec<&crate::contentlist::Entry> = list.pages[page].iter().filter(|e| e.what == crate::contentlist::What::Text).collect();
+    let boxes: Vec<[f64; 4]> = texts.iter().map(|e| e.bbox).collect();
+    let gutter = crate::contentlist::gutter(&boxes, &pb);
+    let hints: std::collections::HashMap<usize, Suggest> = texts.iter().filter(|e| e.state.untagged()).flat_map(|e| {
+        let s = list.suggest(e).0;
+        e.items.iter().map(move |i| (*i, s))
+    }).collect();
+    let col_of = |b: &[f64; 4]| match gutter {
+        Some(g) if b[2] <= g => 1,
+        Some(g) if b[0] >= g => 2,
+        _ => 0,
+    };
     let mut pieces: Vec<Piece> = d.content[page]
         .items
         .iter()
-        .filter(|it| it.kind == Kind::Text && it.mcid.is_none() && !it.in_artifact && it.ops.is_some())
-        .map(|it| Piece { op: it.ops.unwrap().0, bbox: it.bbox, size: it.font_size, blank: it.text.chars().all(|c| c.is_whitespace() || c == '\u{a0}'), text: it.text.clone() })
+        .enumerate()
+        .filter(|(_, it)| it.kind == Kind::Text && it.mcid.is_none() && !it.in_artifact && it.ops.is_some())
+        .map(|(i, it)| Piece { op: it.ops.unwrap().0, hint: hints.get(&i).copied(), col: col_of(&it.bbox), bbox: it.bbox, size: it.font_size, blank: it.text.chars().all(|c| c.is_whitespace() || c == '\u{a0}'), text: it.text.clone() })
         .collect();
     pieces.sort_by(|a, b| b.bbox[3].partial_cmp(&a.bbox[3]).unwrap_or(std::cmp::Ordering::Equal));
+    // a piece at the height of one set across the columns is in that line
+    let across: Vec<[f64; 4]> = pieces.iter().filter(|p| p.col == 0).map(|p| p.bbox).collect();
+    for p in pieces.iter_mut().filter(|p| p.col != 0) {
+        let h = p.bbox[3] - p.bbox[1];
+        if across.iter().any(|b| p.bbox[3].min(b[3]) - p.bbox[1].max(b[1]) > 0.5 * h.min(b[3] - b[1]).max(0.1)) {
+            p.col = 0;
+        }
+    }
+    // what the Content list takes for an artifact (a page number, a running header or footer, a
+    // stamp set sideways) is a line of its own with nothing to read, and becomes an artifact
+    let (sideways, pieces): (Vec<Piece>, Vec<Piece>) = pieces.into_iter().partition(|p| p.sideways() || p.hint == Some(Suggest::Artifact));
+    let stamps: Vec<Line> = sideways.into_iter().map(|mut p| {
+        p.blank = true;
+        Line { id: 0, col: 9, top: p.bbox[3], bottom: p.bbox[1], size: 0.0, pieces: vec![p] }
+    }).collect();
     let mut lines: Vec<Line> = vec![];
     for p in pieces {
         // the same line: the pieces overlap by at least half the smaller height
         let h = p.bbox[3] - p.bbox[1];
         let found = lines.iter_mut().find(|l| {
+            l.col == p.col && {
             let overlap = p.bbox[3].min(l.top) - p.bbox[1].max(l.bottom);
             overlap > 0.5 * h.min(l.top - l.bottom).max(0.1)
+            }
         });
         match found {
             Some(l) => {
@@ -65,7 +111,7 @@ fn lines_of(d: &PdfDoc, page: usize) -> Vec<Line> {
             }
             None => {
                 let size = if p.blank { 0.0 } else { p.size };
-                lines.push(Line { top: p.bbox[3], bottom: p.bbox[1], size, pieces: vec![p] });
+                lines.push(Line { id: 0, col: p.col, top: p.bbox[3], bottom: p.bbox[1], size, pieces: vec![p] });
             }
         }
     }
@@ -73,7 +119,40 @@ fn lines_of(d: &PdfDoc, page: usize) -> Vec<Line> {
         l.pieces.sort_by(|a, b| a.bbox[0].partial_cmp(&b.bbox[0]).unwrap_or(std::cmp::Ordering::Equal));
     }
     lines.sort_by(|a, b| b.top.partial_cmp(&a.top).unwrap_or(std::cmp::Ordering::Equal));
+    if gutter.is_some() {
+        // bands between lines set across both columns: the left column, the right, then the
+        // line across
+        let mut out: Vec<Line> = Vec::with_capacity(lines.len());
+        let mut rest = lines;
+        loop {
+            let wide = rest.iter().position(|l| l.col == 0);
+            let floor = wide.map(|w| rest[w].top).unwrap_or(f64::MIN);
+            for side in [1, 2] {
+                let (band, keep): (Vec<Line>, Vec<Line>) = rest.into_iter().partition(|l| l.col == side && l.top > floor);
+                out.extend(band);
+                rest = keep;
+            }
+            match rest.iter().position(|l| l.col == 0) {
+                Some(w) => out.push(rest.remove(w)),
+                None => {
+                    out.extend(rest);
+                    break;
+                }
+            }
+        }
+        lines = out;
+    }
+    lines.extend(stamps);
+    for (i, l) in lines.iter_mut().enumerate() {
+        l.id = i;
+    }
     lines
+}
+
+/// The operators that only move or style text inside a text object: a run of text-showing
+/// operators split by these can share one marked-content sequence.
+fn positioning(o: &Operation) -> bool {
+    matches!(o.operator.as_str(), "Td" | "TD" | "Tm" | "T*" | "Tf" | "Tc" | "Tw" | "Tz" | "TL" | "Ts" | "Tr" | "g" | "G" | "rg" | "RG" | "k" | "K" | "cs" | "CS" | "sc" | "SC" | "scn" | "SCN" | "gs")
 }
 
 impl Line {
@@ -91,32 +170,6 @@ impl Line {
         let t = self.text();
         let t = t.trim();
         t.contains("__") || t.ends_with(':')
-    }
-}
-
-/// The tag type for each text size: the most common (by pieces) is body text; sizes clearly
-/// above it (a fifth or more) are headings, the largest H1.
-fn roles(lines: &[Line]) -> impl Fn(f64) -> &'static str {
-    let mut counts: Vec<(i64, usize)> = vec![];
-    for l in lines.iter().filter(|l| l.size > 0.0) {
-        let k = (l.size * 2.0).round() as i64;
-        match counts.iter_mut().find(|c| c.0 == k) {
-            Some(c) => c.1 += l.pieces.iter().filter(|p| !p.blank).count(),
-            None => counts.push((k, l.pieces.iter().filter(|p| !p.blank).count())),
-        }
-    }
-    let body = counts.iter().max_by_key(|c| c.1).map(|c| c.0 as f64 / 2.0).unwrap_or(12.0);
-    let mut bigger: Vec<i64> = counts.iter().map(|c| c.0).filter(|k| *k as f64 / 2.0 >= body * 1.2).collect();
-    bigger.sort_by(|a, b| b.cmp(a));
-    move |size: f64| {
-        if size < body * 1.2 {
-            return "P";
-        }
-        match bigger.iter().position(|k| *k == (size * 2.0).round() as i64) {
-            Some(0) => "H1",
-            Some(1) => "H2",
-            _ => "H3",
-        }
     }
 }
 
@@ -173,9 +226,9 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
     let mut heads = 0;
     let mut blanks = 0;
     let mut pages_done = 0;
-    let all: Vec<Vec<Line>> = (0..d.pages.len()).map(|p| lines_of(d, p)).collect();
+    let list = Listing::new(d, false);
+    let all: Vec<Vec<Line>> = (0..d.pages.len()).map(|p| lines_of(d, p, &list)).collect();
     let flat: Vec<Line> = all.iter().flatten().cloned().collect();
-    let role_of = roles(&flat);
     if flat.iter().all(|l| l.pieces.iter().all(|p| p.blank)) {
         return "There is no untagged text to tag.".into();
     }
@@ -199,10 +252,14 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
         let mut paras: Vec<(&'static str, Vec<&Line>)> = vec![];
         let mut prev: Option<&Line> = None;
         for l in lines.iter().filter(|l| l.pieces.iter().any(|p| !p.blank)) {
-            let role = if l.form_field() || l.text().trim().chars().count() > 120 { "P" } else { role_of(l.size) };
+            let heading = l.pieces.iter().find_map(|p| match p.hint {
+                Some(Suggest::Role(r)) if r.starts_with('H') => Some(r),
+                _ => None,
+            });
+            let role = if l.form_field() || l.text().trim().chars().count() > 120 { "P" } else { heading.unwrap_or("P") };
             let h = (l.top - l.bottom).max(1.0);
             let joins = match (prev, paras.last()) {
-                (Some(p), Some((r, _))) => *r == role && role == "P" && !l.field_line() && !p.field_line() && (p.bottom - l.top) < 0.8 * h && (p.size - l.size).abs() < 0.6,
+                (Some(p), Some((r, _))) => *r == role && role == "P" && p.col == l.col && !l.field_line() && !p.field_line() && (p.bottom - l.top) < 0.8 * h && (p.bottom - l.top) > -0.5 * h && (p.size - l.size).abs() < 0.6,
                 _ => false,
             };
             if joins {
@@ -215,7 +272,18 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
         // marked content: each run of neighbouring pieces of a line (as the content stream
         // draws them one after another) gets one MCID, so words split into pieces stay whole;
         // long blank filler becomes an artifact
-        let span_of = |op: usize| span(&ops, op);
+        // a text object holding pieces of other lines (as LaTeX writes a whole block of text in
+        // one) is marked inside, a run at a time; one holding a single line is marked whole
+        let line_of: std::collections::HashMap<usize, usize> = lines.iter().flat_map(|l| l.pieces.iter().map(move |p| (p.op, l.id))).collect();
+        let span_of = |op: usize| {
+            let (s0, e0) = span(&ops, op);
+            let mine = line_of.get(&op);
+            if (s0..=e0).all(|k| line_of.get(&k).is_none_or(|l| Some(l) == mine)) {
+                (s0, e0)
+            } else {
+                (op, op)
+            }
+        };
         // (start, end, mcid or artifact)
         let mut marks: Vec<(usize, usize, Option<i64>)> = vec![];
         let mut plan: Vec<(&'static str, Vec<i64>)> = vec![];
@@ -240,7 +308,7 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                         continue;
                     }
                     run = match run {
-                        Some((rs, re)) if s0 == re + 1 || (s0 >= rs && s0 <= re) => Some((rs, re.max(e0))),
+                        Some((rs, re)) if s0 == re + 1 || (s0 >= rs && s0 <= re) || (s0 > re && ops[re + 1..s0].iter().all(positioning)) => Some((rs, re.max(e0))),
                         Some(_) => {
                             close(&mut run, &mut marks, &mut mcids);
                             Some((s0, e0))
@@ -368,5 +436,40 @@ mod tests {
         assert!(filler.in_artifact, "filler is an artifact");
         let r = crate::checks::run(&d, Default::default());
         assert!(!r.issues.iter().any(|i| i.msg.contains("Text object not tagged")), "untagged text left");
+    }
+
+    #[test]
+    fn a_text_object_in_two_columns_is_tagged_a_column_at_a_time() {
+        // as LaTeX writes it: one text object for a title across the page and two columns
+        let c = "BT /F1 20 Tf 1 0 0 1 60 760 Tm (A Title That Runs Across The Whole Page) Tj \
+                 /F1 10 Tf 1 0 0 1 50 700 Tm (Left column line one) Tj 1 0 0 1 50 688 Tm (left column line two) Tj 1 0 0 1 50 676 Tm (left column line three.) Tj \
+                 1 0 0 1 330 700 Tm (Right column line one) Tj 1 0 0 1 330 688 Tm (right column line two) Tj 1 0 0 1 330 676 Tm (right column line three.) Tj ET";
+        let mut d = crate::measure::build(&[c], None, Some("en-US"));
+        let msg = d.one_step(tag_text);
+        assert!(msg.starts_with("Tagged the text on 1 pages: 3 tags (1 headings, 2 paragraphs)"), "{msg}");
+        let d = PdfDoc::load(d.to_bytes().unwrap(), None).unwrap();
+        let roles: Vec<(String, String)> = d.tree.order.iter().skip(1).map(|i| (d.tree.nodes[i].role().to_string(), d.full_text(*i).split_whitespace().collect::<Vec<_>>().join(" "))).collect();
+        assert_eq!(roles, vec![
+            ("H1".to_string(), "A Title That Runs Across The Whole Page".to_string()),
+            ("P".to_string(), "Left column line one left column line two left column line three.".to_string()),
+            ("P".to_string(), "Right column line one right column line two right column line three.".to_string()),
+        ]);
+        let pc = &d.content[0];
+        assert!(pc.items.iter().filter(|i| i.kind == Kind::Text).all(|i| i.mcid.is_some()), "every line tagged");
+    }
+
+    #[test]
+    fn a_stamp_set_sideways_is_no_heading() {
+        // arXiv's stamp: large text turned a quarter, beside the first column
+        let c = "BT /F1 20 Tf 0 1 -1 0 30 300 Tm (arXiv:1512.03385v1 [cs.CV] 10 Dec 2015) Tj ET \
+                 BT /F1 14 Tf 1 0 0 1 60 760 Tm (The Title) Tj ET \
+                 BT /F1 10 Tf 1 0 0 1 60 700 Tm (Body text one) Tj ET BT /F1 10 Tf 1 0 0 1 60 688 Tm (body text two.) Tj ET";
+        let mut d = crate::measure::build(&[c], None, Some("en-US"));
+        d.one_step(tag_text);
+        let d = PdfDoc::load(d.to_bytes().unwrap(), None).unwrap();
+        let roles: Vec<String> = d.tree.order.iter().skip(1).map(|i| d.tree.nodes[i].role().to_string()).collect();
+        assert_eq!(roles, vec!["H1", "P"]);
+        let stamp = d.content[0].items.iter().find(|i| i.text.starts_with("arXiv")).unwrap();
+        assert!(stamp.in_artifact, "the stamp is an artifact");
     }
 }
