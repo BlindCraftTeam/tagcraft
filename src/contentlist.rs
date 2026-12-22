@@ -1085,14 +1085,14 @@ impl Listing {
 
     /// Where a new tag for the entry with this key belongs: among the entries top to bottom by
     /// column when `by_columns`, else by the file's order.
+    /// Form fields count as the list places them (after their labels), so a label tagged after
+    /// its field is made goes before the field's Form tag.
     pub fn place(&self, d: &PdfDoc, k: (usize, usize), by_columns: bool) -> (Option<ObjectId>, crate::model::InsertPos) {
-        if !by_columns {
-            return reading_order_place(d, k.0, k.1);
-        }
         let mut states = vec![];
         let mut at = 0;
-        for (p, order) in self.visual.iter().enumerate() {
-            for i in order {
+        for (p, es) in self.pages.iter().enumerate() {
+            let order: Vec<usize> = if by_columns { self.visual[p].clone() } else { (0..es.len()).collect() };
+            for i in &order {
                 let e = &self.pages[p][*i];
                 if (e.page, e.items[0]) == k {
                     at = states.len();
@@ -1507,5 +1507,35 @@ mod tests {
         let texts: Vec<String> = es.iter().filter(|e| e.what == What::Text).map(|e| e.text.clone()).collect();
         assert!(texts.iter().any(|t| t.contains("Tomatoes")) && texts.iter().any(|t| t.contains("South")), "the table's cells stay text: {texts:?}");
         assert!(texts.iter().filter(|t| t.as_str() == "Jan").count() == 1, "the grey chart stays as it was listed: {texts:?}");
+    }
+
+    #[test]
+    fn labels_tagged_after_their_fields_are_made_come_before_them() {
+        let order = |d: &PdfDoc| -> Vec<String> {
+            let root = d.tree.roots[0];
+            d.tree.nodes[&root].elem_kids().map(|k| {
+                let n = &d.tree.nodes[&k];
+                if n.role() == "Form" { "Form".to_string() } else { d.full_text(k).split(':').next().unwrap_or("").trim().to_string() }
+            }).collect()
+        };
+        // the fields first, then Tag Text Automatically for the text
+        let mut d = crate::tests::paper_form();
+        let l = Listing::new(&d, false);
+        let keys: Vec<(usize, usize)> = l.pages[0].iter().filter(|e| e.what == What::Blank).map(|e| (0, e.items[0])).collect();
+        l.make_fields(&mut d, &keys, true, None, false);
+        d.one_step(crate::autotag::tag_text);
+        let o = order(&d);
+        assert_eq!(&o[..4], &["Name", "Form", "Address", "Form"], "{o:?}");
+        // the fields first, then a label from the list
+        let mut d = crate::tests::paper_form();
+        let l = Listing::new(&d, false);
+        let keys: Vec<(usize, usize)> = l.pages[0].iter().filter(|e| e.what == What::Blank).map(|e| (0, e.items[0])).collect();
+        l.make_fields(&mut d, &keys, true, None, false);
+        let l = Listing::new(&d, false);
+        let addr = l.pages[0].iter().find(|e| e.what == What::Text && e.text.starts_with("Address")).map(|e| (0, e.items[0])).unwrap();
+        l.tag(&mut d, &[addr], QuickTag::Role("P"), false).unwrap();
+        let o = order(&d);
+        let at = o.iter().position(|t| t == "Address").unwrap();
+        assert_eq!((o[at - 1].as_str(), o[at + 1].as_str()), ("Form", "Form"), "after the Name field, before its own: {o:?}");
     }
 }

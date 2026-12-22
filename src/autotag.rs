@@ -19,6 +19,8 @@ use lopdf::{Dictionary, Object, Stream};
 #[derive(Clone, Debug)]
 struct Piece {
     op: usize,
+    /// Its item on the page.
+    item: usize,
     /// What the Content list suggests for the entry it is in.
     hint: Option<Suggest>,
     /// Its column: 0 across the page (or no columns), 1 left, 2 right.
@@ -75,7 +77,7 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> Vec<Line> {
         .iter()
         .enumerate()
         .filter(|(i, it)| it.kind == Kind::Text && it.mcid.is_none() && !it.in_artifact && it.ops.is_some() && !drawn.contains(i))
-        .map(|(i, it)| Piece { op: it.ops.unwrap().0, hint: hints.get(&i).copied(), col: col_of(&it.bbox), bbox: it.bbox, size: it.font_size, blank: it.text.chars().all(|c| c.is_whitespace() || c == '\u{a0}'), text: it.text.clone() })
+        .map(|(i, it)| Piece { op: it.ops.unwrap().0, item: i, hint: hints.get(&i).copied(), col: col_of(&it.bbox), bbox: it.bbox, size: it.font_size, blank: it.text.chars().all(|c| c.is_whitespace() || c == '\u{a0}'), text: it.text.clone() })
         .collect();
     pieces.sort_by(|a, b| b.bbox[3].partial_cmp(&a.bbox[3]).unwrap_or(std::cmp::Ordering::Equal));
     // a piece at the height of one set across the columns is in that line
@@ -244,6 +246,7 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
             id
         }
     };
+    let mut placed: Option<((Option<lopdf::ObjectId>, InsertPos), lopdf::ObjectId)> = None;
     for (page, lines) in all.into_iter().enumerate() {
         if lines.is_empty() {
             continue;
@@ -289,7 +292,8 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
         };
         // (start, end, mcid or artifact)
         let mut marks: Vec<(usize, usize, Option<i64>)> = vec![];
-        let mut plan: Vec<(&'static str, Vec<i64>)> = vec![];
+        // (role, MCIDs, its first item)
+        let mut plan: Vec<(&'static str, Vec<i64>, usize)> = vec![];
         for (role, ls) in &paras {
             let mut mcids = vec![];
             for l in ls {
@@ -321,7 +325,7 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 }
                 close(&mut run, &mut marks, &mut mcids);
             }
-            plan.push((role, mcids));
+            plan.push((role, mcids, ls[0].pieces[0].item));
         }
         for l in lines.iter().filter(|l| l.pieces.iter().all(|p| p.blank)) {
             for p in &l.pieces {
@@ -352,7 +356,7 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 Some(m) => {
                     let mut props = Dictionary::new();
                     props.set("MCID", Object::Integer(*m));
-                    let role = plan.iter().find(|(_, ms)| ms.contains(m)).map(|x| x.0).unwrap_or("P");
+                    let role = plan.iter().find(|(_, ms, _)| ms.contains(m)).map(|x| x.0).unwrap_or("P");
                     ops.insert(*s0, Operation::new("BDC", vec![name_obj(role), Object::Dictionary(props)]));
                 }
                 None => {
@@ -363,7 +367,7 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
         }
         // MCIDs that were given up are taken out of their tags
         let kept: std::collections::HashSet<i64> = clean.iter().filter_map(|m| m.2).collect();
-        for (_, ms) in plan.iter_mut() {
+        for (_, ms, _) in plan.iter_mut() {
             ms.retain(|m| kept.contains(m));
         }
         let Ok(bytes) = (Content { operations: ops }).encode() else { continue };
@@ -373,11 +377,23 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
         if let Ok(pd) = d.doc.get_dictionary_mut(page_id) {
             pd.set("Contents", Object::Reference(sid));
         }
-        for (role, mcids) in plan {
+        for (role, mcids, first) in plan {
             if mcids.is_empty() {
                 continue;
             }
-            let id = d.insert_inner(Some(container), InsertPos::Inside, role);
+            // where the Content list places it among what is tagged already (a form's fields
+            // included); paragraphs that go to the same place keep their order
+            let key = list.pages[page].iter().find(|e| e.items.contains(&first)).map(|e| (page, e.items[0]));
+            let anchor = key.map(|k| list.place(d, k, false)).unwrap_or((None, InsertPos::Inside));
+            let (tgt, pos) = match placed {
+                Some((a, last)) if a == anchor => (Some(last), InsertPos::After),
+                _ => match anchor {
+                    (Some(t), p) => (Some(t), p),
+                    (None, _) => (Some(container), InsertPos::Inside),
+                },
+            };
+            let id = d.insert_inner(tgt, pos, role);
+            placed = Some((anchor, id));
             if let Ok(e) = d.doc.get_dictionary_mut(id) {
                 e.set("Pg", Object::Reference(page_id));
                 e.set("K", Object::Array(mcids.into_iter().map(Object::Integer).collect()));
