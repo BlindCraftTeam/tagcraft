@@ -419,7 +419,7 @@ fn links_go_in_link_tags_inside_their_text() {
     let (p, _) = d.tag_items(0, &items, "P", false, None, crate::model::InsertPos::Inside).unwrap();
     let p = p.unwrap();
     let msg = d.one_step(crate::tools::tag_links);
-    assert_eq!(msg, "2 links put in Link tags, 1 pieces of their text with them.");
+    assert_eq!(msg, "2 links put in Link tags, 1 piece of their text with them.");
     let d = reload(&mut d);
     let p = d.tree.order.iter().copied().find(|i| d.tree.nodes[i].s == "P").unwrap_or(p);
     let kids: Vec<String> = d.tree.nodes[&p].kids.iter().map(|k| match k {

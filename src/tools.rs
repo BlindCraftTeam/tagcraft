@@ -712,7 +712,9 @@ pub fn tag_links(d: &mut PdfDoc) -> String {
                 }
                 words.push(' ');
             }
+            // the words, without the comma or bracket the link's box also covers ("22 ," is "22")
             let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            let words = words.trim_matches(|c: char| c.is_whitespace() || ",;[]()".contains(c)).to_string();
             let Some((m, owner)) = under.iter().find_map(|i| match pc.items[*i].mcid {
                 Some((None, m)) => owners.get(&(pi, None, m)).map(|o| (m, *o)),
                 _ => None,
@@ -793,9 +795,9 @@ pub fn tag_links(d: &mut PdfDoc) -> String {
     d.rebuild_parent_tree();
     d.refresh_tree();
     d.dirty = true;
-    let mut msg = format!("{made} links put in Link tags");
+    let mut msg = format!("{made} link{} put in Link tags", if made == 1 { "" } else { "s" });
     if moved > 0 {
-        msg.push_str(&format!(", {moved} pieces of their text with them"));
+        msg.push_str(&format!(", {moved} piece{} of their text with them", if moved == 1 { "" } else { "s" }));
     }
     msg.push('.');
     if untagged > 0 {
