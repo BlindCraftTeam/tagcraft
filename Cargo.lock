@@ -3655,6 +3655,7 @@ dependencies = [
  "image",
  "lopdf",
  "pulldown-cmark",
+ "read-fonts 0.46.0",
  "rfd",
  "serde_json",
  "ureq",

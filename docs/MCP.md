@@ -90,6 +90,7 @@ In `claude_desktop_config.json`, write the path with double backslashes
 | `delete_empty_tags`, `insert_spaces`, `link_table_of_contents`, `create_bookmarks` | The tools that have options in the window, with sensible defaults. |
 | `ocr` | Reads the text in scanned pages and pictures of text with the built-in Tesseract engine: `scope` page / all / figures, `language` (Tesseract code, default from the document language), `mode` tags (invisible tagged text, the picture becomes an artifact) or alt (the Figure's alternative text), `read_again` to replace an untagged text layer a scanner left. English is built in; other languages have to be downloaded in the window first. |
 | `list_fonts`, `set_unicode_mapping` | See and correct what a font's characters read as. |
+| `find_fonts`, `embed_fonts` | The fonts used without being embedded, whether each is installed, and the installed fonts that could stand in for it, best fit first; then embed the font itself, or one the user chooses in its place. |
 | `undo` | Undo the last change. |
 | `save_pdf` | Save (to the same file, or to a new path). |
 

@@ -84,6 +84,7 @@ pub const MESSAGE_CAPTIONS: &[(&str, &str)] = &[
     ("First heading is not on the first level", "First heading level"),
     ("Font not embedded", "Font embedding"),
     ("Glyph names in non-symbolic TrueType not listed in Adobe Glyph List", "Glyph names in non-symbolic TrueType font"),
+    ("Glyph widths in the font dictionary and the embedded font program differ", "Glyph widths in the font and its font program"),
     ("Headings are present without bookmarks (document outline)", "Presence of bookmarks (document outline) if there are headings"),
     ("IANA-defined registrations are not recommended for document language metadata", "Correctness of language attribute"),
     ("ID entry in \"Note\" structure element is not unique", "Unique\" ID\" entries in Note structure elements"),

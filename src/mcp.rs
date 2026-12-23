@@ -62,13 +62,13 @@ fn keep_regular_form(d: &mut PdfDoc) -> String {
 }
 
 /// Tools that only read: the Content list worked out for them stays good.
-const READ_ONLY: [&str; 8] = ["document_info", "check", "list_tags", "get_tag", "reading_order", "list_fonts", "list_content", "save_pdf"];
+const READ_ONLY: [&str; 9] = ["document_info", "check", "list_tags", "get_tag", "reading_order", "list_fonts", "find_fonts", "list_content", "save_pdf"];
 /// Tools that keep the Content list up to date themselves.
 const CONTENT_TOOLS: [&str; 4] = ["tag_content", "name_field", "name_all_fields", "make_fields"];
 /// Tools after which list_content's ids still name the same content: tagging and naming don't
 /// renumber the page's items. Every other change may (OCR and Insert Spaces add text, make_fields
 /// turns blanks into fields, Undo can take any of them back), so ids have to be listed again.
-const KEEP_IDS: [&str; 14] = ["document_info", "check", "list_tags", "get_tag", "reading_order", "list_fonts", "list_content", "save_pdf", "tag_content", "name_field", "name_all_fields", "set_tag_property", "set_tag_type", "set_table_cell"];
+const KEEP_IDS: [&str; 16] = ["document_info", "check", "list_tags", "get_tag", "reading_order", "list_fonts", "find_fonts", "embed_fonts", "list_content", "save_pdf", "tag_content", "name_field", "name_all_fields", "set_tag_property", "set_tag_type", "set_table_cell"];
 
 /// An entry's id as the content tools show it: "page:item", the page counted from 1.
 fn show_key(k: (usize, usize)) -> String {
@@ -225,6 +225,8 @@ fn tool_list() -> Value {
         json!({"name": "create_bookmarks", "description": "Create bookmarks from headings H1 to the given level (existing bookmarks are replaced).", "inputSchema": {"type": "object", "properties": {"levels": {"type": "integer", "description": "1-6, default 6"}}}}),
         json!({"name": "list_fonts", "description": "Each font the pages use, with its character codes and the Unicode text each reads as (null: no mapping).", "inputSchema": {"type": "object", "properties": {"only_unmapped": {"type": "boolean"}}}}),
         json!({"name": "set_unicode_mapping", "description": "Correct what a font's character codes read as. mappings: code in hex (as list_fonts shows) -> text.", "inputSchema": {"type": "object", "properties": {"font_id": {"type": "string"}, "mappings": {"type": "object", "additionalProperties": {"type": "string"}}}, "required": ["font_id", "mappings"]}}),
+        json!({"name": "find_fonts", "description": "The fonts the pages use without embedding them (the checker's \"Font not embedded\"), each with the font on this computer that has its name (null: not installed, so the user installs it or picks one in its place) and the installed fonts that could stand in for it, best fit first: how many of the characters used they lack, and how many are a different width (a font whose widths match keeps the text where it is).", "inputSchema": {"type": "object", "properties": {"search": {"type": "string", "description": "Offer only installed fonts whose name contains this"}, "font_id": {"type": "string", "description": "Only this font"}}}}),
+        json!({"name": "embed_fonts", "description": "Embed fonts the pages use from the fonts on this computer, cut down to the characters the PDF can show; the PDF's widths are kept. Without fonts: each font that is installed under its own name. fonts: font_id (from find_fonts) -> the installed font to embed, by the name find_fonts gives (its own or one in its place; \"\" leaves it). Ask the user before putting another font in a font's place. One undo step.", "inputSchema": {"type": "object", "properties": {"fonts": {"type": "object", "additionalProperties": {"type": "string"}}}}}),
         json!({"name": "undo", "description": "Undo the last change.", "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "save_pdf", "description": "Save the document (to `path`, an absolute path; to the opened file when omitted).", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}}),
     ];
@@ -839,6 +841,63 @@ impl Server {
                     .collect();
                 Ok(Value::Array(fonts).to_string())
             }
+            "find_fonts" => {
+                use crate::fontembed as fe;
+                let d = self.doc()?;
+                let faces = fe::installed();
+                let only = match args.get("font_id") {
+                    Some(v) if !v.is_null() => Some(parse_id(v)?),
+                    _ => None,
+                };
+                let search = args["search"].as_str().unwrap_or("");
+                let list: Vec<Value> = fe::needs(d)
+                    .iter()
+                    .filter(|n| only.map(|o| o == n.id).unwrap_or(true))
+                    .map(|n| {
+                        let own = fe::find(faces, n.plain_name());
+                        let installed = own.map(|i| {
+                            let f = &faces[i];
+                            let fit = fe::Loaded::light(f).map(|l| fe::fit(n, f, &l).words(n));
+                            json!({"name": f.label(), "file": f.path.display().to_string(), "embedding_allowed": f.not_allowed().is_none(), "fit": fit})
+                        });
+                        let offered: Vec<Value> = if n.problem.is_some() {
+                            vec![]
+                        } else {
+                            fe::suggest(n, faces, search, 8).into_iter().filter(|(i, _)| Some(*i) != own).map(|(i, f)| json!({"name": faces[i].label(), "fit": f.words(n), "exact": f.exact()})).collect()
+                        };
+                        let kind = match n.kind {
+                            fe::Kind::Identity => "Type0",
+                            fe::Kind::Simple { symbolic: true } => "symbolic",
+                            fe::Kind::Simple { symbolic: false } => "simple",
+                        };
+                        json!({"font_id": show_id(n.id), "name": n.plain_name(), "kind": kind, "characters_used": n.used.len(), "form_field_font": n.whole, "installed": installed, "cannot_embed": n.problem, "could_stand_in": offered})
+                    })
+                    .collect();
+                Ok(if list.is_empty() { "Every font the pages use is embedded already.".into() } else { Value::Array(list).to_string() })
+            }
+            "embed_fonts" => {
+                use crate::fontembed as fe;
+                let faces = fe::installed();
+                let d = self.doc()?;
+                let needs = fe::needs(d);
+                let mut choices = fe::default_choices(&needs, faces);
+                if let Some(map) = args["fonts"].as_object() {
+                    for (k, v) in map {
+                        let id = parse_id(&json!(k))?;
+                        if !needs.iter().any(|n| n.id == id) {
+                            return Err(format!("{k} isn't a font find_fonts lists"));
+                        }
+                        let name = v.as_str().unwrap_or("");
+                        if name.trim().is_empty() {
+                            choices.insert(id, None);
+                            continue;
+                        }
+                        let i = fe::find(faces, name).ok_or(format!("No installed font is called {name}: find_fonts lists the ones there are."))?;
+                        choices.insert(id, Some(i));
+                    }
+                }
+                Ok(fe::embed(d, &choices, faces))
+            }
             "set_unicode_mapping" => {
                 let fid = parse_id(&args["font_id"])?;
                 let map = args["mappings"].as_object().ok_or("mappings must be an object of hex code -> text")?;
@@ -964,6 +1023,17 @@ mod tests {
         assert!(err && t.contains("open_pdf"));
         let (t, err) = call(&mut s, 4, "open_pdf", json!({"path": input.to_str().unwrap()}));
         assert!(!err, "{t}");
+        // fonts: whatever this computer has installed, each unembedded font is listed with an id,
+        // and a font id find_fonts doesn't list is refused
+        let (t, err) = call(&mut s, 40, "find_fonts", json!({}));
+        assert!(!err, "{t}");
+        if let Ok(Value::Array(list)) = serde_json::from_str::<Value>(&t) {
+            assert!(list.iter().all(|f| f["font_id"].is_string() && f["name"].is_string() && f["could_stand_in"].is_array()), "{t}");
+        } else {
+            assert_eq!(t, "Every font the pages use is embedded already.");
+        }
+        let (t, err) = call(&mut s, 41, "embed_fonts", json!({"fonts": {"99999 0": "Arial"}}));
+        assert!(err && t.contains("isn't a font find_fonts lists"), "{t}");
         let (before, _) = call(&mut s, 5, "check", json!({"sets": ["pdfua"]}));
         assert!(before.contains("Alternative text missing for \"Figure\""), "{before}");
         let (tags, _) = call(&mut s, 6, "list_tags", json!({}));

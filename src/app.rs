@@ -33,6 +33,7 @@ It is built with these open-source parts, each under its own licence:\n\
 - egui and eframe (user interface): MIT or Apache-2.0\n\
 - lopdf (reading and writing PDF files): MIT\n\
 - hayro (drawing PDF pages, standard font widths): Apache-2.0 or MIT\n\
+- read-fonts (reading installed fonts for Embed Fonts): MIT or Apache-2.0\n\
 - Phosphor Icons (toolbar icons): MIT\n\
 - Tesseract OCR 5.5.4, built in, with its English language file and GlyphLessFont: Apache-2.0\n\
 - Leptonica 1.87.0 (image library used by Tesseract): BSD 2-clause\n\
@@ -119,6 +120,10 @@ enum Dialog {
     /// TOCI, its text, chosen heading, already linked, include
     LinkToc { rows: Vec<(ObjectId, String, Option<ObjectId>, bool, bool)>, heads: Vec<(ObjectId, String)> },
     Unicode { fonts: Vec<crate::extra::FontCodes>, sel: usize, edits: BTreeMap<u32, String>, only_unmapped: bool },
+    /// Embed Fonts: the fonts used without being embedded, the installed font each gets (None:
+    /// left as it is), the font looked at, the search text, and the fonts offered for it
+    /// (installed font, how it fits) with the font and search they were found for.
+    EmbedFonts { needs: Vec<crate::fontembed::Need>, choices: crate::fontembed::Choices, sel: usize, search: String, offered: Vec<(usize, String)>, offered_for: Option<(usize, String)> },
     /// Alternative text for a Figure just tagged.
     AltText { id: ObjectId, text: String },
     /// A form field's name for screen readers, and whether it is required (the Content list
@@ -233,6 +238,9 @@ pub struct App {
     /// The control that last had focus outside a dialog (a click or a screen reader's action can
     /// clear focus before the dialog it opens appears).
     last_focus: Option<egui::Id>,
+    /// The control focused while no drop-down list was open: where focus goes back to when a
+    /// choice in a list closes it.
+    focus_outside_popup: Option<egui::Id>,
     /// Focus to give back after a dialog closed, and for how many more frames to ask.
     focus_back: Option<(egui::Id, u8)>,
     /// The tag tree's one Tab stop: the row that last had focus.
@@ -478,6 +486,7 @@ impl App {
             dialog_frames: 0,
             dialog_back: None,
             last_focus: None,
+            focus_outside_popup: None,
             focus_back: None,
             tree_stop: None,
             check_stop: None,
@@ -578,6 +587,10 @@ impl App {
                 "viewer" => self.ribbon = RibbonTab::Viewer,
                 "font" => self.ribbon = RibbonTab::Font,
                 "spaces" => self.dialog = Some(Dialog::InsertSpaces { opt: crate::spaces::SpaceOptions::default() }),
+                "embedfonts" => {
+                    self.ribbon = RibbonTab::Font;
+                    self.open_embed_fonts();
+                }
                 "unicode" => {
                     if let Some(d) = &self.doc {
                         let fonts = crate::extra::fonts_and_codes(d);
@@ -1159,6 +1172,9 @@ impl App {
                         }
                         RibbonTab::Font => {
                             group(ui, "Font", |ui| {
+                                if ic::big(ui, with(ic::TEXT_AA, Badge::Add), "Embed Fonts", has).on_hover_text("Embed the fonts the pages use without carrying them, from the fonts on this computer").clicked() {
+                                    self.open_embed_fonts();
+                                }
                                 if ic::big(ui, with(ic::TEXT_AA, Badge::Fix), "Fix CID to GID Mapping", has).on_hover_text("Give embedded Type 2 CID fonts the CIDToGIDMap PDF/UA requires").clicked() {
                                     self.tool(crate::extra::fix_cid_to_gid);
                                 }
@@ -1469,6 +1485,18 @@ impl App {
             let msg = d.one_step(f);
             self.changed(msg);
         }
+    }
+
+    fn open_embed_fonts(&mut self) {
+        let Some(d) = &self.doc else { return };
+        let needs = crate::fontembed::needs(d);
+        self.dialog = Some(if needs.is_empty() {
+            Dialog::Message { title: "Embed Fonts".into(), text: "Every font the pages use is embedded already.".into() }
+        } else {
+            let faces = crate::fontembed::installed();
+            let choices = crate::fontembed::default_choices(&needs, faces);
+            Dialog::EmbedFonts { needs, choices, sel: 0, search: String::new(), offered: vec![], offered_for: None }
+        });
     }
 
     fn open_fix_roles(&mut self) {
@@ -2226,10 +2254,10 @@ impl App {
             let mut s = n.s.clone();
             let cb = egui::ComboBox::from_id_salt("stype").selected_text(&s).width(170.0).show_ui(ui, |ui| {
                 for t in STANDARD_TYPES {
-                    ui.selectable_value(&mut s, t.to_string(), *t);
+                    choose(ui, &mut s, t.to_string(), *t);
                 }
                 for (a, _) in &d.tree.role_map {
-                    ui.selectable_value(&mut s, a.clone(), a.as_str());
+                    choose(ui, &mut s, a.clone(), a.as_str());
                 }
             });
             name_widget(ui, &cb.response, "Structure Type");
@@ -2280,9 +2308,9 @@ impl App {
             let cur = d.attr(id, "Layout", b"Placement").and_then(|o| name_of(&o)).unwrap_or_default();
             let mut v = cur.clone();
             let cb = egui::ComboBox::from_id_salt("placement").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut v, String::new(), "(none)");
+                choose(ui, &mut v, String::new(), "(none)");
                 for p in ["Block", "Inline", "Before", "Start", "End"] {
-                    ui.selectable_value(&mut v, p.to_string(), p);
+                    choose(ui, &mut v, p.to_string(), p);
                 }
             });
             name_widget(ui, &cb.response, "Placement");
@@ -2294,9 +2322,9 @@ impl App {
             let cur = d.attr(id, "Layout", b"WritingMode").and_then(|o| name_of(&o)).unwrap_or_default();
             let mut v = cur.clone();
             let cb = egui::ComboBox::from_id_salt("wmode").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut v, String::new(), "(none)");
+                choose(ui, &mut v, String::new(), "(none)");
                 for p in ["LrTb", "RlTb", "TbRl"] {
-                    ui.selectable_value(&mut v, p.to_string(), p);
+                    choose(ui, &mut v, p.to_string(), p);
                 }
             });
             name_widget(ui, &cb.response, "Writing Mode");
@@ -2338,9 +2366,9 @@ impl App {
                     let cur = d.attr(id, "Table", b"Scope").and_then(|o| name_of(&o)).unwrap_or_default();
                     let mut v = cur.clone();
                     let cb = egui::ComboBox::from_id_salt("scope").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut v, String::new(), "(none)");
+                        choose(ui, &mut v, String::new(), "(none)");
                         for p in ["Row", "Column", "Both"] {
-                            ui.selectable_value(&mut v, p.to_string(), p);
+                            choose(ui, &mut v, p.to_string(), p);
                         }
                     });
                     name_widget(ui, &cb.response, "Scope");
@@ -2385,9 +2413,9 @@ impl App {
             ui.horizontal(|ui| {
                 caption(ui, "Numbering");
                 let cb = egui::ComboBox::from_id_salt("numbering").selected_text(if v.is_empty() { "(none)".to_string() } else { v.clone() }).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut v, String::new(), "(none)");
+                    choose(ui, &mut v, String::new(), "(none)");
                     for p in ["None", "Disc", "Circle", "Square", "Decimal", "UpperRoman", "LowerRoman", "UpperAlpha", "LowerAlpha"] {
-                        ui.selectable_value(&mut v, p.to_string(), p);
+                        choose(ui, &mut v, p.to_string(), p);
                     }
                 });
                 name_widget(ui, &cb.response, "Numbering");
@@ -2456,7 +2484,7 @@ impl App {
                 name_widget(ui, &r, "Structure type");
                 let cb = egui::ComboBox::from_id_salt(("role", i)).selected_text(b.as_str()).width(110.0).show_ui(ui, |ui| {
                     for t in STANDARD_TYPES {
-                        ui.selectable_value(b, t.to_string(), *t);
+                        choose(ui, b, t.to_string(), *t);
                     }
                 });
                 name_widget(ui, &cb.response, format!("Role for {a}"));
@@ -2558,8 +2586,8 @@ impl App {
             caption(ui, "Display in window title");
             let mut v = ddt;
             let cb = egui::ComboBox::from_id_salt("ddt").selected_text(if v { "Document title" } else { "File name" }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut v, false, "File name");
-                ui.selectable_value(&mut v, true, "Document title");
+                choose(ui, &mut v, false, "File name");
+                choose(ui, &mut v, true, "Document title");
             });
             name_widget(ui, &cb.response, "Display in window title");
             if v != ddt {
@@ -2579,7 +2607,7 @@ impl App {
             };
             let cb = egui::ComboBox::from_id_salt("pagemode").selected_text(label(&v)).show_ui(ui, |ui| {
                 for m in ["UseNone", "UseOutlines", "UseThumbs", "UseOC", "UseAttachments"] {
-                    ui.selectable_value(&mut v, m.to_string(), label(m));
+                    choose(ui, &mut v, m.to_string(), label(m));
                 }
             });
             name_widget(ui, &cb.response, "Navigation Tab");
@@ -2592,7 +2620,7 @@ impl App {
             let mut v = cur.clone();
             let cb = egui::ComboBox::from_id_salt("layout").selected_text(&v).show_ui(ui, |ui| {
                 for m in ["SinglePage", "OneColumn", "TwoColumnLeft", "TwoColumnRight", "TwoPageLeft", "TwoPageRight"] {
-                    ui.selectable_value(&mut v, m.to_string(), m);
+                    choose(ui, &mut v, m.to_string(), m);
                 }
             });
             name_widget(ui, &cb.response, "Page Layout");
@@ -2735,10 +2763,10 @@ impl App {
             caption(ui, "Show");
             let mut f = self.clist.filter;
             let cb = egui::ComboBox::from_id_salt("clist-filter").selected_text(names[f as usize]).show_ui(ui, |ui| {
-                ui.selectable_value(&mut f, ClistFilter::All, names[0]);
-                ui.selectable_value(&mut f, ClistFilter::Untagged, names[1]);
-                ui.selectable_value(&mut f, ClistFilter::Artifacts, names[2]);
-                ui.selectable_value(&mut f, ClistFilter::Fields, names[3]);
+                choose(ui, &mut f, ClistFilter::All, names[0]);
+                choose(ui, &mut f, ClistFilter::Untagged, names[1]);
+                choose(ui, &mut f, ClistFilter::Artifacts, names[2]);
+                choose(ui, &mut f, ClistFilter::Fields, names[3]);
             });
             name_widget(ui, &cb.response, "Show");
             self.clist.filter = f;
@@ -2748,8 +2776,8 @@ impl App {
             let orders = ["As the file draws it", "Top to bottom, column by column"];
             let mut b = usize::from(self.clist.by_columns);
             let cb = egui::ComboBox::from_id_salt("clist-order").selected_text(orders[b]).show_ui(ui, |ui| {
-                ui.selectable_value(&mut b, 0, orders[0]);
-                ui.selectable_value(&mut b, 1, orders[1]);
+                choose(ui, &mut b, 0, orders[0]);
+                choose(ui, &mut b, 1, orders[1]);
             });
             name_widget(ui, &cb.response, "Order");
             self.clist.by_columns = b == 1;
@@ -3867,8 +3895,8 @@ impl App {
                 let l = if self.check_opts.contrast { "With Contrast" } else { "Without Contrast" };
                 ui.add_enabled_ui(self.check_opts.wcag, |ui| {
                     let cb = egui::ComboBox::from_id_salt("contrast").selected_text(l).width(120.0).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.check_opts.contrast, true, "With Contrast");
-                        ui.selectable_value(&mut self.check_opts.contrast, false, "Without Contrast");
+                        choose(ui, &mut self.check_opts.contrast, true, "With Contrast");
+                        choose(ui, &mut self.check_opts.contrast, false, "Without Contrast");
                     });
                     name_widget(ui, &cb.response, "Contrast check");
                 });
@@ -4166,6 +4194,7 @@ impl App {
             Dialog::Table { .. } => "Table".into(),
             Dialog::LinkToc { .. } => "Add Links to Table of Content".into(),
             Dialog::Unicode { .. } => "Edit Unicode Mapping".into(),
+            Dialog::EmbedFonts { .. } => "Embed Fonts".into(),
         };
         // A modal dialog (the window behind can't be reached), named by its heading. When it
         // opens, focus goes to its first control; Escape closes it like Cancel; when it closes,
@@ -4308,7 +4337,7 @@ impl App {
                             ui.label(a.as_str());
                             let cb = egui::ComboBox::from_id_salt(("fr", i)).selected_text(if b.is_empty() { "(choose)" } else { b.as_str() }).show_ui(ui, |ui| {
                                 for t in STANDARD_TYPES {
-                                    ui.selectable_value(b, t.to_string(), *t);
+                                    choose(ui, b, t.to_string(), *t);
                                 }
                             });
                             name_widget(ui, &cb.response, format!("Role for {a}"));
@@ -4407,6 +4436,7 @@ impl App {
                                                     let cb = egui::ComboBox::from_id_salt(("scope", ri, ci)).selected_text(if scope.is_empty() { "no scope" } else { scope.as_str() }).width(70.0).show_ui(ui, |ui| {
                                                         for v in ["Column", "Row", "Both"] {
                                                             if ui.selectable_label(scope == v, v).clicked() {
+                                                                chosen(ui);
                                                                 ops.push((*c, None, Some(v)));
                                                             }
                                                         }
@@ -4500,7 +4530,7 @@ impl App {
                                 let shown = format!("{} ({lang})", crate::ocr::language_name(lang));
                                 let r = egui::ComboBox::from_id_salt("ocrlang").selected_text(shown).width(240.0).show_ui(ui, |ui| {
                                     for (c, _) in langs.iter() {
-                                        ui.selectable_value(lang, c.clone(), format!("{} ({c})", crate::ocr::language_name(c)));
+                                        choose(ui, lang, c.clone(), format!("{} ({c})", crate::ocr::language_name(c)));
                                     }
                                 });
                                 r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "OCR language"));
@@ -4516,7 +4546,7 @@ impl App {
                                 ui.horizontal(|ui| {
                                     let r = egui::ComboBox::from_id_salt("ocrget").selected_text(crate::ocr::language_name(get)).width(180.0).show_ui(ui, |ui| {
                                         for (c, n) in &missing {
-                                            ui.selectable_value(get, c.to_string(), *n);
+                                            choose(ui, get, c.to_string(), *n);
                                         }
                                     });
                                     r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Language to download"));
@@ -4574,6 +4604,7 @@ impl App {
                                 let cb = egui::ComboBox::from_id_salt(("tochead", i)).selected_text(cur).width(260.0).show_ui(ui, |ui| {
                                     for h in heads.iter() {
                                         if ui.selectable_label(*target == Some(h.0), short(&h.1, 60)).clicked() {
+                                            chosen(ui);
                                             *target = Some(h.0);
                                             if !*linked {
                                                 *on = true;
@@ -4602,7 +4633,7 @@ impl App {
                         let before = *sel;
                         egui::ComboBox::from_id_salt("ufont").selected_text(names.get(*sel).cloned().unwrap_or_default()).width(420.0).show_ui(ui, |ui| {
                             for (i, n) in names.iter().enumerate() {
-                                ui.selectable_value(sel, i, n);
+                                choose(ui, sel, i, n);
                             }
                         }).response.labelled_by(l.id);
                         if *sel != before {
@@ -4640,6 +4671,109 @@ impl App {
                         let changes: Vec<(u32, String)> = edits.iter().filter(|(_, t)| !t.is_empty()).map(|(c, t)| (*c, t.clone())).collect();
                         if let (Some(f), Some(d)) = (fonts.get(*sel), self.doc.as_mut()) {
                             let msg = if changes.is_empty() { "No codes were changed.".to_string() } else { crate::extra::set_unicode(d, f.id, &changes) };
+                            self.changed(msg);
+                            self.run_checks();
+                        }
+                    }
+                }
+                Dialog::EmbedFonts { needs, choices, sel, search, offered, offered_for } => {
+                    use crate::fontembed as fe;
+                    let faces = fe::installed();
+                    ui.label("These fonts are used without being embedded, so a reader's computer shows other fonts in their place. Each one is embedded from the fonts on this computer: the font itself when it's installed, or a font you choose in its place.");
+                    let line = |n: &fe::Need, c: Option<usize>| -> String {
+                        let own = fe::find(faces, n.plain_name());
+                        let what = match (c, &n.problem) {
+                            (_, Some(p)) => format!("can't be embedded: {p}"),
+                            (Some(i), _) if own == Some(i) => "embed it, found on this computer".to_string(),
+                            (Some(i), _) => format!("embed {} in its place", faces[i].label()),
+                            (None, _) if own.is_some() => "leave it as it is".to_string(),
+                            (None, _) => "not on this computer".to_string(),
+                        };
+                        format!("{}: {what}", n.plain_name())
+                    };
+                    ui.horizontal(|ui| {
+                        let l = caption(ui, "Font:");
+                        let names: Vec<String> = needs.iter().map(|n| line(n, choices.get(&n.id).copied().flatten())).collect();
+                        egui::ComboBox::from_id_salt("efont").selected_text(names.get(*sel).cloned().unwrap_or_default()).width(520.0).show_ui(ui, |ui| {
+                            for (i, n) in names.iter().enumerate() {
+                                choose(ui, sel, i, n);
+                            }
+                        }).response.labelled_by(l.id);
+                    });
+                    if let Some(n) = needs.get(*sel) {
+                        let shown = if n.used.len() == 1 { "1 character".to_string() } else { format!("{} characters", n.used.len()) };
+                        let whole = if n.whole { " Form fields type with it, so it's embedded whole." } else { "" };
+                        ui.label(format!("The pages show {shown} in it.{whole}"));
+                        let own = fe::find(faces, n.plain_name());
+                        if let Some(p) = &n.problem {
+                            ui.label(format!("TagCraft can't embed it: {p}."));
+                        } else {
+                            match own {
+                                Some(i) => match faces[i].not_allowed() {
+                                    Some(why) => ui.label(format!("{} is on this computer, but {why}. Choose a font to use in its place.", faces[i].label())),
+                                    None => ui.label(format!("On this computer: {}, in {}.", faces[i].label(), faces[i].path.display())),
+                                },
+                                None => ui.label(format!("{} isn't on this computer. Install it and open Embed Fonts again, or choose a font to use in its place.", n.plain_name())),
+                            };
+                            ui.horizontal(|ui| {
+                                let l = caption(ui, "Search the installed fonts:");
+                                ui.add(egui::TextEdit::singleline(search).desired_width(240.0)).labelled_by(l.id);
+                            });
+                            let key = (*sel, search.trim().to_string());
+                            if offered_for.as_ref() != Some(&key) {
+                                *offered = vec![];
+                                if let Some(i) = own.filter(|i| faces[*i].not_allowed().is_none()) {
+                                    if key.1.is_empty() || fe::key(&faces[i].label()).contains(&fe::key(&key.1)) {
+                                        if let Some(l) = fe::Loaded::light(&faces[i]) {
+                                            offered.push((i, format!("the font itself, {}", fe::fit(n, &faces[i], &l).words(n))));
+                                        }
+                                    }
+                                }
+                                for (i, f) in fe::suggest(n, faces, &key.1, 15) {
+                                    if Some(i) != own {
+                                        offered.push((i, f.words(n)));
+                                    }
+                                }
+                                *offered_for = Some(key);
+                            }
+                            let cur = choices.get(&n.id).copied().flatten();
+                            let text = |c: Option<usize>| -> String {
+                                match c {
+                                    None => "Don't embed it".into(),
+                                    Some(i) => match offered.iter().find(|o| o.0 == i) {
+                                        Some(o) => format!("{}: {}", faces[i].label(), o.1),
+                                        None => faces[i].label(),
+                                    },
+                                }
+                            };
+                            let mut v = cur;
+                            ui.horizontal(|ui| {
+                                let l = caption(ui, "Embed with:");
+                                egui::ComboBox::from_id_salt("eface").selected_text(text(cur)).width(520.0).show_ui(ui, |ui| {
+                                    choose(ui, &mut v, None, "Don't embed it");
+                                    if let Some(c) = cur.filter(|c| !offered.iter().any(|o| o.0 == *c)) {
+                                        choose(ui, &mut v, Some(c), faces[c].label());
+                                    }
+                                    for (i, w) in offered.iter() {
+                                        choose(ui, &mut v, Some(*i), format!("{}: {w}", faces[*i].label()));
+                                    }
+                                }).response.labelled_by(l.id);
+                            });
+                            if v != cur {
+                                choices.insert(n.id, v);
+                            }
+                            if offered.is_empty() {
+                                ui.label(if search.trim().is_empty() { "No installed font fits it." } else { "No installed font with that name fits it." });
+                            } else {
+                                ui.label(RichText::new("Fonts are listed best fit first: a font whose widths match keeps the text exactly where it is.").small());
+                            }
+                        }
+                    }
+                    let count = needs.iter().filter(|n| choices.get(&n.id).copied().flatten().is_some()).count();
+                    ui.label(format!("{count} of {} {} will be embedded.", needs.len(), if needs.len() == 1 { "font" } else { "fonts" }));
+                    if ok_cancel(ui, &mut keep) {
+                        if let Some(d) = self.doc.as_mut() {
+                            let msg = fe::embed(d, choices, faces);
                             self.changed(msg);
                             self.run_checks();
                         }
@@ -5284,6 +5418,26 @@ fn heading_info(ui: &egui::Ui, r: &egui::Response, text: &str, level: usize) {
     });
 }
 
+/// One choice in a drop-down list. Choosing it closes the list, with Enter or Space as with a
+/// click (egui closes a list only on mouse clicks).
+fn choose<V: PartialEq>(ui: &mut egui::Ui, cur: &mut V, v: V, text: impl Into<egui::WidgetText>) -> egui::Response {
+    let r = ui.selectable_value(cur, v, text);
+    if r.clicked() {
+        chosen(ui);
+    }
+    r
+}
+
+/// Memory key: a choice closed a drop-down list this frame (focus goes back to its button).
+const CHOSEN: &str = "tagcraft-chosen";
+
+/// Closes the drop-down list a choice was made in, and sends focus back to its button.
+fn chosen(ui: &mut egui::Ui) {
+    ui.close();
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(CHOSEN), true));
+    ui.ctx().request_repaint();
+}
+
 fn ok_cancel(ui: &mut egui::Ui, keep: &mut bool) -> bool {
     let mut ok = false;
     ui.add_space(6.0);
@@ -5304,11 +5458,11 @@ fn type_picker(ui: &mut egui::Ui, s: &mut String, d: Option<&PdfDoc>) {
         ui.label("Structure type");
         let cb = egui::ComboBox::from_id_salt("typepick").selected_text(s.as_str()).width(150.0).show_ui(ui, |ui| {
             for t in STANDARD_TYPES {
-                ui.selectable_value(s, t.to_string(), *t);
+                choose(ui, s, t.to_string(), *t);
             }
             if let Some(d) = d {
                 for (a, _) in &d.tree.role_map {
-                    ui.selectable_value(s, a.clone(), a.as_str());
+                    choose(ui, s, a.clone(), a.as_str());
                 }
             }
         });
@@ -5359,6 +5513,16 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // a choice made in a drop-down list closed it: focus goes back to the list's button
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(CHOSEN))).unwrap_or(false) {
+            if let Some(f) = self.focus_outside_popup {
+                ctx.memory_mut(|m| m.request_focus(f));
+            }
+        } else if !egui::Popup::is_any_open(&ctx) {
+            if let Some(f) = ctx.memory(|m| m.focused()) {
+                self.focus_outside_popup = Some(f);
+            }
+        }
         if self.dialog.is_none() {
             if let Some(f) = ctx.memory(|m| m.focused()) {
                 self.last_focus = Some(f);

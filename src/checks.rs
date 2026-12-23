@@ -912,9 +912,10 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
 
     // Fonts
     let g = "Fonts";
-    for ch in ["Embedded fonts", "Font encodings", "Unicode mapping"] {
+    for ch in ["Embedded fonts", "Font encodings", "Unicode mapping", "Glyph widths"] {
         c.ran(CheckSet::PdfUa, g, ch);
     }
+    let used_codes = crate::fontembed::used_codes(d);
     let mut seen_fonts = HashSet::new();
     for (pi, page) in d.pages.iter().enumerate() {
         let res = crate::content::page_resources(doc, *page);
@@ -928,6 +929,13 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
             }
             let name = get_name(doc, &fd, b"BaseFont").unwrap_or_else(|| "(unnamed)".into());
             check_font(&mut c, &fd, &name, pi);
+            // the widths the text is laid out with agree with the embedded font's own
+            if let Some(codes) = fid.and_then(|i| used_codes.get(&i)) {
+                if let Some(off) = crate::fontembed::width_mismatches(doc, &fd, codes).filter(|v| !v.is_empty()) {
+                    let n = off.len();
+                    c.ua(g, "Glyph widths", Sev::Fail, format!("Glyph widths in the font dictionary and the embedded font program differ ({name}: {n} {})", if n == 1 { "character" } else { "characters" }), None, Some(pi));
+                }
+            }
         }
     }
 

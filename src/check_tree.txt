@@ -17,6 +17,7 @@ PDF/UA
       Encoding entry in non-symbolic TrueType font
       Encoding of symbolic TrueType fonts
       Glyph names in non-symbolic TrueType font
+      Glyph widths in the font and its font program
     Content
       Tagged content and artifacts
       Artifacts inside tagged content
@@ -172,6 +173,7 @@ WCAG
         Glyph names in non-symbolic TrueType font
         Font embedding
         Encoding of symbolic TrueType fonts
+        Glyph widths in the font and its font program
       1.3.2 Meaningful Sequence
       1.3.3 Sensory Characteristics
       1.3.4 Orientation

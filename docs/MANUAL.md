@@ -644,10 +644,34 @@ the document's title and language in **Settings**. **Undo** takes the whole run 
 
 | Button | What it does |
 |---|---|
+| **Embed Fonts** | Embeds the fonts the pages use without carrying them (the checker reports each as *Font not embedded*), so every reader sees the same letters. See below. |
 | **Fix CID to GID Mapping** | Repairs a font setting PDF/UA requires for one kind of embedded font (the checker reports it as *Invalid "CIDToGIDMap" entry*). |
 | **Edit Unicode Mapping** | When a screen reader reads gibberish or nothing for some text, the font is missing its "this code means this letter" table. Pick the font (the list says how many codes have no mapping), tick **Show only codes without a Unicode mapping**, and type the right letter for each code; **Used in** shows where each code appears. **OK** writes the corrections into the font. |
 
 ![Edit Unicode Mapping dialog](images/unicode.png)
+
+#### Embed Fonts
+
+A PDF can name a font without carrying it. Then each reader's computer shows a font of its own
+in its place, and PDF/UA doesn't allow that. **Embed Fonts** looks for each of these fonts on
+your computer by the name the PDF gives it, and embeds it from there.
+
+![Embed Fonts dialog](images/embedfonts.png)
+
+- **Font** lists the fonts that aren't embedded, each with what will happen to it: found on
+  this computer, embedded in its place, or not on this computer.
+- Under it, TagCraft says how many characters the pages show in the font, and where the font
+  is on your computer, or that it isn't installed. Install a missing font and open Embed Fonts
+  again, or choose a font to use in its place.
+- **Search the installed fonts** narrows the **Embed with** list to fonts whose name contains
+  what you type.
+- **Embed with** offers the font itself first when it's installed, then the installed fonts
+  that fit best, each with how it fits: *widths match all 49 characters used* keeps the text
+  exactly where it is; a font whose widths differ spaces the letters unevenly, and the checker
+  reports it (*Glyph widths … differ*). **Don't embed it** leaves the font as it is.
+- **OK** embeds the chosen fonts. Each is cut down to the letters the PDF can show; a font
+  form fields type with is embedded whole, so new text typed into a field has its letters. A
+  font whose licence doesn't allow embedding is never offered. **Undo** takes it all back.
 
 ### Extras tab
 
