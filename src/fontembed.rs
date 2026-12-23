@@ -272,8 +272,8 @@ pub fn find(faces: &[Face], pdf_name: &str) -> Option<usize> {
 pub enum Kind {
     /// Type 1 or TrueType, one byte a character.
     Simple { symbolic: bool },
-    /// Type 0 with Identity-H or Identity-V: two-byte codes that are glyph numbers.
-    Identity,
+    /// Type 0: codes read through its character map (its Encoding) to CIDs.
+    Cid,
 }
 
 /// One character code the font has to show.
@@ -285,6 +285,8 @@ pub struct Want {
     pub ch: Option<char>,
     /// The width the PDF lays it out with (1/1000 em).
     pub width: Option<f64>,
+    /// A Type 0 font's CID for the code, from its character map.
+    pub cid: Option<u32>,
 }
 
 /// A font the PDF uses without carrying it.
@@ -305,11 +307,26 @@ pub struct Need {
     pub whole: bool,
     /// Why TagCraft can't embed this font, if it can't.
     pub problem: Option<String>,
+    /// A Type 0 font for vertical writing.
+    pub vertical: bool,
+    /// A Type 0 font's character collection: Japan1, GB1, CNS1, Korea1, Identity…
+    pub ordering: Option<String>,
 }
 
 impl Need {
     pub fn plain_name(&self) -> &str {
         strip_subset(&self.name)
+    }
+
+    /// Whether a code counts for how well a face fits: one the pages show, or, for a font only
+    /// form fields type with, any it encodes.
+    pub fn counts(&self, code: &u32) -> bool {
+        self.used.contains(code) || (self.used.is_empty() && self.whole)
+    }
+
+    /// The name to show: a vertical font says so (it often shares its name with a horizontal one).
+    pub fn label(&self) -> String {
+        if self.vertical { format!("{}, vertical writing", self.plain_name()) } else { self.plain_name().to_string() }
     }
 }
 
@@ -333,6 +350,13 @@ fn name_char(n: &str) -> Option<char> {
 
 /// The glyph name each code of a simple font stands for: its base encoding, then Differences.
 fn encoding_names(doc: &lopdf::Document, fd: &Dictionary, truetype: bool) -> Vec<Option<String>> {
+    encoding_names_over(doc, fd, truetype, true)
+}
+
+/// The glyph name the encoding gives each code. `assume_base`: with no base encoding named,
+/// start from Standard (WinAnsi for TrueType); otherwise those codes are None, for an embedded
+/// Type 1 font's own built-in encoding to give.
+fn encoding_names_over(doc: &lopdf::Document, fd: &Dictionary, truetype: bool, assume_base: bool) -> Vec<Option<String>> {
     let base_name = match get(doc, fd, b"Encoding") {
         Some(Object::Name(n)) => Some(String::from_utf8_lossy(n).into_owned()),
         Some(Object::Dictionary(e)) => get_name(doc, e, b"BaseEncoding"),
@@ -343,6 +367,7 @@ fn encoding_names(doc: &lopdf::Document, fd: &Dictionary, truetype: bool) -> Vec
         Some("WinAnsiEncoding") => from(&crate::std14::WIN_ANSI),
         Some("MacRomanEncoding") => (0..256).map(|c| mac_roman(c).and_then(char_name)).collect(),
         Some("StandardEncoding") => from(&crate::std14::STANDARD),
+        _ if !assume_base => vec![None; 256],
         _ if truetype => from(&crate::std14::WIN_ANSI),
         _ => from(&crate::std14::STANDARD),
     };
@@ -387,39 +412,162 @@ fn is_embedded(doc: &lopdf::Document, fd: &Dictionary) -> bool {
     descriptor_of(doc, fd).map(|x| x.has(b"FontFile") || x.has(b"FontFile2") || x.has(b"FontFile3")).unwrap_or(false)
 }
 
+/// A Type 0 font's character map (its Encoding): splits the strings the text shows into codes
+/// and gives each code's CID. Adobe's predefined maps come with hayro-cmap.
+pub(crate) struct Cmap {
+    map: hayro_cmap::CMap,
+    identity: bool,
+}
+
+impl Cmap {
+    pub(crate) fn vertical(&self) -> bool {
+        self.map.metadata().writing_mode == Some(hayro_cmap::WritingMode::Vertical)
+    }
+}
+
+impl Cmap {
+    /// The codes in a string, as a reader splits them.
+    pub(crate) fn codes(&self, b: &[u8]) -> Vec<u32> {
+        if self.identity {
+            return b.chunks(2).filter(|p| p.len() == 2).map(|p| u16::from_be_bytes([p[0], p[1]]) as u32).collect();
+        }
+        let mut out = vec![];
+        let mut i = 0;
+        while i < b.len() {
+            let mut code = 0u32;
+            let mut took = 1;
+            let mut found = None;
+            for n in 0..4.min(b.len() - i) {
+                code = code << 8 | b[i + n] as u32;
+                if self.map.lookup_cid_code(code, n as u8 + 1).is_some() {
+                    found = Some(code);
+                    took = n + 1;
+                    break;
+                }
+            }
+            out.push(found.unwrap_or(b[i] as u32));
+            i += took;
+        }
+        out
+    }
+
+    /// A code's CID.
+    pub(crate) fn cid(&self, code: u32) -> Option<u32> {
+        if self.identity {
+            return Some(code);
+        }
+        (1..=4u8).find_map(|n| self.map.lookup_cid_code(code, n))
+    }
+}
+
+/// A Type 0 font's character map, if TagCraft can read it.
+pub(crate) fn cid_cmap(doc: &lopdf::Document, fd: &Dictionary) -> Option<Cmap> {
+    match get(doc, fd, b"Encoding") {
+        Some(Object::Name(n)) if n == b"Identity-H" => Some(Cmap { map: hayro_cmap::CMap::identity_h(), identity: true }),
+        Some(Object::Name(n)) if n == b"Identity-V" => Some(Cmap { map: hayro_cmap::CMap::identity_v(), identity: true }),
+        Some(Object::Name(n)) => {
+            let data = hayro_cmap::load_embedded(hayro_cmap::CMapName::from_bytes(n))?;
+            Some(Cmap { map: hayro_cmap::CMap::parse(data, hayro_cmap::load_embedded)?, identity: false })
+        }
+        Some(Object::Stream(s)) => {
+            let data = s.decompressed_content().unwrap_or_else(|_| s.content.clone());
+            Some(Cmap { map: hayro_cmap::CMap::parse(&data, hayro_cmap::load_embedded)?, identity: false })
+        }
+        _ => None,
+    }
+}
+
+/// The character collection a Type 0 font's map is for (Registry, Ordering, Supplement): an
+/// embedded map's own CIDSystemInfo, or a predefined one's (from Adobe's maps). None for
+/// Identity-H and Identity-V, which go with any collection.
+pub(crate) fn cmap_system_info(doc: &lopdf::Document, fd: &Dictionary) -> Option<(Option<String>, Option<String>, Option<i64>)> {
+    match get(doc, fd, b"Encoding") {
+        Some(Object::Name(n)) if n == b"Identity-H" || n == b"Identity-V" => None,
+        Some(Object::Name(_)) => {
+            let cc = cid_cmap(doc, fd).and_then(|m| m.map.metadata().character_collection.clone());
+            let Some(cc) = cc else { return Some((None, None, None)) };
+            let (r, o) = match &cc.family {
+                hayro_cmap::CidFamily::AdobeJapan1 => ("Adobe".to_string(), "Japan1".to_string()),
+                hayro_cmap::CidFamily::AdobeGB1 => ("Adobe".into(), "GB1".into()),
+                hayro_cmap::CidFamily::AdobeCNS1 => ("Adobe".into(), "CNS1".into()),
+                hayro_cmap::CidFamily::AdobeKorea1 => ("Adobe".into(), "Korea1".into()),
+                hayro_cmap::CidFamily::AdobeIdentity => ("Adobe".into(), "Identity".into()),
+                hayro_cmap::CidFamily::Custom { registry, ordering } => (String::from_utf8_lossy(registry).into_owned(), String::from_utf8_lossy(ordering).into_owned()),
+            };
+            Some((Some(r), Some(o), Some(cc.supplement as i64)))
+        }
+        Some(Object::Stream(st)) => {
+            let csi = get_dict(doc, &st.dict, b"CIDSystemInfo");
+            Some((csi.and_then(|c| get_text(doc, c, b"Registry")), csi.and_then(|c| get_text(doc, c, b"Ordering")), csi.and_then(|c| get_int(doc, c, b"Supplement"))))
+        }
+        _ => Some((None, None, None)),
+    }
+}
+
+/// The text of each CID in a CID font's character collection (Adobe-Japan1, -GB1, -CNS1,
+/// -Korea1), from Adobe's maps: for fonts without a ToUnicode.
+fn collection_text(doc: &lopdf::Document, cid_font: &Dictionary) -> Option<hayro_cmap::CMap> {
+    let csi = get_dict(doc, cid_font, b"CIDSystemInfo")?;
+    let (r, o) = (get_text(doc, csi, b"Registry")?, get_text(doc, csi, b"Ordering")?);
+    let name = hayro_cmap::CidFamily::from_registry_ordering(r.as_bytes(), o.as_bytes()).ucs2_cmap()?;
+    hayro_cmap::CMap::parse(hayro_cmap::load_embedded(name)?, hayro_cmap::load_embedded)
+}
+
+fn cid_char(m: &hayro_cmap::CMap, cid: u32) -> Option<char> {
+    match m.lookup_bf_string(cid) {
+        Some(hayro_cmap::BfString::Char(c)) => Some(c),
+        Some(hayro_cmap::BfString::String(t)) => {
+            let mut it = t.chars();
+            it.next().filter(|_| it.next().is_none())
+        }
+        None => None,
+    }
+}
+
 /// Every font the content selects, with the character codes it shows: on the pages, in the
 /// forms they paint (which take the page's fonts when they have none of their own), and in
-/// every other form XObject (annotation appearances among them).
+/// every other form XObject (annotation appearances among them). Invisible text (text render
+/// mode 3, as OCR layers are) isn't counted: it isn't drawn, so PDF/UA doesn't need its font
+/// embedded. A font selected but showing no visible text has no codes.
 pub(crate) fn used_codes(d: &PdfDoc) -> HashMap<ObjectId, BTreeSet<u32>> {
-    fn run(doc: &lopdf::Document, data: &[u8], res: &Dictionary, out: &mut HashMap<ObjectId, BTreeSet<u32>>, depth: usize) {
+    type Maps = HashMap<ObjectId, Option<std::rc::Rc<Cmap>>>;
+    fn run(doc: &lopdf::Document, data: &[u8], res: &Dictionary, out: &mut HashMap<ObjectId, BTreeSet<u32>>, maps: &mut Maps, depth: usize) {
         let Ok(c) = Content::decode(data) else { return };
         let fonts = get_dict(doc, res, b"Font");
-        let mut cur: Option<(ObjectId, bool)> = None;
+        // the font, and its character map when it's a Type 0 font
+        let mut cur: Option<(ObjectId, Option<std::rc::Rc<Cmap>>)> = None;
+        let mut mode = 0i64;
         let mut stack = vec![];
         for op in &c.operations {
             match op.operator.as_str() {
-                "q" => stack.push(cur),
-                "Q" => cur = stack.pop().unwrap_or(None),
+                "q" => stack.push((cur.clone(), mode)),
+                "Q" => (cur, mode) = stack.pop().unwrap_or((None, 0)),
+                "Tr" => mode = op.operands.first().and_then(|o| o.as_i64().ok()).unwrap_or(0),
                 "Tf" => {
                     cur = op.operands.first().and_then(|n| if let Object::Name(n) = n { Some(n) } else { None }).and_then(|n| fonts.and_then(|f| f.get(n).ok())).and_then(|o| if let Object::Reference(r) = o { Some(*r) } else { None }).map(|id| {
-                        let two = doc.get_dictionary(id).ok().map(|x| get_name(doc, x, b"Subtype").as_deref() == Some("Type0")).unwrap_or(false);
-                        (id, two)
+                        let map = maps
+                            .entry(id)
+                            .or_insert_with(|| {
+                                let fd = doc.get_dictionary(id).ok()?;
+                                if get_name(doc, fd, b"Subtype").as_deref() != Some("Type0") {
+                                    return None;
+                                }
+                                // a map TagCraft can't read: two bytes a code
+                                Some(std::rc::Rc::new(cid_cmap(doc, fd).unwrap_or(Cmap { map: hayro_cmap::CMap::identity_h(), identity: true })))
+                            })
+                            .clone();
+                        (id, map)
                     });
                     if let Some((id, _)) = cur {
                         out.entry(id).or_default();
                     }
                 }
-                "Tj" | "TJ" | "'" | "\"" => {
-                    let Some((id, two)) = cur else { continue };
-                    let set = out.entry(id).or_default();
-                    let mut add = |b: &Vec<u8>| {
-                        if two {
-                            for p in b.chunks(2).filter(|p| p.len() == 2) {
-                                set.insert(u16::from_be_bytes([p[0], p[1]]) as u32);
-                            }
-                        } else {
-                            set.extend(b.iter().map(|c| *c as u32));
-                        }
+                "Tj" | "TJ" | "'" | "\"" if mode != 3 => {
+                    let Some((id, map)) = &cur else { continue };
+                    let set = out.entry(*id).or_default();
+                    let mut add = |b: &Vec<u8>| match map {
+                        Some(m) => set.extend(m.codes(b)),
+                        None => set.extend(b.iter().map(|c| *c as u32)),
                     };
                     for o in &op.operands {
                         match o {
@@ -435,7 +583,7 @@ pub(crate) fn used_codes(d: &PdfDoc) -> HashMap<ObjectId, BTreeSet<u32>> {
                         if get_name(doc, &s.dict, b"Subtype").as_deref() == Some("Form") {
                             let fres = get_dict(doc, &s.dict, b"Resources").cloned().unwrap_or_else(|| res.clone());
                             let data = s.decompressed_content().unwrap_or_else(|_| s.content.clone());
-                            run(doc, &data, &fres, out, depth + 1);
+                            run(doc, &data, &fres, out, maps, depth + 1);
                         }
                     }
                 }
@@ -445,9 +593,10 @@ pub(crate) fn used_codes(d: &PdfDoc) -> HashMap<ObjectId, BTreeSet<u32>> {
     }
     let doc = &d.doc;
     let mut out: HashMap<ObjectId, BTreeSet<u32>> = HashMap::new();
+    let mut maps = Maps::new();
     for pg in &d.pages {
         let res = crate::content::page_resources(doc, *pg);
-        run(doc, &doc.get_page_content(*pg), &res, &mut out, 0);
+        run(doc, &doc.get_page_content(*pg), &res, &mut out, &mut maps, 0);
     }
     for o in doc.objects.values() {
         let Object::Stream(s) = o else { continue };
@@ -456,7 +605,7 @@ pub(crate) fn used_codes(d: &PdfDoc) -> HashMap<ObjectId, BTreeSet<u32>> {
         }
         if let Some(res) = get_dict(doc, &s.dict, b"Resources") {
             let data = s.decompressed_content().unwrap_or_else(|_| s.content.clone());
-            run(doc, &data, res, &mut out, 6);
+            run(doc, &data, res, &mut out, &mut maps, 6);
         }
     }
     out
@@ -494,11 +643,12 @@ pub fn needs(d: &PdfDoc) -> Vec<Need> {
         if !matches!(sub.as_str(), "Type1" | "MMType1" | "TrueType" | "Type0") || is_embedded(doc, fd) {
             continue;
         }
-        if !used.contains_key(id) && !fields.contains(id) {
+        if used.get(id).map(|c| c.is_empty()).unwrap_or(true) && !fields.contains(id) {
             continue;
         }
         let codes = used.get(id).cloned().unwrap_or_default();
-        let name = get_name(doc, fd, b"BaseFont").unwrap_or_else(|| "(unnamed)".into());
+        // a Type 0 font goes by its CID font's name (its own adds the map's: "MS-Mincho-90ms-RKSJ-H")
+        let name = if sub == "Type0" { descendant(doc, fd).and_then(|c| get_name(doc, &c, b"BaseFont")) } else { None }.or_else(|| get_name(doc, fd, b"BaseFont")).unwrap_or_else(|| "(unnamed)".into());
         let desc = descriptor_of(doc, fd);
         let flags = desc.as_ref().and_then(|x| get_int(doc, x, b"Flags")).unwrap_or(0);
         let fi = font_info(doc, fd);
@@ -506,19 +656,23 @@ pub fn needs(d: &PdfDoc) -> Vec<Need> {
         let std = std14_symbolic(&lower);
         let mut problem = None;
         let mut wants = BTreeMap::new();
+        let mut vertical = false;
+        let ordering = if sub == "Type0" { descendant(doc, fd).and_then(|c| get_dict(doc, &c, b"CIDSystemInfo").and_then(|s| get_text(doc, s, b"Ordering"))) } else { None };
         let kind = if sub == "Type0" {
-            let enc = get_name(doc, fd, b"Encoding").unwrap_or_default();
-            let cid_sub = descendant(doc, fd).and_then(|c| get_name(doc, &c, b"Subtype")).unwrap_or_default();
-            if !matches!(enc.as_str(), "Identity-H" | "Identity-V") {
-                problem = Some(format!("it's a CID font with the {} character map, which TagCraft can't match to an installed font", if enc.is_empty() { "embedded".to_string() } else { enc }));
-            } else if cid_sub != "CIDFontType2" {
-                problem = Some("it's a CID font of PostScript outlines numbered by character ID, which TagCraft can't match to an installed font".into());
+            let cmap = cid_cmap(doc, fd);
+            vertical = cmap.as_ref().map(|m| m.vertical()).unwrap_or(false);
+            if cmap.is_none() {
+                let enc = get_name(doc, fd, b"Encoding").map(|e| format!("its character map ({e})")).unwrap_or_else(|| "its character map".into());
+                problem = Some(format!("TagCraft can't read {enc}"));
             }
+            let coll = descendant(doc, fd).and_then(|c| collection_text(doc, &c));
             for c in &codes {
-                let ch = fi.to_unicode.get(c).and_then(|t| { let mut it = t.chars(); let f = it.next(); if it.next().is_none() { f } else { None } });
-                wants.insert(*c, Want { name: None, ch, width: Some(fi.widths.get(c).copied().unwrap_or(fi.default_w)) });
+                let cid = cmap.as_ref().and_then(|m| m.cid(*c));
+                let ch = fi.to_unicode.get(c).and_then(|t| { let mut it = t.chars(); let f = it.next(); if it.next().is_none() { f } else { None } }).or_else(|| coll.as_ref().zip(cid).and_then(|(m, cid)| cid_char(m, cid)));
+                let width = cid.map(|cid| fi.widths.get(&cid).copied().unwrap_or(fi.default_w));
+                wants.insert(*c, Want { name: None, ch, width, cid });
             }
-            Kind::Identity
+            Kind::Cid
         } else {
             let truetype = sub == "TrueType";
             let symbolic = std || (flags & 4 != 0 && flags & 32 == 0 && !fd.has(b"Encoding")) || (truetype && !fd.has(b"Encoding") && flags & 32 == 0);
@@ -526,7 +680,7 @@ pub fn needs(d: &PdfDoc) -> Vec<Need> {
                 let mut codes_all: BTreeSet<u32> = codes.clone();
                 codes_all.extend(fi.widths.keys().copied().filter(|c| *c < 256));
                 for c in codes_all {
-                    wants.insert(c, Want { name: None, ch: None, width: fi.widths.get(&c).copied() });
+                    wants.insert(c, Want { name: None, ch: None, width: fi.widths.get(&c).copied(), cid: None });
                 }
             } else {
                 let names = encoding_names(doc, fd, truetype);
@@ -537,7 +691,7 @@ pub fn needs(d: &PdfDoc) -> Vec<Need> {
                         continue;
                     }
                     let ch = fi.to_unicode.get(&c).and_then(|t| { let mut it = t.chars(); let f = it.next(); if it.next().is_none() { f } else { None } }).or_else(|| name_char(&n));
-                    wants.insert(c, Want { name: Some(n), ch, width: fi.widths.get(&c).copied() });
+                    wants.insert(c, Want { name: Some(n), ch, width: fi.widths.get(&c).copied(), cid: None });
                 }
             }
             Kind::Simple { symbolic }
@@ -555,6 +709,8 @@ pub fn needs(d: &PdfDoc) -> Vec<Need> {
             fixed: flags & 1 != 0 || base_l.starts_with("courier"),
             whole: fields.contains(id),
             problem,
+            vertical,
+            ordering,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
@@ -579,8 +735,10 @@ pub struct Fit {
     pub missing: Vec<u32>,
     /// Codes the pages show whose width in the face differs from the PDF's: code, PDF, face.
     pub differ: Vec<(u32, f64, f64)>,
-    /// A Type 0 font's glyph numbers didn't match the text: another version of the font.
-    pub wrong_version: bool,
+    /// A Type 0 font's glyphs are found by their text: the PDF's glyph numbers aren't the
+    /// face's (another font, or another version of it), so a CIDToGIDMap sends each CID to
+    /// the face's glyph for its text.
+    pub by_text: bool,
     /// Codes the font could show (used or not) whose widths differ, and by how much in all:
     /// how close the face is to the font beyond the characters this PDF happens to use.
     pub differ_all: usize,
@@ -589,28 +747,26 @@ pub struct Fit {
 
 impl Fit {
     pub fn exact(&self) -> bool {
-        self.missing.is_empty() && self.differ.is_empty() && !self.wrong_version
+        self.missing.is_empty() && self.differ.is_empty()
     }
 
     /// For sorting: fewest missing, then fewest widths off, then smallest difference.
-    fn score(&self) -> (bool, usize, usize, usize) {
-        (self.wrong_version, self.missing.len(), self.differ.len(), self.differ_all)
+    fn score(&self) -> (usize, usize, usize) {
+        (self.missing.len(), self.differ.len(), self.differ_all)
     }
 
     /// In words, for the list of fonts.
     pub fn words(&self, need: &Need) -> String {
-        let n = need.used.len();
-        if self.wrong_version {
-            return "a different version of the font: its glyphs don't match the text".into();
-        }
+        let (n, what) = if need.used.is_empty() && need.whole { (need.wants.len(), "form fields can type") } else { (need.used.len(), "used") };
+        let what = format!("{} {what}", if n == 1 { "character" } else { "characters" });
         let mut parts = vec![];
         if !self.missing.is_empty() {
-            parts.push(format!("has no glyph for {} of the {n} characters used", self.missing.len()));
+            parts.push(format!("has no glyph for {} of the {n} {what}", self.missing.len()));
         }
         if !self.differ.is_empty() {
-            parts.push(format!("{} of the {n} characters used are a different width", self.differ.len()));
+            parts.push(format!("{} of the {n} {what} are a different width", self.differ.len()));
         }
-        if parts.is_empty() { format!("widths match all {n} characters used") } else { parts.join("; ") }
+        if parts.is_empty() { format!("widths match all {n} {what}") } else { parts.join("; ") }
     }
 }
 
@@ -629,19 +785,22 @@ impl Loaded {
 
     /// Only the tables that say which glyph each character is and how wide: enough to see how
     /// a face fits, read quickly (and kept) for the list of fonts that could stand in.
-    pub fn light(face: &Face) -> Option<std::sync::Arc<Loaded>> {
-        static CACHE: OnceLock<std::sync::Mutex<HashMap<(PathBuf, u32), Option<std::sync::Arc<Loaded>>>>> = OnceLock::new();
+    /// For a Type 0 font (`kind` Cid) a CFF face must be CID-keyed, and its CFF isn't read:
+    /// its widths come from hmtx (a Chinese, Japanese or Korean font's CFF runs to megabytes).
+    pub fn light(face: &Face, kind: Kind) -> Option<std::sync::Arc<Loaded>> {
+        static CACHE: OnceLock<std::sync::Mutex<HashMap<(PathBuf, u32, bool), Option<std::sync::Arc<Loaded>>>>> = OnceLock::new();
         let cache = CACHE.get_or_init(Default::default);
-        let k = (face.path.clone(), face.index);
+        let cid = kind == Kind::Cid;
+        let k = (face.path.clone(), face.index, cid);
         if let Some(v) = cache.lock().ok()?.get(&k) {
             return v.clone();
         }
-        let v = Self::read_light(face).map(std::sync::Arc::new);
+        let v = Self::read_light(face, cid).map(std::sync::Arc::new);
         cache.lock().ok()?.insert(k, v.clone());
         v
     }
 
-    fn read_light(face: &Face) -> Option<Loaded> {
+    fn read_light(face: &Face, cid: bool) -> Option<Loaded> {
         let mut f = std::fs::File::open(&face.path).ok()?;
         let mut read = |at: u64, len: usize| -> Option<Vec<u8>> {
             f.seek(SeekFrom::Start(at)).ok()?;
@@ -659,6 +818,18 @@ impl Loaded {
             let r = &dir[16 * i..16 * i + 16];
             let tag = [r[0], r[1], r[2], r[3]];
             let (o, l) = (u32_at(r, 8) as u64, u32_at(r, 12) as usize);
+            if cid && &tag == b"CFF " {
+                // only a CID-keyed CFF font: its top DICT, near the start, says so
+                let head = read(o, l.min(4096))?;
+                let hdr = *head.get(2)? as usize;
+                let (_, a) = cff_index(&head, hdr)?;
+                let (tops, _) = cff_index(&head, a)?;
+                let top = tops.first()?;
+                if !dict_entries(&head[top.0..top.1]).iter().any(|e| e.0 == 1230) {
+                    return None;
+                }
+                continue;
+            }
             if &tag == b"CFF " && l >= (2 << 20) {
                 return None; // a large CID-keyed font (Chinese, Japanese, Korean): can't be a simple font
             }
@@ -669,7 +840,7 @@ impl Loaded {
         }
         let data = build_sfnt(u32_at(&hdr, 0), tables);
         let font = FontRef::new(&data).ok()?;
-        if face.cff {
+        if face.cff && !cid {
             // only name-keyed CFF fonts can be embedded for a simple font
             let cff = font.table_data(Tag::new(b"CFF "))?;
             if read_fonts::ps::cff::CffFontRef::new_cff(cff.as_bytes(), 0, None).ok()?.is_cid() {
@@ -778,22 +949,28 @@ fn fit_with(need: &Need, face: &Face, l: &Loaded, names: bool) -> Fit {
         let m = by_name.get_or_insert_with(|| if face.cff { cff_names(&font).map(|x| x.0).unwrap_or_default() } else { post_names(&font) });
         m.get(n).copied().filter(|g| *g != 0)
     };
-    let mut matched = 0;
-    let mut checked = 0;
+    // a Type 0 font: its CIDs are the face's glyph numbers when the face is the font the PDF
+    // was made with (the text of nine in ten agrees); otherwise each glyph is found by its text
+    if need.kind == Kind::Cid {
+        let (mut checked, mut matched) = (0, 0);
+        for (code, w) in &need.wants {
+            if let (Some(ch), Some(cid), true) = (w.ch, w.cid, need.counts(code)) {
+                checked += 1;
+                if lookup(&uni, ch as u32).map(|g| g as u32) == Some(cid) {
+                    matched += 1;
+                }
+            }
+        }
+        // a CFF face's glyphs are always found by their text (its subset is given the PDF's CIDs)
+        f.by_text = face.cff || (checked > 0 && matched * 10 < checked * 9);
+    }
     for (code, w) in &need.wants {
         let g = match need.kind {
-            Kind::Identity => {
-                let g = *code;
-                if let Some(ch) = w.ch {
-                    if need.used.contains(code) {
-                        checked += 1;
-                        if lookup(&uni, ch as u32) == Some(g as u16) {
-                            matched += 1;
-                        }
-                    }
-                }
-                (g < nglyphs).then_some(g as u16)
-            }
+            Kind::Cid => match (f.by_text, w.cid) {
+                (_, None) => None,
+                (true, Some(_)) => w.ch.and_then(|c| lookup(&uni, c as u32)).filter(|g| *g != 0),
+                (false, Some(cid)) => (cid < nglyphs).then_some(cid as u16),
+            },
             Kind::Simple { symbolic: true } => {
                 if face.cff {
                     cff_builtin(&font, *code)
@@ -812,7 +989,7 @@ fn fit_with(need: &Need, face: &Face, l: &Loaded, names: bool) -> Fit {
             }
         };
         let Some(g) = g else {
-            if need.used.contains(code) {
+            if need.counts(code) {
                 f.missing.push(*code);
             }
             continue;
@@ -827,14 +1004,11 @@ fn fit_with(need: &Need, face: &Face, l: &Loaded, names: bool) -> Fit {
             if (pw - fw).abs() > 1.0 {
                 f.differ_all += 1;
                 f.off_all += (pw - fw).abs().round() as i64;
-                if need.used.contains(code) {
+                if need.counts(code) {
                     f.differ.push((*code, pw, fw));
                 }
             }
         }
-    }
-    if need.kind == Kind::Identity && checked > 0 && matched * 10 < checked * 9 {
-        f.wrong_version = true;
     }
     f
 }
@@ -853,7 +1027,7 @@ pub fn suggest(need: &Need, faces: &[Face], filter: &str, limit: usize) -> Vec<(
     probe.used.retain(|c| pick.contains(c));
     let mut first: Vec<(usize, Fit)> = vec![];
     for (i, f) in faces.iter().enumerate() {
-        if f.not_allowed().is_some() || (need.kind == Kind::Identity && f.cff) {
+        if f.not_allowed().is_some() {
             continue;
         }
         if !fk.is_empty() {
@@ -863,20 +1037,55 @@ pub fn suggest(need: &Need, faces: &[Face], filter: &str, limit: usize) -> Vec<(
         } else if f.bold != need.bold || f.italic != need.italic || (!symbolic && !f.latin) {
             continue;
         }
-        let Some(l) = Loaded::light(f) else { continue };
+        let Some(l) = Loaded::light(f, need.kind) else { continue };
         let fit = fit(&probe, f, &l);
         if fit.gids.is_empty() {
             continue;
         }
         first.push((i, fit));
     }
-    first.sort_by(|a, b| a.1.score().cmp(&b.1.score()));
-    first.truncate((limit * 3).max(30));
-    let mut v: Vec<(usize, Fit)> = first.into_iter().filter_map(|(i, _)| Loaded::light(&faces[i]).map(|l| (i, fit(need, &faces[i], &l)))).collect();
-    // equal fits: the name nearest the font's own (Courier New for Courier), then the closest widths
+    // equal fits: for a Chinese, Japanese or Korean font, the face for its region and of its
+    // style (their full-width glyphs are all one width, so widths can't tell); then the name
+    // nearest the font's own (Courier New for Courier)
     let nk = key(need.plain_name());
     let near = |f: &Face| f.keys.iter().map(|k| k.chars().zip(nk.chars()).take_while(|(a, b)| a == b).count()).max().unwrap_or(0);
-    v.sort_by(|a, b| a.1.score().cmp(&b.1.score()).then(near(&faces[b.0]).cmp(&near(&faces[a.0]))).then(a.1.off_all.cmp(&b.1.off_all)).then(faces[a.0].label().cmp(&faces[b.0].label())));
+    let cjk = |f: &Face| -> (bool, bool, bool) {
+        if need.kind != Kind::Cid {
+            return (true, true, true);
+        }
+        // the words of its names: "Noto Serif CJK JP", "MS Mincho", "Malgun Gothic"
+        let words: Vec<String> = format!("{} {}", f.full, f.ps).split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(|w| w.to_ascii_lowercase()).collect();
+        let has = |list: &[&str]| words.iter().any(|w| list.iter().any(|l| if l.len() < 4 { w == l } else { w.contains(l) }));
+        const REGIONS: [(&str, &[&str]); 4] = [
+            ("Japan1", &["jp", "ja", "japan", "mincho", "gothic", "hiragino", "meiryo", "yu", "ipa", "ipaex"]),
+            ("GB1", &["sc", "cn", "gb", "simsun", "simhei", "yahei", "song", "hei", "kai"]),
+            ("CNS1", &["tc", "hk", "tw", "mingliu", "jhenghei"]),
+            ("Korea1", &["kr", "ko", "korea", "batang", "gulim", "dotum", "malgun", "myeongjo"]),
+        ];
+        let region = match REGIONS.iter().position(|r| Some(r.0) == need.ordering.as_deref()) {
+            Some(i) => has(REGIONS[i].1) && !REGIONS.iter().enumerate().any(|(j, r)| j != i && has(r.1)),
+            None => true,
+        };
+        let mono = has(&["mono"]);
+        let serif_face = !mono && has(&["serif", "mincho", "ming", "mingliu", "song", "simsun", "batang", "myeongjo"]) && !has(&["sans", "gothic", "hei", "gulim", "dotum"]);
+        let style = if need.fixed { mono } else { !mono && serif_face == need.serif };
+        // a regular weight, unless the font is bold
+        let weight = need.bold || !has(&["thin", "extralight", "light", "demilight", "medium", "semibold", "black", "heavy"]);
+        (region, style, weight)
+    };
+    // a Chinese, Japanese or Korean font: a face with every glyph comes first, then one for its
+    // region (other regions write some characters differently), then the closest widths
+    let order = |a: &(usize, Fit), b: &(usize, Fit)| {
+        let (fa, fb) = (&faces[a.0], &faces[b.0]);
+        let (ca, cb) = (cjk(fa), cjk(fb));
+        let first = if need.kind == Kind::Cid { a.1.missing.len().cmp(&b.1.missing.len()).then(cb.0.cmp(&ca.0)) } else { std::cmp::Ordering::Equal };
+        first.then(a.1.score().cmp(&b.1.score())).then(cb.cmp(&ca)).then(near(fb).cmp(&near(fa)))
+    };
+    first.sort_by(order);
+    first.truncate((limit * 3).max(30));
+    let mut v: Vec<(usize, Fit)> = first.into_iter().filter_map(|(i, _)| Loaded::light(&faces[i], need.kind).map(|l| (i, fit(need, &faces[i], &l)))).collect();
+    // then the closest widths
+    v.sort_by(|a, b| order(a, b).then(a.1.off_all.cmp(&b.1.off_all)).then(faces[a.0].label().cmp(&faces[b.0].label())));
     v.truncate(limit);
     v
 }
@@ -1351,6 +1560,174 @@ pub fn cut_cff(cff: &[u8], keep: Option<&BTreeSet<u16>>) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// A CID-keyed CFF font holding only these glyphs, each under the CID the PDF uses for it:
+/// `glyphs` is (CID, glyph number in `cff`), CID 0 left out (.notdef comes first). Only from a
+/// CID-keyed font (Chinese, Japanese and Korean fonts are): a name-keyed font may build accented
+/// letters with seac, which a CID-keyed font can't. Charstrings, subroutines and private DICTs
+/// are copied as they are, so each glyph draws and measures as it did.
+pub fn cid_cff(cff: &[u8], glyphs: &[(u32, u16)]) -> Option<Vec<u8>> {
+    let hdr = *cff.get(2)? as usize;
+    let (names, a) = cff_index(cff, hdr)?;
+    let (tops, a) = cff_index(cff, a)?;
+    let (strings, a) = cff_index(cff, a)?;
+    let (gsubrs, _) = cff_index(cff, a)?;
+    let top = tops.first()?;
+    let entries = dict_entries(&cff[top.0..top.1]);
+    let num = |op: u16| entries.iter().find(|e| e.0 == op).map(|e| e.2.clone());
+    let (charstrings, _) = cff_index(cff, *num(17)?.first()? as usize)?;
+    let ros = num(1230)?;
+    // the font DICTs, and each glyph's
+    let (fds, fd_of): (Vec<Vec<(u16, Vec<u8>, Vec<i64>)>>, Vec<u8>) = {
+        let (fda, _) = cff_index(cff, *num(1236)?.first()? as usize)?;
+        let fds = fda.iter().map(|(a, z)| dict_entries(&cff[*a..*z])).collect();
+        let sel = *num(1237)?.first()? as usize;
+        let n = charstrings.len();
+        let fd_of = match *cff.get(sel)? {
+            0 => cff.get(sel + 1..sel + 1 + n)?.to_vec(),
+            3 => {
+                let ranges = u16_at(cff, sel + 1) as usize;
+                let mut v = vec![0u8; n];
+                for r in 0..ranges {
+                    let p = sel + 3 + 3 * r;
+                    let (first, fd, next) = (u16_at(cff, p) as usize, *cff.get(p + 2)?, u16_at(cff, p + 3) as usize);
+                    for g in first..next.min(n) {
+                        v[g] = fd;
+                    }
+                }
+                v
+            }
+            _ => return None,
+        };
+        (fds, fd_of)
+    };
+    // the glyphs in their new order, and the font DICTs they use
+    let mut order: Vec<(u32, u16)> = vec![(0, 0)];
+    order.extend(glyphs.iter().copied().filter(|(c, g)| *c != 0 && (*g as usize) < charstrings.len()));
+    let mut used_fds: Vec<u8> = order.iter().map(|(_, g)| fd_of.get(*g as usize).copied().unwrap_or(0)).collect::<BTreeSet<u8>>().into_iter().collect();
+    used_fds.retain(|f| (*f as usize) < fds.len());
+    let new_fd = |f: u8| used_fds.iter().position(|x| *x == f).unwrap_or(0) as u8;
+    // each used font DICT's private DICT (with its size), its local subroutines right after it
+    let mut privates: Vec<(Vec<u8>, usize)> = vec![];
+    for f in &used_fds {
+        let p = fds[*f as usize].iter().find(|e| e.0 == 18).map(|e| e.2.clone()).filter(|v| v.len() == 2)?;
+        let (size, off) = (p[0] as usize, p[1] as usize);
+        let pd = dict_entries(cff.get(off..off + size)?);
+        let subrs = pd.iter().find(|e| e.0 == 19).and_then(|e| e.2.first().copied()).filter(|s| *s > 0);
+        let mut dict = vec![];
+        for (op, raw, _) in &pd {
+            if *op == 19 {
+                continue;
+            }
+            dict.extend(raw);
+            if *op >= 1200 { dict.extend([12, (*op - 1200) as u8]) } else { dict.push(*op as u8) }
+        }
+        let mut block = dict;
+        if let Some(s) = subrs {
+            // Subrs, as a 5-byte number and its operator, counts from the DICT's start
+            let (ls, _) = cff_index(cff, off + s as usize)?;
+            block.extend(int5(block.len() as i64 + 6));
+            block.push(19);
+            let size = block.len();
+            block.extend(write_index(&ls.iter().map(|(a, z)| &cff[*a..*z]).collect::<Vec<_>>()));
+            privates.push((block, size));
+        } else {
+            let size = block.len();
+            privates.push((block, size));
+        }
+    }
+    let name_idx = write_index(&names.iter().map(|(a, z)| &cff[*a..*z]).collect::<Vec<_>>());
+    let string_idx = write_index(&strings.iter().map(|(a, z)| &cff[*a..*z]).collect::<Vec<_>>());
+    let gsubr_idx = write_index(&gsubrs.iter().map(|(a, z)| &cff[*a..*z]).collect::<Vec<_>>());
+    let cs_idx = write_index(&order.iter().map(|(_, g)| { let (a, z) = charstrings[*g as usize]; &cff[a..z] }).collect::<Vec<_>>());
+    let mut charset = vec![0u8];
+    for (c, _) in &order[1..] {
+        charset.extend((*c as u16).to_be_bytes());
+    }
+    let mut fdselect = vec![0u8];
+    fdselect.extend(order.iter().map(|(_, g)| new_fd(fd_of.get(*g as usize).copied().unwrap_or(0))));
+    let top_cid = order.iter().map(|o| o.0).max().unwrap_or(0) as i64 + 1;
+    let op_bytes = |op: u16| -> Vec<u8> { if op >= 1200 { vec![12, (op - 1200) as u8] } else { vec![op as u8] } };
+    let num_bytes = |v: i64| -> Vec<u8> {
+        if (-107..=107).contains(&v) { vec![(v + 139) as u8] } else { int5(v).to_vec() }
+    };
+    // top DICT: ROS first, as CID-keyed fonts must have it, then the font's own entries
+    // without those that are written again, then the offsets
+    let top_dict = |charset_at: i64, fdsel_at: i64, cs_at: i64, fda_at: i64| -> Vec<u8> {
+        let mut out = vec![];
+        for v in &ros {
+            out.extend(num_bytes(*v));
+        }
+        out.extend(op_bytes(1230));
+        for (op, raw, _) in &entries {
+            if matches!(op, 1230 | 1231 | 1232 | 1233 | 1234 | 1235 | 1236 | 1237 | 13 | 14 | 15 | 16 | 17 | 18 | 1220) {
+                continue;
+            }
+            out.extend(raw);
+            out.extend(op_bytes(*op));
+        }
+        out.extend(int5(top_cid));
+        out.extend(op_bytes(1234));
+        out.extend(int5(charset_at));
+        out.push(15);
+        out.extend(int5(cs_at));
+        out.push(17);
+        out.extend(int5(fda_at));
+        out.extend(op_bytes(1236));
+        out.extend(int5(fdsel_at));
+        out.extend(op_bytes(1237));
+        out
+    };
+    let top_len = write_index(&[&top_dict(0, 0, 0, 0)]).len();
+    let mut p = 4 + name_idx.len() + top_len + string_idx.len() + gsubr_idx.len();
+    let charset_at = p;
+    p += charset.len();
+    let fdsel_at = p;
+    p += fdselect.len();
+    let cs_at = p;
+    p += cs_idx.len();
+    let fda_at = p;
+    // font DICTs: their own entries, with Private pointing at the private DICTs after them
+    let fd_dict = |f: u8, priv_at: i64, priv_size: i64| -> Vec<u8> {
+        let mut out = vec![];
+        for (op, raw, _) in &fds[f as usize] {
+            if *op == 18 {
+                continue;
+            }
+            out.extend(raw);
+            out.extend(op_bytes(*op));
+        }
+        out.extend(int5(priv_size));
+        out.extend(int5(priv_at));
+        out.push(18);
+        out
+    };
+    let fda_len = write_index(&used_fds.iter().map(|f| fd_dict(*f, 0, 0)).collect::<Vec<_>>().iter().map(|v| v.as_slice()).collect::<Vec<_>>()).len();
+    let mut priv_at = fda_at + fda_len;
+    let mut fd_dicts = vec![];
+    for (f, (block, size)) in used_fds.iter().zip(&privates) {
+        fd_dicts.push(fd_dict(*f, priv_at as i64, *size as i64));
+        priv_at += block.len();
+    }
+    let fda_idx = write_index(&fd_dicts.iter().map(|v| v.as_slice()).collect::<Vec<_>>());
+    let top_idx = write_index(&[&top_dict(charset_at as i64, fdsel_at as i64, cs_at as i64, fda_at as i64)]);
+    if top_idx.len() != top_len || fda_idx.len() != fda_len {
+        return None;
+    }
+    let mut out = vec![1, 0, 4, 4];
+    out.extend(name_idx);
+    out.extend(top_idx);
+    out.extend(string_idx);
+    out.extend(gsubr_idx);
+    out.extend(charset);
+    out.extend(fdselect);
+    out.extend(cs_idx);
+    out.extend(fda_idx);
+    for (b, _) in privates {
+        out.extend(b);
+    }
+    Some(out)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Embedding
 
@@ -1419,7 +1796,58 @@ fn differences(base: &[&str; 256], names: &BTreeMap<u32, String>) -> Vec<Object>
 
 /// Embeds the face for one font: the font dictionary rewritten to match the program it now
 /// carries, its widths kept. Returns what to tell the user when it can't.
-pub fn embed_one(d: &mut PdfDoc, need: &Need, face: &Face) -> Result<Fit, String> {
+/// A face's vertical forms (its OpenType vert or vrt2 feature): glyph -> glyph for vertical
+/// writing (corner brackets, the long vowel mark and small kana turn or move).
+fn vertical_forms(font: &FontRef) -> HashMap<u16, u16> {
+    use read_fonts::tables::gsub::{SingleSubst, SubstitutionSubtables};
+    let mut out = HashMap::new();
+    let Ok(gsub) = font.gsub() else { return out };
+    let (Ok(features), Ok(lookups)) = (gsub.feature_list(), gsub.lookup_list()) else { return out };
+    let mut wanted: BTreeSet<u16> = BTreeSet::new();
+    for r in features.feature_records() {
+        if r.feature_tag() == Tag::new(b"vert") || r.feature_tag() == Tag::new(b"vrt2") {
+            if let Ok(f) = r.feature(features.offset_data()) {
+                wanted.extend(f.lookup_list_indices().iter().map(|i| i.get()));
+            }
+        }
+    }
+    for i in wanted {
+        let Ok(lookup) = lookups.lookups().get(i as usize) else { continue };
+        let Ok(SubstitutionSubtables::Single(subs)) = lookup.subtables() else { continue };
+        for k in 0..subs.len() {
+            match subs.get(k) {
+                Ok(SingleSubst::Format1(t)) => {
+                    let Ok(cov) = t.coverage() else { continue };
+                    for g in cov.iter() {
+                        let v = (g.to_u32() as i32 + t.delta_glyph_id() as i32) as u16;
+                        out.entry(g.to_u32() as u16).or_insert(v);
+                    }
+                }
+                Ok(SingleSubst::Format2(t)) => {
+                    let Ok(cov) = t.coverage() else { continue };
+                    for (g, v) in cov.iter().zip(t.substitute_glyph_ids()) {
+                        out.entry(g.to_u32() as u16).or_insert(v.get().to_u32() as u16);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// The object number of a Type 0 font's CID font, when it's an object of its own (and so may
+/// be shared: a horizontal and a vertical font often use one CID font).
+fn descendant_ref(doc: &lopdf::Document, id: ObjectId) -> Option<ObjectId> {
+    let fd = doc.get_dictionary(id).ok()?;
+    match get(doc, fd, b"DescendantFonts").map(|o| as_list(doc, o)).unwrap_or_default().first() {
+        Some(Object::Reference(r)) => Some(*r),
+        _ => None,
+    }
+}
+
+/// Embeds one font. `siblings`: other Type 0 fonts sharing its CID font, embedded with it.
+pub fn embed_one(d: &mut PdfDoc, need: &Need, face: &Face, siblings: &[&Need]) -> Result<Fit, String> {
     if let Some(p) = &need.problem {
         return Err(p.clone());
     }
@@ -1429,9 +1857,6 @@ pub fn embed_one(d: &mut PdfDoc, need: &Need, face: &Face) -> Result<Fit, String
     let l = Loaded::open(face).ok_or("its font file can't be read")?;
     let font = l.font();
     let fit = fit_with(need, face, &l, true);
-    if fit.wrong_version {
-        return Err(format!("{} on this computer is a different version from the one the PDF was made with", face.label()));
-    }
     if fit.gids.is_empty() {
         return Err(format!("{} has none of the characters it shows", face.label()));
     }
@@ -1448,23 +1873,98 @@ pub fn embed_one(d: &mut PdfDoc, need: &Need, face: &Face) -> Result<Fit, String
     let adv = |g: u16| hmtx.as_ref().and_then(|h| h.advance(GlyphId::new(g as u32))).map(|a| (a as f64 * 1000.0 / upem).round()).unwrap_or(0.0);
     let mut fd = fd;
     match need.kind {
-        Kind::Identity => {
-            if face.cff {
-                return Err(format!("{} has PostScript outlines; this font needs TrueType outlines", face.label()));
+        Kind::Cid => {
+            // (CID, the face's glyph) for each CID the font shows by its text; for a font form
+            // fields type with, every CID whose text the face has
+            let mut pairs: BTreeMap<u32, u16> = fit.gids.iter().filter_map(|(code, g)| need.wants.get(code).and_then(|w| w.cid).map(|cid| (cid, *g))).collect();
+            // the CIDs the fonts sharing this CID font show, found the same way
+            let uni = subtable(&font, &[(3, Some(10)), (3, Some(1)), (0, None)]);
+            let nglyphs = font.maxp().map(|m| m.num_glyphs()).unwrap_or(0) as u32;
+            for sib in siblings {
+                for w in sib.wants.values() {
+                    let Some(c) = w.cid else { continue };
+                    let g = if fit.by_text { w.ch.and_then(|ch| lookup(&uni, ch as u32)).filter(|g| *g != 0) } else { (c < nglyphs).then_some(c as u16) };
+                    if let Some(g) = g {
+                        pairs.entry(c).or_insert(g);
+                    }
+                }
             }
-            let prog = cut_truetype(&font, (!whole).then_some(&keep)).ok_or("its font file can't be cut down")?;
-            let len = prog.len();
-            let mut s = Stream::new(Dictionary::new(), prog);
-            s.dict.set("Length1", Object::Integer(len as i64));
-            let _ = s.compress();
-            let file = doc.add_object(Object::Stream(s));
-            let mut desc = descriptor(&font, face, need, &font_name, true);
-            desc.set("FontFile2", Object::Reference(file));
-            let desc_id = doc.add_object(Object::Dictionary(desc));
+            // glyphs found by their text are the horizontal forms: a vertical font's CIDs (those
+            // no horizontal font sharing it shows) get the face's vertical forms
+            if fit.by_text && (need.vertical || siblings.iter().any(|m| m.vertical)) {
+                let vert = vertical_forms(&font);
+                let cids = |m: &Need| m.wants.values().filter_map(|w| w.cid).collect::<BTreeSet<u32>>();
+                let mut across: BTreeSet<u32> = BTreeSet::new();
+                let mut down: BTreeSet<u32> = BTreeSet::new();
+                for m in std::iter::once(need).chain(siblings.iter().copied()) {
+                    if m.vertical { down.extend(cids(m)) } else { across.extend(cids(m)) }
+                }
+                for c in down.difference(&across) {
+                    if let Some(g) = pairs.get_mut(c) {
+                        if let Some(v) = vert.get(g) {
+                            *g = *v;
+                        }
+                    }
+                }
+            }
+            if whole && fit.by_text {
+                let coll = descendant(doc, &fd).and_then(|c| collection_text(doc, &c));
+                let cmap = cid_cmap(doc, &fd);
+                let texts: Vec<(u32, char)> = match &coll {
+                    Some(m) => (1..=0xFFFFu32).filter_map(|cid| cid_char(m, cid).map(|ch| (cid, ch))).collect(),
+                    None => fi.to_unicode.iter().filter_map(|(code, t)| {
+                        let mut it = t.chars();
+                        let ch = it.next().filter(|_| it.next().is_none())?;
+                        Some((cmap.as_ref()?.cid(*code)?, ch))
+                    }).collect(),
+                };
+                for (cid, ch) in texts {
+                    if let Some(g) = lookup(&uni, ch as u32).filter(|g| *g != 0) {
+                        pairs.entry(cid).or_insert(g);
+                    }
+                }
+            }
             let mut cid = descendant(doc, &fd).ok_or("the font has no descendant font")?;
+            let mut desc = descriptor(&font, face, need, &font_name, true);
+            if face.cff {
+                // a CID-keyed CFF font cut to these glyphs, each under the PDF's CID
+                let cff = font.table_data(Tag::new(b"CFF ")).ok_or("its font file has no CFF table")?;
+                let glyphs: Vec<(u32, u16)> = pairs.iter().map(|(c, g)| (*c, *g)).collect();
+                let prog = cid_cff(cff.as_bytes(), &glyphs).ok_or_else(|| format!("{} has PostScript outlines that aren't CID-keyed; this font needs TrueType outlines or a CID-keyed font", face.label()))?;
+                let mut sd = Dictionary::new();
+                sd.set("Subtype", Object::Name(b"CIDFontType0C".to_vec()));
+                let mut s = Stream::new(sd, prog);
+                let _ = s.compress();
+                desc.set("FontFile3", Object::Reference(doc.add_object(Object::Stream(s))));
+                cid.set("Subtype", Object::Name(b"CIDFontType0".to_vec()));
+                cid.remove(b"CIDToGIDMap");
+            } else {
+                let keep: BTreeSet<u16> = pairs.values().copied().collect();
+                let prog = cut_truetype(&font, (!whole).then_some(&keep)).ok_or("its font file can't be cut down")?;
+                let len = prog.len();
+                let mut s = Stream::new(Dictionary::new(), prog);
+                s.dict.set("Length1", Object::Integer(len as i64));
+                let _ = s.compress();
+                desc.set("FontFile2", Object::Reference(doc.add_object(Object::Stream(s))));
+                // TrueType outlines, whatever the font had before (a CID font of PostScript outlines)
+                cid.set("Subtype", Object::Name(b"CIDFontType2".to_vec()));
+                if fit.by_text {
+                    // each CID to the face's glyph for its text
+                    let top = pairs.keys().max().copied().unwrap_or(0) as usize;
+                    let mut map = vec![0u8; 2 * (top + 1)];
+                    for (c, g) in &pairs {
+                        map[2 * *c as usize..2 * *c as usize + 2].copy_from_slice(&g.to_be_bytes());
+                    }
+                    let mut s = Stream::new(Dictionary::new(), map);
+                    let _ = s.compress();
+                    cid.set("CIDToGIDMap", Object::Reference(doc.add_object(Object::Stream(s))));
+                } else {
+                    cid.set("CIDToGIDMap", Object::Name(b"Identity".to_vec()));
+                }
+            }
+            let desc_id = doc.add_object(Object::Dictionary(desc));
             cid.set("BaseFont", ps_name_obj(&font_name));
             cid.set("FontDescriptor", Object::Reference(desc_id));
-            cid.set("CIDToGIDMap", Object::Name(b"Identity".to_vec()));
             let df = get(doc, &fd, b"DescendantFonts").map(|o| as_list(doc, o)).unwrap_or_default();
             match df.first() {
                 Some(Object::Reference(r)) => {
@@ -1473,7 +1973,21 @@ pub fn embed_one(d: &mut PdfDoc, need: &Need, face: &Face) -> Result<Fit, String
                 }
                 _ => fd.set("DescendantFonts", Object::Array(vec![Object::Dictionary(cid)])),
             }
-            fd.set("BaseFont", ps_name_obj(&font_name));
+            // a Type 0 font is named for its CID font and, unless it's Identity, its map
+            let base = match get_name(doc, &fd, b"Encoding") {
+                Some(e) if !e.starts_with("Identity") => format!("{font_name}-{e}"),
+                _ => font_name.clone(),
+            };
+            fd.set("BaseFont", ps_name_obj(&base));
+            for sib in siblings {
+                if let Ok(Object::Dictionary(sfd)) = doc.get_object_mut(sib.id) {
+                    let base = match sfd.get(b"Encoding") {
+                        Ok(Object::Name(e)) if !e.starts_with(b"Identity") => format!("{font_name}-{}", String::from_utf8_lossy(e)),
+                        _ => font_name.clone(),
+                    };
+                    sfd.set("BaseFont", ps_name_obj(&base));
+                }
+            }
         }
         Kind::Simple { symbolic } => {
             let codes: Vec<u32> = fit.gids.keys().copied().collect();
@@ -1568,28 +2082,43 @@ pub fn embed(d: &mut PdfDoc, choices: &Choices, faces: &[Face]) -> String {
     d.snapshot();
     let mut done = vec![];
     let mut left = vec![];
-    for n in &needs {
+    // Type 0 fonts sharing a CID font are embedded together, with the face chosen for the
+    // first of them that has one
+    let shared: Vec<Option<ObjectId>> = needs.iter().map(|n| if n.kind == Kind::Cid { descendant_ref(&d.doc, n.id) } else { None }).collect();
+    let mut seen: HashSet<ObjectId> = HashSet::new();
+    for (i, first) in needs.iter().enumerate() {
+        if seen.contains(&first.id) {
+            continue;
+        }
+        let group: Vec<&Need> = match shared[i] {
+            Some(r) => needs.iter().zip(&shared).filter(|(_, s)| **s == Some(r)).map(|(m, _)| m).collect(),
+            None => vec![first],
+        };
+        seen.extend(group.iter().map(|m| m.id));
+        let n = *group.iter().find(|m| choices.get(&m.id).copied().flatten().is_some()).unwrap_or(&first);
+        let siblings: Vec<&Need> = group.iter().filter(|m| m.id != n.id).copied().collect();
         let name = n.plain_name().to_string();
+        let shown = group.iter().map(|m| m.label()).collect::<Vec<_>>().join(" and ");
         match choices.get(&n.id).copied().flatten() {
             Some(fi) => match faces.get(fi) {
-                Some(face) => match embed_one(d, n, face) {
+                Some(face) => match embed_one(d, n, face, &siblings) {
                     Ok(fit) => {
-                        let what = if key(&face.ps) == key(&name) || face.matches(&key(&name)) { name.clone() } else { format!("{name} as {}", face.label()) };
+                        let what = if key(&face.ps) == key(&name) || face.matches(&key(&name)) { shown.clone() } else { format!("{shown} as {}", face.label()) };
                         let note = if fit.exact() { String::new() } else { format!(" ({})", fit.words(n)) };
                         done.push(format!("{what}{note}"));
                     }
-                    Err(why) => left.push(format!("{name}: {why}")),
+                    Err(why) => left.push(format!("{shown}: {why}")),
                 },
-                None => left.push(format!("{name}: that font is no longer installed")),
+                None => left.push(format!("{shown}: that font is no longer installed")),
             },
             None => left.push(match &n.problem {
-                Some(p) => format!("{name}: {p}"),
-                None if find(faces, &name).is_none() => format!("{name}: not on this computer. Install it, or choose a font to use in its place"),
-                None => format!("{name}: not chosen"),
+                Some(p) => format!("{shown}: {p}"),
+                None if find(faces, &name).is_none() => format!("{shown}: not on this computer. Install it, or choose a font to use in its place"),
+                None => format!("{shown}: not chosen"),
             }),
         }
     }
-    if done.is_empty() && left.len() == needs.len() {
+    if done.is_empty() {
         d.undo.pop();
     } else {
         d.dirty = true;
@@ -1619,44 +2148,69 @@ enum Program {
     Type1(Box<read_fonts::ps::type1::Type1Font>),
 }
 
-/// The codes of a font the text shows whose width in the font dictionary differs from the
-/// embedded font program's by more than 1/1000 em: (code, dictionary, program). None when the
-/// font isn't embedded or its program can't be read.
-pub(crate) fn width_mismatches(doc: &lopdf::Document, fd: &Dictionary, codes: &BTreeSet<u32>) -> Option<Vec<(u32, f64, f64)>> {
-    let sub = get_name(doc, fd, b"Subtype").unwrap_or_default();
-    let cid = if sub == "Type0" {
-        if !matches!(get_name(doc, fd, b"Encoding").as_deref(), Some("Identity-H" | "Identity-V")) {
-            return None;
-        }
-        Some(descendant(doc, fd)?)
-    } else {
-        None
-    };
-    let desc = descriptor_of(doc, fd)?;
-    let stream = |k: &[u8]| match get(doc, &desc, k) {
+/// The font program a font descriptor embeds, if TagCraft can read it.
+fn program(doc: &lopdf::Document, desc: &Dictionary) -> Option<Program> {
+    let stream = |k: &[u8]| match get(doc, desc, k) {
         Some(Object::Stream(s)) => Some((s.decompressed_content().unwrap_or_else(|_| s.content.clone()), get_name(doc, &s.dict, b"Subtype"))),
         _ => None,
     };
-    let prog = if let Some((b, _)) = stream(b"FontFile2") {
-        Program::Sfnt(b)
+    if let Some((b, _)) = stream(b"FontFile2") {
+        Some(Program::Sfnt(b))
     } else if let Some((b, st)) = stream(b"FontFile3") {
-        if st.as_deref() == Some("OpenType") { Program::Sfnt(b) } else { Program::Cff(b) }
+        Some(if st.as_deref() == Some("OpenType") { Program::Sfnt(b) } else { Program::Cff(b) })
     } else if let Some((b, _)) = stream(b"FontFile") {
-        Program::Type1(Box::new(read_fonts::ps::type1::Type1Font::new(&b).ok()?))
+        Some(Program::Type1(Box::new(read_fonts::ps::type1::Type1Font::new(&b).ok()?)))
     } else {
-        return None;
+        None
+    }
+}
+
+/// What the embedded font program has for the codes a font's text shows.
+#[derive(Default)]
+pub(crate) struct GlyphCheck {
+    /// Codes whose width in the font dictionary differs from the program's by more than
+    /// 1/1000 em: (code, dictionary, program). (PDF/UA-1 7.21.5)
+    pub widths: Vec<(u32, f64, f64)>,
+    /// Codes the program has no glyph for. (PDF/UA-1 7.21.4.1)
+    pub missing: Vec<u32>,
+}
+
+/// The glyphs an embedded font program has for the codes its text shows. None when the font
+/// isn't embedded or its program can't be read.
+pub(crate) fn glyph_check(doc: &lopdf::Document, fd: &Dictionary, codes: &BTreeSet<u32>) -> Option<GlyphCheck> {
+    let sub = get_name(doc, fd, b"Subtype").unwrap_or_default();
+    let (cid, cmap) = if sub == "Type0" { (Some(descendant(doc, fd)?), Some(cid_cmap(doc, fd)?)) } else { (None, None) };
+    // a code's CID (a simple font's code stands for itself)
+    let cid_of = |c: u32| -> Option<u32> {
+        match &cmap {
+            Some(m) => m.cid(c),
+            None => Some(c),
+        }
     };
+    let desc = descriptor_of(doc, fd)?;
+    let prog = program(doc, &desc)?;
     let fi = font_info(doc, fd);
     let flags = get_int(doc, &desc, b"Flags").unwrap_or(0);
     let symbolic = flags & 4 != 0 && flags & 32 == 0;
-    let names = if cid.is_none() && !symbolic && fd.has(b"Encoding") { Some(encoding_names(doc, fd, sub == "TrueType")) } else { None };
+    // a TrueType font's encoding counts unless it's symbolic; a Type 1 font's always does, with
+    // the font's built-in encoding for codes it doesn't name
+    let names = if cid.is_some() || !fd.has(b"Encoding") {
+        None
+    } else if sub == "TrueType" {
+        (!symbolic).then(|| encoding_names(doc, fd, true))
+    } else {
+        Some(encoding_names_over(doc, fd, false, false))
+    };
     let name_of = |c: u32| names.as_ref().and_then(|n| n.get(c as usize).cloned().flatten());
     let cid_to_gid: Option<Vec<u8>> = cid.as_ref().and_then(|c| match get(doc, c, b"CIDToGIDMap") {
         Some(Object::Stream(s)) => Some(s.decompressed_content().unwrap_or_else(|_| s.content.clone())),
         _ => None,
     });
     let mut out = vec![];
+    let mut missing = vec![];
+    // a CID font's widths are by CID
     let pdf_w = |c: u32| -> Option<f64> {
+        let c = cid_of(c)?;
         match fi.widths.get(&c) {
             Some(w) => Some(*w),
             None if cid.is_some() => Some(fi.default_w),
@@ -1673,16 +2227,19 @@ pub(crate) fn width_mismatches(doc: &lopdf::Document, fd: &Dictionary, codes: &B
             let mut posts: Option<HashMap<String, u16>> = None;
             for c in codes {
                 let g: Option<u32> = if cid.is_some() {
-                    match &cid_to_gid {
-                        Some(m) => m.get(2 * *c as usize..2 * *c as usize + 2).map(|x| u16::from_be_bytes([x[0], x[1]]) as u32),
-                        None => Some(*c),
-                    }
+                    cid_of(*c).and_then(|k| match &cid_to_gid {
+                        Some(m) => m.get(2 * k as usize..2 * k as usize + 2).map(|x| u16::from_be_bytes([x[0], x[1]]) as u32),
+                        None => Some(k),
+                    })
                 } else if let Some(n) = name_of(*c) {
                     name_char(&n).and_then(|ch| lookup(&uni, ch as u32)).or_else(|| posts.get_or_insert_with(|| post_names(&font)).get(&n).copied()).map(|g| g as u32)
                 } else {
                     lookup(&s30, 0xF000 + c).or_else(|| lookup(&s30, *c)).or_else(|| lookup(&s10, *c)).or_else(|| lookup(&uni, *c)).map(|g| g as u32)
                 };
-                let Some(g) = g.filter(|g| *g != 0) else { continue };
+                let Some(g) = g.filter(|g| *g != 0) else {
+                    missing.push(*c);
+                    continue;
+                };
                 let (Some(pw), Some(a)) = (pdf_w(*c), hmtx.advance(GlyphId::new(g))) else { continue };
                 let fw = a as f64 * 1000.0 / upem;
                 if (pw - fw).abs() > 1.0 {
@@ -1701,13 +2258,16 @@ pub(crate) fn width_mismatches(doc: &lopdf::Document, fd: &Dictionary, codes: &B
             let enc = cff.encoding();
             for c in codes {
                 let g = if cid.is_some() {
-                    if cff.is_cid() { cs.as_ref().and_then(|cs| cs.glyph_id(read_fonts::ps::Sid::new(*c as u16))).map(|g| g.to_u32()) } else { Some(*c) }
+                    cid_of(*c).and_then(|k| if cff.is_cid() { cs.as_ref().and_then(|cs| cs.glyph_id(read_fonts::ps::Sid::new(k as u16))).map(|g| g.to_u32()) } else { Some(k) })
                 } else if let Some(n) = name_of(*c) {
                     by_name.get(&n).copied()
                 } else {
                     enc.as_ref().and_then(|e| e.map(*c as u8)).map(|g| g.to_u32())
                 };
-                let Some(g) = g.filter(|g| *g != 0) else { continue };
+                let Some(g) = g.filter(|g| *g != 0) else {
+                    missing.push(*c);
+                    continue;
+                };
                 let gid = GlyphId::new(g);
                 let Some(sf) = cff.subfont_index(gid).and_then(|i| cff.subfont(i, &[]).ok()) else { continue };
                 let (Some(pw), Ok(Some(a))) = (pdf_w(*c), cff.advance(&sf, gid, &[], None)) else { continue };
@@ -1726,7 +2286,10 @@ pub(crate) fn width_mismatches(doc: &lopdf::Document, fd: &Dictionary, codes: &B
                     Some(n) => by_name.get(n.as_str()).copied(),
                     None => enc.as_ref().and_then(|e| e.map(*c as u8)).map(|g| g.to_u32()),
                 };
-                let Some(g) = g.filter(|g| *g != 0) else { continue };
+                let Some(g) = g.filter(|g| *g != 0) else {
+                    missing.push(*c);
+                    continue;
+                };
                 let (Some(pw), Ok(Some(a))) = (pdf_w(*c), t1.advance(GlyphId::new(g), None)) else { continue };
                 let fw = a as f64 * 1000.0 / upem;
                 if (pw - fw).abs() > 1.0 {
@@ -1735,7 +2298,149 @@ pub(crate) fn width_mismatches(doc: &lopdf::Document, fd: &Dictionary, codes: &B
             }
         }
     }
+    Some(GlyphCheck { widths: out, missing })
+}
+
+// ---------------------------------------------------------------------------------------------
+// The checker: a font descriptor's CIDSet or CharSet names exactly the glyphs its embedded font
+// program has (PDF/UA-1 7.21.4.2). Both lists are optional, so a wrong one is fixed by removing it.
+// What counts as present follows veraPDF: for a TrueType CID font, each CID the CIDToGIDMap covers
+// whose glyph number is below the font's glyph count; for a CID-keyed CFF font, each CID in its
+// charset; CID 0 and .notdef are left out.
+
+/// The CIDs a CID font's embedded program has (CID 0 left out).
+fn present_cids(doc: &lopdf::Document, cid_font: &Dictionary, prog: &Program) -> Option<BTreeSet<u32>> {
+    let cff_cids = |b: &[u8]| -> Option<BTreeSet<u32>> {
+        let cff = read_fonts::ps::cff::CffFontRef::new_cff(b, 0, None).ok()?;
+        Some(if cff.is_cid() {
+            cff.charset()?.iter().filter(|(g, _)| g.to_u32() != 0).map(|(_, c)| c.to_u16() as u32).filter(|c| *c != 0).collect()
+        } else {
+            (1..cff.num_glyphs()).collect()
+        })
+    };
+    match prog {
+        Program::Sfnt(b) => {
+            let font = FontRef::new(b).ok()?;
+            if let Some(cff) = font.table_data(read_fonts::types::Tag::new(b"CFF ")) {
+                return cff_cids(cff.as_bytes());
+            }
+            let n = font.maxp().ok()?.num_glyphs() as u32;
+            Some(match get(doc, cid_font, b"CIDToGIDMap") {
+                Some(Object::Stream(s)) => {
+                    let m = s.decompressed_content().unwrap_or_else(|_| s.content.clone());
+                    m.chunks_exact(2).enumerate().filter(|(i, g)| *i != 0 && (u16::from_be_bytes([g[0], g[1]]) as u32) < n).map(|(i, _)| i as u32).collect()
+                }
+                _ => (1..n).collect(),
+            })
+        }
+        Program::Cff(b) => cff_cids(b),
+        Program::Type1(_) => None,
+    }
+}
+
+/// The glyph names a simple font's embedded program has (.notdef left out).
+fn present_names(prog: &Program) -> Option<BTreeSet<String>> {
+    let mut out: BTreeSet<String> = match prog {
+        Program::Type1(t1) => t1.glyph_names().map(|(_, n)| n.to_string()).collect(),
+        Program::Cff(b) => {
+            let cff = read_fonts::ps::cff::CffFontRef::new_cff(b, 0, None).ok()?;
+            if cff.is_cid() {
+                return None;
+            }
+            cff.charset()?.iter().filter_map(|(_, sid)| cff.string(sid).map(|s| String::from_utf8_lossy(s).into_owned())).collect()
+        }
+        Program::Sfnt(_) => return None,
+    };
+    out.remove(".notdef");
     Some(out)
+}
+
+/// Which of a font's glyph lists don't match its embedded program: "CIDSet" and/or "CharSet".
+/// `fd` is the font dictionary the content uses (a Type0 font is followed to its CID font).
+pub(crate) fn glyph_list_problems(doc: &lopdf::Document, fd: &Dictionary) -> Vec<&'static str> {
+    let sub = get_name(doc, fd, b"Subtype").unwrap_or_default();
+    let mut out = vec![];
+    if sub == "Type0" {
+        let Some(cid) = descendant(doc, fd) else { return out };
+        let Some(desc) = get_dict(doc, &cid, b"FontDescriptor") else { return out };
+        let Some(Object::Stream(set)) = get(doc, desc, b"CIDSet") else { return out };
+        let bits = set.decompressed_content().unwrap_or_else(|_| set.content.clone());
+        let listed: BTreeSet<u32> = bits.iter().enumerate().flat_map(|(i, b)| (0..8).filter(move |k| b & (0x80 >> k) != 0).map(move |k| (i * 8 + k) as u32)).filter(|c| *c != 0).collect();
+        if let Some(present) = program(doc, desc).and_then(|p| present_cids(doc, &cid, &p)) {
+            if present != listed {
+                out.push("CIDSet");
+            }
+        }
+    } else if matches!(sub.as_str(), "Type1" | "MMType1") {
+        let Some(desc) = get_dict(doc, fd, b"FontDescriptor") else { return out };
+        let Some(listed) = get_text(doc, desc, b"CharSet") else { return out };
+        let mut listed: BTreeSet<String> = listed.split('/').map(|n| n.trim()).filter(|n| !n.is_empty()).map(String::from).collect();
+        listed.remove(".notdef");
+        if let Some(present) = program(doc, desc).and_then(|p| present_names(&p)) {
+            if present != listed {
+                out.push("CharSet");
+            }
+        }
+    }
+    out
+}
+
+/// Fix Font Glyph Lists: removes each CIDSet and CharSet that doesn't name exactly the glyphs
+/// its embedded font has. Both are optional in PDF/UA, so the font stays complete without them.
+pub fn fix_glyph_lists(d: &mut PdfDoc) -> String {
+    let doc = &d.doc;
+    // (descriptor holder, key): the descriptor object, or the font that holds it directly
+    let mut fixes: Vec<(ObjectId, Vec<u8>, bool, String)> = vec![];
+    for (id, o) in &doc.objects {
+        let Object::Dictionary(fd) = o else { continue };
+        if get_name(doc, fd, b"Type").as_deref() != Some("Font") {
+            continue;
+        }
+        let problems = glyph_list_problems(doc, fd);
+        if problems.is_empty() {
+            continue;
+        }
+        let name = get_name(doc, fd, b"BaseFont").map(|n| strip_subset(&n).to_string()).unwrap_or_else(|| "(unnamed)".into());
+        let holder = if get_name(doc, fd, b"Subtype").as_deref() == Some("Type0") {
+            descendant(doc, fd).and_then(|c| match c.get(b"FontDescriptor") {
+                Ok(Object::Reference(r)) => Some(*r),
+                _ => None,
+            })
+        } else {
+            match fd.get(b"FontDescriptor") {
+                Ok(Object::Reference(r)) => Some(*r),
+                _ => None,
+            }
+        };
+        for p in problems {
+            match holder {
+                Some(r) => fixes.push((r, p.as_bytes().to_vec(), false, name.clone())),
+                None if p == "CharSet" => fixes.push((*id, p.as_bytes().to_vec(), true, name.clone())),
+                None => {}
+            }
+        }
+    }
+    if fixes.is_empty() {
+        return "Every CIDSet and CharSet lists exactly the glyphs its font has.".into();
+    }
+    d.snapshot();
+    let mut names = BTreeSet::new();
+    for (id, key, in_font, name) in fixes {
+        let ok = if in_font {
+            match d.doc.get_dictionary_mut(id).ok().and_then(|f| f.get_mut(b"FontDescriptor").ok()) {
+                Some(Object::Dictionary(desc)) => desc.remove(&key).is_some(),
+                _ => false,
+            }
+        } else {
+            d.doc.get_dictionary_mut(id).map(|desc| desc.remove(&key).is_some()).unwrap_or(false)
+        };
+        if ok {
+            names.insert(name);
+        }
+    }
+    d.dirty = true;
+    let n = names.len();
+    format!("Removed the glyph list that didn't match the embedded font from {n} font{}: {}.", if n == 1 { "" } else { "s" }, names.into_iter().collect::<Vec<_>>().join(", "))
 }
 
 #[cfg(test)]

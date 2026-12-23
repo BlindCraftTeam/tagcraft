@@ -15,6 +15,10 @@ these changes in `src/node.rs`:
 - A node's own size of set comes first, before its containers' (TagCraft's change, also made in
   `accesskit_windows`). Looking only at containers gives a tree item nested in another tree item the
   number of its parent's siblings, so NVDA said "1 of 1" for the first of nine tags.
+- Labels are passed on as AT-SPI relations both ways: LabelledBy on a control, LabelFor on its label
+  (TagCraft's change; upstream passes on only ControllerFor). Without LabelFor, Orca takes a visible
+  label of three or more words for loose text and reads it in the dialog's name ("Embed Fonts dialog
+  Search the installed fonts:").
 
 Remove these patches once an AccessKit release does the same.
 

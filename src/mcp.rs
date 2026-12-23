@@ -14,7 +14,7 @@ use std::io::{BufRead, Write};
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Tools that need no options, by the name an assistant uses.
-const SIMPLE_TOOLS: [(&str, fn(&mut PdfDoc) -> String, &str); 23] = [
+const SIMPLE_TOOLS: [(&str, fn(&mut PdfDoc) -> String, &str); 24] = [
     ("apply_standard_tags", tools::apply_standard_tags, "Rename custom tags to the standard tag they are role-mapped to"),
     ("remove_all_containers", tools::remove_all_containers, "Unwrap every marked-content container in the page content (cuts content from its tags: only before re-tagging)"),
     ("flag_as_tagged", tools::flag_as_tagged, "Mark the document as a tagged PDF"),
@@ -35,6 +35,7 @@ const SIMPLE_TOOLS: [(&str, fn(&mut PdfDoc) -> String, &str); 23] = [
     ("tag_text_automatically", crate::autotag::tag_text, "Tag every untagged text: paragraphs (P) and headings for larger text; blank filler becomes an artifact (for PDFs with real text but no tags)"),
     ("reset_zooms", tools::reset_zooms, "Set the zoom of every link's XYZ destination to 0, so following a link keeps the reader's zoom"),
     ("fix_cid_to_gid_mapping", extra::fix_cid_to_gid, "Set CIDToGIDMap Identity on embedded Type 2 CID fonts that lack a valid one"),
+    ("fix_font_glyph_lists", crate::fontembed::fix_glyph_lists, "Remove each font's CIDSet or CharSet that doesn't list exactly the glyphs its embedded font has (both are optional)"),
     ("flatten_form_xobjects", extra::flatten_forms, "Draw form XObjects into the page content (forms with tagged content are kept)"),
     ("add_pdfua_identifier", add_pdfua, "Write the PDF/UA identifier into the XMP metadata"),
     ("keep_only_regular_form", keep_regular_form, "For a hybrid form (an XFA part and a regular form, as the IRS makes them): remove the XFA part, which can't meet PDF/UA, and keep the regular form with its fields, names and tags"),
@@ -857,7 +858,7 @@ impl Server {
                         let own = fe::find(faces, n.plain_name());
                         let installed = own.map(|i| {
                             let f = &faces[i];
-                            let fit = fe::Loaded::light(f).map(|l| fe::fit(n, f, &l).words(n));
+                            let fit = fe::Loaded::light(f, n.kind).map(|l| fe::fit(n, f, &l).words(n));
                             json!({"name": f.label(), "file": f.path.display().to_string(), "embedding_allowed": f.not_allowed().is_none(), "fit": fit})
                         });
                         let offered: Vec<Value> = if n.problem.is_some() {
@@ -866,11 +867,11 @@ impl Server {
                             fe::suggest(n, faces, search, 8).into_iter().filter(|(i, _)| Some(*i) != own).map(|(i, f)| json!({"name": faces[i].label(), "fit": f.words(n), "exact": f.exact()})).collect()
                         };
                         let kind = match n.kind {
-                            fe::Kind::Identity => "Type0",
+                            fe::Kind::Cid => "Type0",
                             fe::Kind::Simple { symbolic: true } => "symbolic",
                             fe::Kind::Simple { symbolic: false } => "simple",
                         };
-                        json!({"font_id": show_id(n.id), "name": n.plain_name(), "kind": kind, "characters_used": n.used.len(), "form_field_font": n.whole, "installed": installed, "cannot_embed": n.problem, "could_stand_in": offered})
+                        json!({"font_id": show_id(n.id), "name": n.plain_name(), "vertical": n.vertical, "kind": kind, "characters_used": n.used.len(), "form_field_font": n.whole, "installed": installed, "cannot_embed": n.problem, "could_stand_in": offered})
                     })
                     .collect();
                 Ok(if list.is_empty() { "Every font the pages use is embedded already.".into() } else { Value::Array(list).to_string() })

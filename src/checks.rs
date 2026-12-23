@@ -912,30 +912,55 @@ pub fn run(d: &PdfDoc, opt: Options) -> Report {
 
     // Fonts
     let g = "Fonts";
-    for ch in ["Embedded fonts", "Font encodings", "Unicode mapping", "Glyph widths"] {
+    for ch in ["Embedded fonts", "Font encodings", "Unicode mapping", "Glyph widths", "Glyph lists", "Glyphs defined"] {
         c.ran(CheckSet::PdfUa, g, ch);
     }
+    // the fonts the text is drawn with: visible text only (a font used only for invisible
+    // text, as an OCR layer is, isn't drawn), on the pages and in form XObjects (form fields'
+    // appearances among them)
     let used_codes = crate::fontembed::used_codes(d);
+    let drawn = |id: &ObjectId| used_codes.get(id).map(|v| !v.is_empty()).unwrap_or(false);
     let mut seen_fonts = HashSet::new();
+    let check_one = |c: &mut Ctx, fid: Option<ObjectId>, fd: &Dictionary, pi: Option<usize>| {
+        let name = get_name(doc, fd, b"BaseFont").unwrap_or_else(|| "(unnamed)".into());
+        check_font(c, fd, &name, pi);
+        for list in crate::fontembed::glyph_list_problems(doc, fd) {
+            c.ua(g, "Glyph lists", Sev::Fail, format!("The {list} in the font descriptor doesn't list exactly the glyphs in the embedded font program ({name})"), None, pi);
+        }
+        // the embedded program has a glyph for each code the text shows, as wide as the
+        // font dictionary says
+        if let Some(gc) = fid.and_then(|i| used_codes.get(&i)).and_then(|codes| crate::fontembed::glyph_check(doc, fd, codes)) {
+            let chars = |n: usize| if n == 1 { "character" } else { "characters" };
+            if !gc.missing.is_empty() {
+                let n = gc.missing.len();
+                c.ua(g, "Glyphs defined", Sev::Fail, format!("The embedded font program has no glyph for characters the text shows ({name}: {n} {})", chars(n)), None, pi);
+            }
+            if !gc.widths.is_empty() {
+                let n = gc.widths.len();
+                c.ua(g, "Glyph widths", Sev::Fail, format!("Glyph widths in the font dictionary and the embedded font program differ ({name}: {n} {})", chars(n)), None, pi);
+            }
+        }
+    };
     for (pi, page) in d.pages.iter().enumerate() {
         let res = crate::content::page_resources(doc, *page);
         let mut fonts: Vec<(Option<ObjectId>, Dictionary)> = vec![];
         collect_fonts_in(d, &doc.get_page_content(*page), &res, &mut fonts, 0);
         for (fid, fd) in fonts {
             if let Some(i) = fid {
-                if !seen_fonts.insert(i) {
+                if !drawn(&i) || !seen_fonts.insert(i) {
                     continue;
                 }
             }
-            let name = get_name(doc, &fd, b"BaseFont").unwrap_or_else(|| "(unnamed)".into());
-            check_font(&mut c, &fd, &name, pi);
-            // the widths the text is laid out with agree with the embedded font's own
-            if let Some(codes) = fid.and_then(|i| used_codes.get(&i)) {
-                if let Some(off) = crate::fontembed::width_mismatches(doc, &fd, codes).filter(|v| !v.is_empty()) {
-                    let n = off.len();
-                    c.ua(g, "Glyph widths", Sev::Fail, format!("Glyph widths in the font dictionary and the embedded font program differ ({name}: {n} {})", if n == 1 { "character" } else { "characters" }), None, Some(pi));
-                }
-            }
+            check_one(&mut c, fid, &fd, Some(pi));
+        }
+    }
+    // fonts drawn only outside the pages' own content: form fields' appearances and the like
+    let mut rest: Vec<ObjectId> = used_codes.keys().filter(|i| drawn(i) && !seen_fonts.contains(*i)).copied().collect();
+    rest.sort();
+    for i in rest {
+        if let Ok(fd) = doc.get_dictionary(i) {
+            let fd = fd.clone();
+            check_one(&mut c, Some(i), &fd, None);
         }
     }
 
@@ -1164,7 +1189,7 @@ fn annot_alt(c: &mut Ctx, ad: &Dictionary, sub: &str, owner_e: Option<ObjectId>,
     }
 }
 
-fn check_font(c: &mut Ctx, fd: &Dictionary, name: &str, pi: usize) {
+fn check_font(c: &mut Ctx, fd: &Dictionary, name: &str, pi: Option<usize>) {
     let d = c.d;
     let doc = &d.doc;
     let g = "Fonts";
@@ -1182,7 +1207,7 @@ fn check_font(c: &mut Ctx, fd: &Dictionary, name: &str, pi: usize) {
     if sub != "Type3" {
         let embedded = desc.as_ref().map(|x| x.has(b"FontFile") || x.has(b"FontFile2") || x.has(b"FontFile3")).unwrap_or(false);
         if !embedded {
-            c.ua_each(g, "Embedded fonts", Sev::Fail, format!("Font not embedded ({name})"), None, Some(pi));
+            c.ua_each(g, "Embedded fonts", Sev::Fail, format!("Font not embedded ({name})"), None, pi);
         }
     }
     if let Some(cid) = &cid {
@@ -1195,27 +1220,27 @@ fn check_font(c: &mut Ctx, fd: &Dictionary, name: &str, pi: usize) {
                 _ => false,
             };
             if !ok {
-                c.ua(g, "Font encodings", Sev::Fail, format!("Invalid \"CIDToGIDMap\" entry in Type 2 CID font ({name})"), None, Some(pi));
+                c.ua(g, "Font encodings", Sev::Fail, format!("Invalid \"CIDToGIDMap\" entry in Type 2 CID font ({name})"), None, pi);
             }
         }
-        match get(doc, fd, b"Encoding") {
-            Some(Object::Stream(s)) => {
-                let csi_cmap = get_dict(doc, &s.dict, b"CIDSystemInfo").cloned();
-                let csi_font = get_dict(doc, cid, b"CIDSystemInfo").cloned();
-                if let (Some(a), Some(b)) = (csi_cmap, csi_font) {
-                    if get_text(doc, &a, b"Registry") != get_text(doc, &b, b"Registry") {
-                        c.ua(g, "Font encodings", Sev::Fail, format!("Type 0 font has differing values for \"Registry\" entries ({name})"), None, Some(pi));
-                    }
-                    if get_text(doc, &a, b"Ordering") != get_text(doc, &b, b"Ordering") {
-                        c.ua(g, "Font encodings", Sev::Fail, format!("Type 0 font has differing values for \"Ordering\" entries ({name})"), None, Some(pi));
-                    }
-                    if get_int(doc, &a, b"Supplement").unwrap_or(0) > get_int(doc, &b, b"Supplement").unwrap_or(0) {
-                        c.ua(g, "Font encodings", Sev::Fail, format!("CMap \"Supplement\" entries are incompatible ({name})"), None, Some(pi));
-                    }
-                }
+        if !matches!(get(doc, fd, b"Encoding"), Some(Object::Stream(_)) | Some(Object::Name(_))) {
+            c.ua(g, "Font encodings", Sev::Fail, format!("CMap is neither predefined nor embedded ({name})"), None, pi);
+        }
+        // the CID font's collection and its map's agree (Identity-H and -V go with any):
+        // the same Registry and Ordering, and the font's Supplement no higher than the map's
+        if let Some((reg, ord, sup)) = crate::fontembed::cmap_system_info(doc, fd) {
+            let csi_font = get_dict(doc, cid, b"CIDSystemInfo");
+            let text = |k: &[u8]| csi_font.and_then(|x| get_text(doc, x, k));
+            if reg.is_none() || text(b"Registry") != reg {
+                c.ua(g, "Font encodings", Sev::Fail, format!("Type 0 font has differing values for \"Registry\" entries ({name})"), None, pi);
             }
-            Some(Object::Name(_)) => {}
-            _ => c.ua(g, "Font encodings", Sev::Fail, format!("CMap is neither predefined nor embedded ({name})"), None, Some(pi)),
+            if ord.is_none() || text(b"Ordering") != ord {
+                c.ua(g, "Font encodings", Sev::Fail, format!("Type 0 font has differing values for \"Ordering\" entries ({name})"), None, pi);
+            }
+            match (csi_font.and_then(|x| get_int(doc, x, b"Supplement")), sup) {
+                (Some(f), Some(m)) if f <= m => {}
+                _ => c.ua(g, "Font encodings", Sev::Fail, format!("CMap \"Supplement\" entries are incompatible ({name})"), None, pi),
+            }
         }
     }
     if sub == "TrueType" {
@@ -1224,7 +1249,7 @@ fn check_font(c: &mut Ctx, fd: &Dictionary, name: &str, pi: usize) {
         let enc = get(doc, fd, b"Encoding").cloned();
         if symbolic {
             if enc.is_some() {
-                c.ua(g, "Font encodings", Sev::Fail, format!("Symbolic TrueType font contains encoding entry ({name})"), None, Some(pi));
+                c.ua(g, "Font encodings", Sev::Fail, format!("Symbolic TrueType font contains encoding entry ({name})"), None, pi);
             }
         } else {
             let base = match &enc {
@@ -1233,7 +1258,7 @@ fn check_font(c: &mut Ctx, fd: &Dictionary, name: &str, pi: usize) {
                 _ => None,
             };
             if !matches!(base.as_deref(), Some("MacRomanEncoding") | Some("WinAnsiEncoding")) {
-                c.ua(g, "Font encodings", Sev::Fail, format!("Non-symbolic TrueType font contains invalid encoding ({name})"), None, Some(pi));
+                c.ua(g, "Font encodings", Sev::Fail, format!("Non-symbolic TrueType font contains invalid encoding ({name})"), None, pi);
             }
         }
     }
@@ -1243,7 +1268,7 @@ fn check_font(c: &mut Ctx, fd: &Dictionary, name: &str, pi: usize) {
     let symbolic_tt = sub == "TrueType" && desc.as_ref().and_then(|x| get_int(doc, x, b"Flags")).map(|f| f & 4 != 0).unwrap_or(false);
     let unmappable = (sub == "Type0" && !has_tu && !cjk) || (fi.missing_unicode && !has_tu && sub != "Type0") || (symbolic_tt && !has_tu);
     if unmappable {
-        c.ua(g, "Unicode mapping", Sev::Fail, format!("Characters in a text object cannot be mapped to Unicode ({name})"), None, Some(pi));
+        c.ua(g, "Unicode mapping", Sev::Fail, format!("Characters in a text object cannot be mapped to Unicode ({name})"), None, pi);
     }
 }
 

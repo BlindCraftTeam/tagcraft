@@ -17,7 +17,7 @@ Open, Close, Save, Save as..., Undo, Product Information, License Information, Q
 | | Advanced | Remove broken MCRs, Repair Parent Keys, Remove Corrupt Elements, Rebuild Structural Parent Tree, Remove Logical Structure |
 | Content | Content | Artifact non-tagged content, Remove Artifacts, Remove All Containers, Insert Spaces (four settings and a built-in space font), Flatten FormXObjects |
 | | Recognition | Tag Text Automatically, OCR Text in Images |
-| Font | Font | Embed Fonts (each font the pages use without carrying it, embedded from this computer's fonts: the font itself, or one you choose in its place, best fit first), Fix CID to GID Mapping, Edit Unicode Mapping (each font's character codes with the text they read as, to correct) |
+| Font | Font | Embed Fonts (each font the pages use without carrying it, embedded from this computer's fonts: the font itself, or one you choose in its place, best fit first; Chinese, Japanese and Korean fonts too), Fix CID to GID Mapping, Fix Font Glyph Lists (removes a CIDSet or CharSet that doesn't match its embedded font), Edit Unicode Mapping (each font's character codes with the text they read as, to correct) |
 | Extras | Metadata | Add PDF/UA identifier, Remove Suspect Flag, Flag as tagged |
 | | Annotations | Tag Links, Set Contents key of Link annotations, Delete Non-Referenced Link Annotations |
 | | Navigation | Add Bookmarks, Set Tab Order, Create Destinations, Reset Zooms, Add Links to Table of Content |

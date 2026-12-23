@@ -1010,10 +1010,40 @@ impl PlatformNode {
                 .controls()
                 .filter(|controlled| filter(controlled) == FilterResult::Include)
                 .map(|controlled| controlled.id())
-                .map(f)
+                .map(&f)
                 .collect();
             if !controls.is_empty() {
                 relations.insert(RelationType::ControllerFor, controls);
+            }
+            // TagCraft's change: labels are passed on both ways (LabelledBy on the control,
+            // LabelFor on the label), so Orca doesn't read a control's visible label as loose
+            // text in a dialog's name.
+            let labels: Vec<_> = if node.data().labelled_by().is_empty() {
+                vec![]
+            } else {
+                node.labelled_by()
+                    .filter(|label| filter(label) == FilterResult::Include)
+                    .map(|label| f(label.id()))
+                    .collect()
+            };
+            if !labels.is_empty() {
+                relations.insert(RelationType::LabelledBy, labels);
+            }
+            if matches!(node.role(), Role::Label) {
+                let id = node.id();
+                let mut found = vec![];
+                let mut stack = vec![node.tree_state.root()];
+                while let Some(n) = stack.pop() {
+                    if !n.data().labelled_by().is_empty() && n.labelled_by().any(|l| l.id() == id) {
+                        if filter(&n) == FilterResult::Include {
+                            found.push(f(n.id()));
+                        }
+                    }
+                    stack.extend(n.children());
+                }
+                if !found.is_empty() {
+                    relations.insert(RelationType::LabelFor, found);
+                }
             }
             Ok(relations)
         })

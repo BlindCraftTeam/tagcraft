@@ -3652,6 +3652,7 @@ dependencies = [
  "eframe",
  "egui",
  "hayro",
+ "hayro-cmap",
  "image",
  "lopdf",
  "pulldown-cmark",

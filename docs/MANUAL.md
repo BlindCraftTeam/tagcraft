@@ -646,6 +646,7 @@ the document's title and language in **Settings**. **Undo** takes the whole run 
 |---|---|
 | **Embed Fonts** | Embeds the fonts the pages use without carrying them (the checker reports each as *Font not embedded*), so every reader sees the same letters. See below. |
 | **Fix CID to GID Mapping** | Repairs a font setting PDF/UA requires for one kind of embedded font (the checker reports it as *Invalid "CIDToGIDMap" entry*). |
+| **Fix Font Glyph Lists** | Removes a font's list of its glyphs (CIDSet or CharSet) when the list doesn't match the glyphs the embedded font has (the checker reports it as *The CIDSet … doesn't list exactly the glyphs*). Both lists are optional, so the font stays complete without them. |
 | **Edit Unicode Mapping** | When a screen reader reads gibberish or nothing for some text, the font is missing its "this code means this letter" table. Pick the font (the list says how many codes have no mapping), tick **Show only codes without a Unicode mapping**, and type the right letter for each code; **Used in** shows where each code appears. **OK** writes the corrections into the font. |
 
 ![Edit Unicode Mapping dialog](images/unicode.png)
@@ -659,7 +660,9 @@ your computer by the name the PDF gives it, and embeds it from there.
 ![Embed Fonts dialog](images/embedfonts.png)
 
 - **Font** lists the fonts that aren't embedded, each with what will happen to it: found on
-  this computer, embedded in its place, or not on this computer.
+  this computer, embedded in its place, or not on this computer. A font for vertical writing
+  says so (*vertical writing*). A font used only for invisible text (an OCR text layer) isn't
+  listed: it isn't drawn, so PDF/UA doesn't need it embedded.
 - Under it, TagCraft says how many characters the pages show in the font, and where the font
   is on your computer, or that it isn't installed. Install a missing font and open Embed Fonts
   again, or choose a font to use in its place.
@@ -672,6 +675,17 @@ your computer by the name the PDF gives it, and embeds it from there.
 - **OK** embeds the chosen fonts. Each is cut down to the letters the PDF can show; a font
   form fields type with is embedded whole, so new text typed into a field has its letters. A
   font whose licence doesn't allow embedding is never offered. **Undo** takes it all back.
+
+**Chinese, Japanese and Korean fonts.** These fonts number their characters by Adobe's
+character collections (Japan1, GB1, CNS1, Korea1), and the PDF reads its text through a
+character map (*UniJIS-UCS2-H*, *90ms-RKSJ-H* and the like). TagCraft reads the map, finds the
+text of each character, and embeds the glyph the installed font has for it, whether the
+installed font has TrueType or PostScript outlines (Noto CJK, Source Han, Hiragino). For these
+fonts, **Embed with** lists fonts with every glyph first, then fonts for the same region (a
+Japanese document gets a Japanese face: other regions write some characters differently), then
+fonts of the same style (Mincho or Gothic, serif or sans). A horizontal and a vertical font that
+share one font are embedded together with one choice, and vertical writing gets the installed
+font's vertical forms (corner brackets, the long vowel mark).
 
 ### Extras tab
 

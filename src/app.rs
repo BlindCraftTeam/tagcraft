@@ -1178,6 +1178,9 @@ impl App {
                                 if ic::big(ui, with(ic::TEXT_AA, Badge::Fix), "Fix CID to GID Mapping", has).on_hover_text("Give embedded Type 2 CID fonts the CIDToGIDMap PDF/UA requires").clicked() {
                                     self.tool(crate::extra::fix_cid_to_gid);
                                 }
+                                if ic::big(ui, with(ic::TEXT_AA, Badge::Fix), "Fix Font Glyph Lists", has).on_hover_text("Remove each font's CIDSet or CharSet that doesn't list exactly the glyphs its embedded font has").clicked() {
+                                    self.tool(crate::fontembed::fix_glyph_lists);
+                                }
                                 if ic::big(ui, with(ic::TRANSLATE, Badge::Edit), "Edit Unicode Mapping", has).on_hover_text("See and correct the Unicode text each character code of a font stands for").clicked() {
                                     if let Some(d) = &self.doc {
                                         let fonts = crate::extra::fonts_and_codes(d);
@@ -4689,7 +4692,7 @@ impl App {
                             (None, _) if own.is_some() => "leave it as it is".to_string(),
                             (None, _) => "not on this computer".to_string(),
                         };
-                        format!("{}: {what}", n.plain_name())
+                        format!("{}: {what}", n.label())
                     };
                     ui.horizontal(|ui| {
                         let l = caption(ui, "Font:");
@@ -4724,7 +4727,7 @@ impl App {
                                 *offered = vec![];
                                 if let Some(i) = own.filter(|i| faces[*i].not_allowed().is_none()) {
                                     if key.1.is_empty() || fe::key(&faces[i].label()).contains(&fe::key(&key.1)) {
-                                        if let Some(l) = fe::Loaded::light(&faces[i]) {
+                                        if let Some(l) = fe::Loaded::light(&faces[i], n.kind) {
                                             offered.push((i, format!("the font itself, {}", fe::fit(n, &faces[i], &l).words(n))));
                                         }
                                     }
