@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Flatpak Builder
         run: |
           sudo apt-get update
@@ -47,7 +47,7 @@ jobs:
           flatpak build-bundle build-flatpak/repo "dist/tagcraft-$ver-linux-x86_64.flatpak" \
             io.github.BlindCraftTeam.TagCraft --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
           ls -l dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: flatpak
           path: dist/*
@@ -57,7 +57,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Rust
         run: rustup update stable --no-self-update && rustup default stable
       - name: Build
@@ -68,7 +68,7 @@ jobs:
           sh packaging/debian/build.sh
           dpkg-deb --info dist/*.deb
           dpkg-deb --contents dist/*.deb
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: debian
           path: dist/*
@@ -86,7 +86,7 @@ jobs:
           # The image may set no PATH of its own: keep the system's folders on it beside Rust's.
           echo "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" >> "$GITHUB_PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build
         run: cargo build --release --locked
       - name: Make the .rpm
@@ -96,7 +96,7 @@ jobs:
           rpm -qip dist/*.rpm
           rpm -qp --requires dist/*.rpm
           rpm -qlp dist/*.rpm
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rpm
           path: dist/*
@@ -109,7 +109,7 @@ jobs:
       - name: Tools and the package's dependencies
         run: |
           pacman -Syu --noconfirm --needed git rust cmake libxkbcommon libxkbcommon-x11 wayland libglvnd vulkan-icd-loader libx11 libxcb libxcursor libxi dbus
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Make the package
         run: |
           ver="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
@@ -122,7 +122,7 @@ jobs:
           cp ./*.pkg.tar.zst "$GITHUB_WORKSPACE/dist/"
           pacman -Qip "$GITHUB_WORKSPACE"/dist/*.pkg.tar.zst
           pacman -Qlp "$GITHUB_WORKSPACE"/dist/*.pkg.tar.zst
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: arch
           path: dist/*
@@ -131,7 +131,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Rust
         run: rustup update stable --no-self-update; rustup default stable
       - name: Resource compiler (puts the icon and version details into TagCraft.exe)
@@ -155,7 +155,7 @@ jobs:
         run: |
           sh packaging/windows/package.sh target/x86_64-pc-windows-msvc/release/tagcraft.exe
           ls -l dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: dist/*
@@ -164,12 +164,12 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Rust
         run: rustup update stable --no-self-update && rustup default stable
       - name: Build the app and disk image
         run: sh packaging/macos/build.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: dist/*
@@ -179,8 +179,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true

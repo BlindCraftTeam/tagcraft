@@ -26,7 +26,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Rust
         shell: bash
         run: rustup update stable --no-self-update && rustup default stable
@@ -58,13 +58,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Flatpak
         run: |
           sudo apt-get update
           sudo apt-get install -y flatpak dbus-user-session
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: flatpak
           path: release
@@ -90,8 +90,8 @@ jobs:
         image: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:stable']
     container: ${{ matrix.image }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: debian
           path: release
@@ -131,8 +131,8 @@ jobs:
       - name: Tools
         if: matrix.system == 'opensuse'
         run: zypper --non-interactive install tar gzip
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: rpm
           path: release
@@ -152,8 +152,8 @@ jobs:
     container: archlinux:base-devel
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: arch
           path: release
@@ -173,8 +173,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: windows
           path: release
@@ -215,8 +215,8 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: macos
           path: release
@@ -251,7 +251,7 @@ jobs:
           echo "$(date +%H:%M:%S) ok: removed on $(uname -m)"
       - name: Pictures of the window
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: macos-window
           path: window
