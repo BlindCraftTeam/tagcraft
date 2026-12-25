@@ -6,7 +6,7 @@ Every command in TagCraft's window, where it is, and what else TagCraft can do. 
 ## File menu
 
 Open, Close, Save, Save as..., Undo, Product Information, License Information, Quit
-(Ctrl+O, Ctrl+S, Ctrl+Z). Undo takes back up to 30 changes, each tool one change.
+(Ctrl+O, Ctrl+S, Ctrl+Shift+S, Ctrl+Z). Undo takes back up to 30 changes, each tool one change.
 
 ## Ribbon
 

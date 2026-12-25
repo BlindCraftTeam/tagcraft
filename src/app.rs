@@ -919,9 +919,11 @@ impl App {
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
-        let (open, save, undo, check, pgup, pgdn) = ctx.input_mut(|i| {
+        let (open, save_as, save, undo, check, pgup, pgdn) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::O),
+                // before plain Save, which would also take the key with Shift held
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S),
                 i.consume_key(Modifiers::COMMAND, Key::S),
                 i.consume_key(Modifiers::COMMAND, Key::Z),
                 i.consume_key(Modifiers::NONE, Key::F5),
@@ -934,6 +936,9 @@ impl App {
         }
         if open {
             self.guarded(After::Open);
+        }
+        if save_as {
+            self.save(true);
         }
         if save {
             self.save(false);

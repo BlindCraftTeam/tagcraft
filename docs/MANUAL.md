@@ -781,8 +781,8 @@ tree ([Workflow D](#6-workflow-d--edit-the-tag-tree)).
 ## 12. Save your work
 
 - **File → Save** (**Ctrl+S**) writes the changes into the file you opened.
-- **File → Save as...** writes a new file and leaves the original untouched. **Recommended for
-  your first edits of a file.**
+- **File → Save as...** (**Ctrl+Shift+S**) writes a new file and leaves the original
+  untouched. **Recommended for your first edits of a file.**
 - Closing a document or quitting with unsaved changes asks whether to save first.
 - A form from Adobe's tools can carry a *usage rights* signature, which signs the file exactly as
   it was. TagCraft takes it out of the saved copy, because Acrobat Reader lets nobody fill in a
@@ -803,6 +803,7 @@ the tree have spoken names, for example *"H1 tag: Spring at the Garden, collapse
 | **Tab / Shift+Tab** | Move between controls |
 | **Ctrl+O** | Open a PDF |
 | **Ctrl+S** | Save |
+| **Ctrl+Shift+S** | Save as: asks for a name and place, and leaves the original as it was |
 | **Ctrl+Z** | Undo |
 | **F5** | Run the checks again |
 | **Page Up / Page Down** | Previous / next page |
