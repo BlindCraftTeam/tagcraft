@@ -37,7 +37,7 @@ newsletter with typical mistakes left in on purpose. You can open it yourself fr
 10. [Workflow H – Bookmarks, destinations and links](#10-workflow-h--bookmarks-destinations-and-links)
 11. [Check the reading order with Preview](#11-check-the-reading-order-with-preview)
 12. [Save your work](#12-save-your-work)
-13. [Using TagCraft with Orca and the keyboard](#13-using-tagcraft-with-orca-and-the-keyboard)
+13. [Using TagCraft with a screen reader and the keyboard](#13-using-tagcraft-with-a-screen-reader-and-the-keyboard)
 14. [A complete example, start to finish](#14-a-complete-example-start-to-finish)
 15. [Command line and troubleshooting](#15-command-line-and-troubleshooting)
 16. [Licence](#16-licence)
@@ -108,12 +108,22 @@ Without installing: unzip `tagcraft-<version>-windows-x86_64.zip` anywhere and s
 ### macOS
 
 Open `tagcraft-<version>-macos-universal.dmg` and drag **TagCraft** onto **Applications**. The
-same app runs on Apple silicon and Intel Macs. The app isn't signed, so the first time macOS
-says it can't check it: open **System Settings › Privacy & Security**, scroll down and choose
-**Open Anyway** next to TagCraft (or Control-click TagCraft in Applications and choose
-**Open**). After that it starts like any other app. Open PDFs with **File › Open** or by
-dragging them onto the window. Downloaded OCR languages are kept in
-`~/Library/Application Support/TagCraft/tessdata`. Remove TagCraft by moving it from
+same app runs on Apple silicon and Intel Macs.
+
+The app isn't signed, so the first time macOS says "TagCraft" Not Opened. Allow it once. **Don't
+press Return in the two warnings:** it presses **Move to Trash**, which removes TagCraft.
+
+1. In the warning, choose **Done**.
+2. Open **System Settings › Privacy & Security** and scroll down to **Security**. Next to
+   "TagCraft" was blocked to protect your Mac, choose **Open Anyway**.
+3. macOS asks once more: choose **Open Anyway**.
+4. Type an administrator's name and password for this Mac, and choose **OK**.
+
+On macOS 14 and older you can instead Control-click TagCraft in Applications and choose **Open**.
+After that it starts like any other app.
+
+Open PDFs with **File › Open** or by dragging them onto the window. Downloaded OCR languages are
+kept in `~/Library/Application Support/TagCraft/tessdata`. Remove TagCraft by moving it from
 Applications to the Bin.
 
 ### Linux: from the source code
@@ -781,9 +791,10 @@ tree ([Workflow D](#6-workflow-d--edit-the-tag-tree)).
 
 ---
 
-## 13. Using TagCraft with Orca and the keyboard
+## 13. Using TagCraft with a screen reader and the keyboard
 
-TagCraft works with the **Orca** screen reader on Linux and **NVDA** on Windows. Buttons,
+TagCraft works with the **Orca** screen reader on Linux, **NVDA** on Windows and **VoiceOver**
+on macOS. Buttons,
 check boxes, drop-downs, text fields, the checker results, the page view and every tag in
 the tree have spoken names, for example *"H1 tag: Spring at the Garden, collapsed, level 2"*.
 
@@ -816,6 +827,11 @@ the tree have spoken names, for example *"H1 tag: Spring at the Garden, collapse
 | On a panel divider: **arrow keys** | Make the panel beside it larger / smaller |
 | **Ctrl and plus / minus** | Make the whole window larger / smaller |
 | **Ctrl+0** | Back to the system's text size |
+
+On a Mac, press **Command** where this table says Ctrl, except for **Control+Space**. VoiceOver
+reads the tag tree, the checker's results and the Content list as tables: the arrow keys and
+VoiceOver's own keys (**Control+Option** with the arrows, and with **Space** to press) both move
+through the rows.
 
 Tab follows the window from top left to bottom right: the ribbon, the tag tree, the tabs on
 the right edge and their panel, the page, the Preview and the status bar. The ribbon tabs,

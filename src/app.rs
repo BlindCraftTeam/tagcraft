@@ -434,6 +434,9 @@ enum Place {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>, screenshot: Option<PathBuf>, look: crate::look::SystemLook) -> App {
         let ctx = cc.egui_ctx.clone();
+        if cfg!(target_os = "macos") {
+            ctx.add_plugin(crate::voiceover::VoiceOver::default());
+        }
         // the system's colours, dark mode, high contrast, font and text size
         crate::look::install(&ctx, &look);
         crate::look::install_fonts(&ctx, look.font.as_deref());
@@ -1652,8 +1655,12 @@ impl App {
             }
             let rows = self.visible_rows();
             let row_h = 20.0;
+            if let Some(row) = crate::voiceover::wanted_row(ui.ctx(), rows.iter().map(row_id)) {
+                self.focus_row = Some(row);
+            }
             let focus_idx = self.focus_row.and_then(|f| rows.iter().position(|r| row_id(r) == f));
-            let scroll_idx = self.scroll_tree_to.take().and_then(|t| rows.iter().position(|r| matches!(r, Row::Elem(i, _) if *i == t))).or(focus_idx);
+            let focus_scroll = focus_idx.filter(|i| !crate::voiceover::stays(ui.ctx(), "tags", *i));
+            let scroll_idx = self.scroll_tree_to.take().and_then(|t| rows.iter().position(|r| matches!(r, Row::Elem(i, _) if *i == t))).or(focus_scroll);
             let mut sa = egui::ScrollArea::both().auto_shrink([false, false]).id_salt("treescroll");
             if let Some(i) = scroll_idx {
                 sa = sa.vertical_scroll_offset((i as f32 * (row_h + ui.spacing().item_spacing.y) - 120.0).max(0.0));
@@ -1668,6 +1675,7 @@ impl App {
             let positions = tree_positions(&parents);
             ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::Tree).accessibility_label("Logical Structure Tree"), |ui| {
                 sa.show_rows(ui, row_h, rows.len(), |ui, range| {
+                    crate::voiceover::in_view(ui.ctx(), "tags", &range);
                     let stop = stop_pref.filter(|s| ids[range.clone()].contains(s)).or_else(|| ids.get(range.start).copied());
                     // rows scrolled out of view above, that the rows in view sit inside
                     tree_stand_ins(ui, range.start, rows.len(), |k| parents[k], |k| (ids[k], row_depth(&rows[k]), self.doc.as_ref().and_then(|d| match &rows[k] { Row::Elem(e, _) => d.tree.nodes.get(e).map(|n| format!("{} tag", n.s)), _ => None }).unwrap_or_else(|| "Marked content".into())));
@@ -1785,7 +1793,7 @@ impl App {
                 i.consume_key(egui::Modifiers::NONE, Key::Enter) || i.consume_key(egui::Modifiers::NONE, Key::Space),
             ));
             let (home, end) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, Key::Home), i.consume_key(egui::Modifiers::NONE, Key::End)));
-            key_add = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Space));
+            key_add = ui.input_mut(crate::keys::control_space);
             if up {
                 self.focus_row = prev;
             }
@@ -1879,6 +1887,9 @@ impl App {
                     node.clear_description();
                     node.clear_toggled();
                     node.set_selected(selected);
+                    if cfg!(target_os = "macos") {
+                        crate::voiceover::keep_in(node, ui.clip_rect());
+                    }
                     node.set_level(level);
                     if has_kids {
                         node.set_expanded(open);
@@ -2040,6 +2051,9 @@ impl App {
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, spoken.clone()));
                 let level = *depth;
                 ui.ctx().accesskit_node_builder(resp.id, |node| {
+                    if cfg!(target_os = "macos") {
+                        crate::voiceover::keep_in(node, ui.clip_rect());
+                    }
                     node.set_level(level);
                     if can_open {
                         node.set_expanded(open);
@@ -2949,8 +2963,12 @@ impl App {
         // the entry a row belongs to (a line inside an entry belongs to it), by key
         let row_key = |r: &CRow| r.entry.map(|i| key(&c.pages[r.page][i]));
         let row_h = 20.0;
+        if let Some(row) = crate::voiceover::wanted_row(ui.ctx(), ids.iter().copied()) {
+            self.clist.focus = Some(row);
+        }
         let focus_idx = self.clist.focus.and_then(|f| ids.iter().position(|i| *i == f));
-        let scroll_idx = follow.and_then(|f| ids.iter().position(|i| *i == f)).or(focus_idx);
+        let focus_scroll = focus_idx.filter(|i| !crate::voiceover::stays(ui.ctx(), "content", *i));
+        let scroll_idx = follow.and_then(|f| ids.iter().position(|i| *i == f)).or(focus_scroll);
         // the list, with room under it for what is below it (as tall as it was last frame)
         let list_h = (ui.available_height() - self.clist.footer_h - 8.0).max(60.0);
         let mut sa = egui::ScrollArea::both().auto_shrink([false, false]).max_height(list_h).id_salt("clist-scroll");
@@ -2989,6 +3007,7 @@ impl App {
         let targets = |k: Option<(usize, usize)>| if chosen.is_empty() { k.into_iter().collect::<Vec<_>>() } else { chosen.clone() };
         ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::Tree).accessibility_label("Page content"), |ui| {
             sa.show_rows(ui, row_h, rows.len(), |ui, range| {
+                crate::voiceover::in_view(ui.ctx(), "content", &range);
                 let stop = stop_pref.filter(|s| ids[range.clone()].contains(s)).or_else(|| ids.get(range.start).copied());
                 // rows scrolled out of view above, that the rows in view sit inside
                 tree_stand_ins(ui, range.start, rows.len(), |k| rows[k].parent.and_then(|p| ids.iter().position(|x| *x == p)), |k| (ids[k], rows[k].depth, match rows[k].entry { None => format!("Page {}", rows[k].page + 1), Some(e) => c.pages[rows[k].page][e].text.clone() }));
@@ -3051,7 +3070,7 @@ impl App {
                             let (shift_up, shift_down, ctrl_space, up, down, home, end, right, left, enter, space) = ui.input_mut(|i| (
                                 i.consume_key(Modifiers::SHIFT, Key::ArrowUp),
                                 i.consume_key(Modifiers::SHIFT, Key::ArrowDown),
-                                i.consume_key(Modifiers::COMMAND, Key::Space),
+                                crate::keys::control_space(i),
                                 i.consume_key(none, Key::ArrowUp),
                                 i.consume_key(none, Key::ArrowDown),
                                 i.consume_key(none, Key::Home),
@@ -3713,6 +3732,9 @@ impl App {
         }
         let index: HashMap<egui::Id, usize> = shown.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
         let positions = tree_positions(&shown.iter().map(|r| r.parent.and_then(|p| index.get(&p).copied())).collect::<Vec<_>>());
+        if let Some(row) = crate::voiceover::wanted_row(ui.ctx(), shown.iter().map(|r| r.id)) {
+            self.check_focus = Some(row);
+        }
         // one Tab stop: the row that last had focus, else the first
         let stop = self.check_stop.filter(|s| shown.iter().any(|r| r.id == *s)).or_else(|| shown.first().map(|r| r.id));
         let width_of = |ui: &egui::Ui| ui.available_width();
@@ -5315,7 +5337,7 @@ fn set_tree_position(ui: &egui::Ui, id: egui::Id, (pos, size): (usize, usize)) {
 /// level from how many tree items it sits inside (it ignores the level property), while the
 /// rows are drawn as a flat list; so each row is made in a Ui whose accessibility parent is the
 /// row it belongs under.
-fn tree_row_under<R>(ui: &mut egui::Ui, parent: Option<egui::Id>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(crate) fn tree_row_under<R>(ui: &mut egui::Ui, parent: Option<egui::Id>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     match parent {
         Some(p) => ui.scope_builder(egui::UiBuilder::new().accessibility_parent(p), add).inner,
         None => add(ui),
@@ -5326,7 +5348,7 @@ fn tree_row_under<R>(ui: &mut egui::Ui, parent: Option<egui::Id>, add: impl FnOn
 /// sits inside get a node with no size each (outermost first): the rows in view still have
 /// their parents, and their levels. `count` is how many rows the tree has (none: nothing to
 /// do), `parent_of` gives a row's parent row, `info` its id, depth and name.
-fn tree_stand_ins(ui: &mut egui::Ui, first: usize, count: usize, parent_of: impl Fn(usize) -> Option<usize>, info: impl Fn(usize) -> (egui::Id, usize, String)) {
+pub(crate) fn tree_stand_ins(ui: &mut egui::Ui, first: usize, count: usize, parent_of: impl Fn(usize) -> Option<usize>, info: impl Fn(usize) -> (egui::Id, usize, String)) {
     if first >= count {
         return;
     }

@@ -68,7 +68,7 @@ Open, Close, Save, Save as..., Undo, Product Information, License Information, Q
 
 ## Accessibility
 
-TagCraft itself works with Orca on Linux and NVDA on Windows and fully from the keyboard, and
+TagCraft itself works with Orca on Linux, NVDA on Windows and VoiceOver on macOS, and fully from the keyboard, and
 follows the system's high contrast, dark mode, text size and font. See
 [ACCESSIBILITY.md](../ACCESSIBILITY.md).
 

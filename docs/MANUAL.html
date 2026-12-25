@@ -59,7 +59,7 @@ newsletter with typical mistakes left in on purpose. You can open it yourself fr
 <li><a href="#10-workflow-h--bookmarks-destinations-and-links">Workflow H – Bookmarks, destinations and links</a></li>
 <li><a href="#11-check-the-reading-order-with-preview">Check the reading order with Preview</a></li>
 <li><a href="#12-save-your-work">Save your work</a></li>
-<li><a href="#13-using-tagcraft-with-orca-and-the-keyboard">Using TagCraft with Orca and the keyboard</a></li>
+<li><a href="#13-using-tagcraft-with-a-screen-reader-and-the-keyboard">Using TagCraft with a screen reader and the keyboard</a></li>
 <li><a href="#14-a-complete-example-start-to-finish">A complete example, start to finish</a></li>
 <li><a href="#15-command-line-and-troubleshooting">Command line and troubleshooting</a></li>
 <li><a href="#16-licence">Licence</a></li>
@@ -114,12 +114,20 @@ then <strong>Run anyway</strong>.</p>
 <code>TagCraft.exe</code>. Downloaded OCR languages are kept in <code>%LOCALAPPDATA%\TagCraft\tessdata</code>.</p>
 <h3 id="macos">macOS</h3>
 <p>Open <code>tagcraft-&lt;version&gt;-macos-universal.dmg</code> and drag <strong>TagCraft</strong> onto <strong>Applications</strong>. The
-same app runs on Apple silicon and Intel Macs. The app isn't signed, so the first time macOS
-says it can't check it: open <strong>System Settings › Privacy &amp; Security</strong>, scroll down and choose
-<strong>Open Anyway</strong> next to TagCraft (or Control-click TagCraft in Applications and choose
-<strong>Open</strong>). After that it starts like any other app. Open PDFs with <strong>File › Open</strong> or by
-dragging them onto the window. Downloaded OCR languages are kept in
-<code>~/Library/Application Support/TagCraft/tessdata</code>. Remove TagCraft by moving it from
+same app runs on Apple silicon and Intel Macs.</p>
+<p>The app isn't signed, so the first time macOS says "TagCraft" Not Opened. Allow it once. <strong>Don't
+press Return in the two warnings:</strong> it presses <strong>Move to Trash</strong>, which removes TagCraft.</p>
+<ol>
+<li>In the warning, choose <strong>Done</strong>.</li>
+<li>Open <strong>System Settings › Privacy &amp; Security</strong> and scroll down to <strong>Security</strong>. Next to
+"TagCraft" was blocked to protect your Mac, choose <strong>Open Anyway</strong>.</li>
+<li>macOS asks once more: choose <strong>Open Anyway</strong>.</li>
+<li>Type an administrator's name and password for this Mac, and choose <strong>OK</strong>.</li>
+</ol>
+<p>On macOS 14 and older you can instead Control-click TagCraft in Applications and choose <strong>Open</strong>.
+After that it starts like any other app.</p>
+<p>Open PDFs with <strong>File › Open</strong> or by dragging them onto the window. Downloaded OCR languages are
+kept in <code>~/Library/Application Support/TagCraft/tessdata</code>. Remove TagCraft by moving it from
 Applications to the Bin.</p>
 <h3 id="linux-from-the-source-code">Linux: from the source code</h3>
 <p><strong>Install</strong> – open a terminal in the TagCraft folder and run:</p>
@@ -712,8 +720,9 @@ form whose signature no longer matches. If Reader says it can't save what you ty
 form, keep only the regular form (<a href="#the-content-tab-every-pages-content-as-a-list">The Content tab</a>).</li>
 </ul>
 <hr />
-<h2 id="13-using-tagcraft-with-orca-and-the-keyboard">13. Using TagCraft with Orca and the keyboard</h2>
-<p>TagCraft works with the <strong>Orca</strong> screen reader on Linux and <strong>NVDA</strong> on Windows. Buttons,
+<h2 id="13-using-tagcraft-with-a-screen-reader-and-the-keyboard">13. Using TagCraft with a screen reader and the keyboard</h2>
+<p>TagCraft works with the <strong>Orca</strong> screen reader on Linux, <strong>NVDA</strong> on Windows and <strong>VoiceOver</strong>
+on macOS. Buttons,
 check boxes, drop-downs, text fields, the checker results, the page view and every tag in
 the tree have spoken names, for example <em>"H1 tag: Spring at the Garden, collapsed, level 2"</em>.</p>
 <table><thead><tr><th>Keys</th><th>Action</th></tr></thead><tbody>
@@ -745,6 +754,10 @@ the tree have spoken names, for example <em>"H1 tag: Spring at the Garden, colla
 <tr><td><strong>Ctrl and plus / minus</strong></td><td>Make the whole window larger / smaller</td></tr>
 <tr><td><strong>Ctrl+0</strong></td><td>Back to the system's text size</td></tr>
 </tbody></table>
+<p>On a Mac, press <strong>Command</strong> where this table says Ctrl, except for <strong>Control+Space</strong>. VoiceOver
+reads the tag tree, the checker's results and the Content list as tables: the arrow keys and
+VoiceOver's own keys (<strong>Control+Option</strong> with the arrows, and with <strong>Space</strong> to press) both move
+through the rows.</p>
 <p>Tab follows the window from top left to bottom right: the ribbon, the tag tree, the tabs on
 the right edge and their panel, the page, the Preview and the status bar. The ribbon tabs,
 the tabs on the right edge, the tag tree, the checker's results and the Content list are one

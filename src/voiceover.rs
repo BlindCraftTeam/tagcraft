@@ -1,0 +1,429 @@
+//! What egui tells screen readers, corrected for VoiceOver on macOS before it is handed over.
+//!
+//! - egui's panels are panes, a role macOS hasn't got ("AXUnknown"), and none of its containers has
+//!   a size. VoiceOver speaks a control in one when it gets focus, but its cursor doesn't go there,
+//!   so its own keys act on something else. Panes without a name are left out of the tree (what is
+//!   in them stays), and a container gets the space its contents take.
+//! - VoiceOver calls every divider "collapsed", whatever its position. It is given as a slider:
+//!   VoiceOver reads how far it is between its least and greatest width, and moves it.
+//! - A tree is given the way macOS's own outlines are. Its rows are next to each other, not inside
+//!   one another (each has its level), and each has one cell with its text, because VoiceOver's
+//!   cursor goes to cells, never to rows. The tree has the focus and the row the person is on is the
+//!   selected one, because that is the row VoiceOver's cursor follows. A row that is selected in
+//!   TagCraft says so in its name.
+//!
+//! Orca and NVDA read the tree as egui makes it, so it stays that way on Linux and Windows.
+
+use eframe::egui;
+use egui::accesskit::{Action, Node, NodeId, Rect, Role};
+use std::collections::{HashMap, HashSet};
+
+/// The trees as they were last given out.
+#[derive(Default)]
+pub struct VoiceOver {
+    /// Each cell's row.
+    cells: HashMap<NodeId, NodeId>,
+    /// Each tree's row the person is on, or was last.
+    current: HashMap<NodeId, NodeId>,
+}
+
+impl egui::Plugin for VoiceOver {
+    fn debug_name(&self) -> &'static str {
+        "voiceover"
+    }
+
+    fn output_hook(&mut self, _: &egui::Context, output: &mut egui::FullOutput) {
+        if let Some(update) = &mut output.platform_output.accesskit_update {
+            correct(&mut update.nodes);
+            self.outlines(&mut update.nodes, &mut update.focus);
+        }
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let mut wanted = None;
+        for event in &mut input.events {
+            if let egui::Event::AccessKitActionRequest(request) = event {
+                if self.redirect(&mut request.target_node, &mut request.action) && request.action == Action::Focus {
+                    wanted = Some(request.target_node);
+                }
+            }
+        }
+        ctx.data_mut(|d| d.insert_temp(wanted_id(), wanted));
+    }
+}
+
+fn wanted_id() -> egui::Id {
+    egui::Id::unique("voiceover-wanted-row")
+}
+
+/// The one of `rows` VoiceOver has just moved to. Only a tree's Tab stop can take focus from
+/// egui, so the tree itself has to move there, as it does for the arrow keys.
+pub fn wanted_row(ctx: &egui::Context, mut rows: impl Iterator<Item = egui::Id>) -> Option<egui::Id> {
+    let wanted = ctx.data(|d| d.get_temp::<Option<NodeId>>(wanted_id())).flatten()?;
+    rows.find(|id| id.accesskit_id() == wanted)
+}
+
+/// Remembers which rows of a list are drawn, for [`stays`].
+pub fn in_view(ctx: &egui::Context, list: &str, rows: &std::ops::Range<usize>) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("rows-in-view", list)), rows.clone()));
+}
+
+/// Whether a list stays put as focus moves to row `i`. VoiceOver draws its box before the list
+/// scrolls, so on macOS that happens only near the ends of what is in view.
+pub fn stays(ctx: &egui::Context, list: &str, i: usize) -> bool {
+    let rows = ctx.data(|d| d.get_temp::<std::ops::Range<usize>>(egui::Id::unique(("rows-in-view", list))));
+    cfg!(target_os = "macos") && rows.is_some_and(|r| r.start + 1 < i && i + 2 < r.end)
+}
+
+impl VoiceOver {
+    /// Gives each tree the focus of its rows, a selected row and a cell in every row.
+    fn outlines(&mut self, nodes: &mut Vec<(NodeId, Node)>, focus: &mut NodeId) {
+        let at: HashMap<NodeId, usize> = nodes.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
+        let mut current = HashMap::new();
+        let mut unseen = HashSet::new();
+        self.cells.clear();
+        for i in 0..nodes.len() {
+            if nodes[i].1.role() != Role::Tree {
+                continue;
+            }
+            let tree = nodes[i].0;
+            let mut rows = Vec::new();
+            rows_of(nodes, &at, i, &mut rows);
+            // rows out of view that stand in for the parents of those in view: no parents here
+            rows.retain(|&r| {
+                let seen = nodes[r].1.bounds().is_none_or(|b| b.height() > 0.0);
+                if !seen {
+                    unseen.insert(nodes[r].0);
+                }
+                seen
+            });
+            let on = rows.iter().map(|&r| nodes[r].0).find(|id| id == focus);
+            if on.is_some() {
+                *focus = tree;
+            }
+            let last = self.current.get(&tree).copied().filter(|id| rows.iter().any(|&r| nodes[r].0 == *id));
+            if let Some(row) = on.or(last).or(rows.first().map(|&r| nodes[r].0)) {
+                current.insert(tree, row);
+                nodes[i].1.add_action(Action::Focus);
+            }
+            for (n, r) in rows.into_iter().enumerate() {
+                let (id, row) = &mut nodes[r];
+                let id = *id;
+                if row.is_selected() == Some(true) {
+                    let name = format!("{}, selected", row.label().unwrap_or_default());
+                    row.set_label(name);
+                }
+                // the row's number in the outline (AXIndex), which VoiceOver finds the selected row by
+                row.set_position_in_set(n);
+                row.set_selected(current.get(&tree) == Some(&id));
+                let mut cell = Node::new(Role::Cell);
+                if let Some(name) = row.label() {
+                    cell.set_label(name.to_owned());
+                }
+                if let Some(bounds) = row.bounds() {
+                    cell.set_bounds(bounds);
+                }
+                if row.supports_action(Action::Click) {
+                    cell.add_action(Action::Click);
+                }
+                cell.set_children(row.children().to_vec());
+                let cell_id = NodeId(id.0 ^ 0x7467_6365_6c6c);
+                row.set_children(vec![cell_id]);
+                self.cells.insert(cell_id, id);
+                nodes.push((cell_id, cell));
+            }
+        }
+        self.current = current;
+        if !unseen.is_empty() {
+            // with what is left inside them: a node outside the tree makes AccessKit panic
+            let mut inside: Vec<NodeId> = unseen.iter().copied().collect();
+            while let Some(id) = inside.pop() {
+                for child in at.get(&id).map_or(&[][..], |&i| nodes[i].1.children()) {
+                    if unseen.insert(*child) {
+                        inside.push(*child);
+                    }
+                }
+            }
+            nodes.retain(|(id, _)| !unseen.contains(id));
+            for (_, node) in nodes.iter_mut() {
+                if node.children().iter().any(|c| unseen.contains(c)) {
+                    let left: Vec<NodeId> = node.children().iter().copied().filter(|c| !unseen.contains(c)).collect();
+                    node.set_children(left);
+                }
+            }
+        }
+    }
+
+    /// What VoiceOver does with a tree or a cell is meant for a row. Selecting a row is moving to
+    /// it; pressing its cell is a click on the row. Whether `target` is a row now.
+    fn redirect(&self, target: &mut NodeId, action: &mut Action) -> bool {
+        if let Some(row) = self.cells.get(target) {
+            *target = *row;
+        } else if let Some(row) = self.current.get(target) {
+            *target = *row;
+        } else if *action == Action::Click && self.cells.values().any(|row| row == target) {
+            *action = Action::Focus;
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
+/// A tree's rows, also those in containers inside it.
+fn rows_of(nodes: &[(NodeId, Node)], at: &HashMap<NodeId, usize>, i: usize, out: &mut Vec<usize>) {
+    for child in nodes[i].1.children() {
+        let Some(&c) = at.get(child) else { continue };
+        if nodes[c].1.role() == Role::TreeItem {
+            out.push(c);
+        } else {
+            rows_of(nodes, at, c, out);
+        }
+    }
+}
+
+pub fn correct(nodes: &mut [(NodeId, Node)]) {
+    let at: HashMap<NodeId, usize> = nodes.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
+    for i in 0..nodes.len() {
+        if nodes[i].1.role() == Role::Tree {
+            flatten(nodes, &at, i);
+        }
+        let node = &mut nodes[i].1;
+        if node.role() == Role::Pane && node.label().is_none() {
+            node.set_role(Role::GenericContainer);
+        }
+        if node.role() == Role::Splitter {
+            node.set_role(Role::Slider);
+            percent(node);
+        }
+    }
+    for i in 0..nodes.len() {
+        size(nodes, &at, i);
+    }
+}
+
+/// Puts the rows inside other rows next to them, in the order they are shown. egui has containers
+/// (a scroll area) between a tree and its rows; those stay.
+fn flatten(nodes: &mut [(NodeId, Node)], at: &HashMap<NodeId, usize>, i: usize) {
+    let mut out = Vec::new();
+    for child in nodes[i].1.children().to_vec() {
+        out.push(child);
+        let Some(&c) = at.get(&child) else { continue };
+        flatten(nodes, at, c);
+        if nodes[c].1.role() == Role::TreeItem {
+            lift(nodes, at, c, &mut out);
+        }
+    }
+    nodes[i].1.set_children(out);
+}
+
+/// Takes the rows out of a row whose own contents are flat already.
+fn lift(nodes: &mut [(NodeId, Node)], at: &HashMap<NodeId, usize>, i: usize, out: &mut Vec<NodeId>) {
+    let mut own = Vec::new();
+    for child in nodes[i].1.children().to_vec() {
+        match at.get(&child) {
+            Some(&c) if nodes[c].1.role() == Role::TreeItem => out.push(child),
+            Some(&c) => {
+                lift(nodes, at, c, out);
+                own.push(child);
+            }
+            None => own.push(child),
+        }
+    }
+    nodes[i].1.set_children(own);
+}
+
+/// The node's place and size; one that has none gets the space its contents take.
+fn size(nodes: &mut [(NodeId, Node)], at: &HashMap<NodeId, usize>, i: usize) -> Option<Rect> {
+    let place = |n: &Node, r: Rect| n.transform().map_or(r, |t| t.transform_rect_bbox(r));
+    // the window's own size comes from the window
+    if nodes[i].1.bounds().is_none() && nodes[i].1.role() != Role::Window {
+        let mut all: Option<Rect> = None;
+        for child in nodes[i].1.children().to_vec() {
+            let Some(r) = at.get(&child).and_then(|&c| size(nodes, at, c)) else { continue };
+            all = Some(all.map_or(r, |a| a.union(r)));
+        }
+        nodes[i].1.set_bounds(all?);
+    }
+    let node = &nodes[i].1;
+    node.bounds().map(|r| place(node, r))
+}
+
+/// Cuts off what sticks out at the right of the panel a row is in, for VoiceOver's box.
+pub fn keep_in(node: &mut Node, panel: egui::Rect) {
+    if let Some(mut r) = node.bounds() {
+        r.x1 = r.x1.min(f64::from(panel.max.x)).max(r.x0);
+        node.set_bounds(r);
+    }
+}
+
+fn percent(node: &mut Node) {
+    if let Some(v) = node.numeric_value() {
+        node.set_numeric_value((v * 100.0).round());
+    }
+    if let Some(v) = node.min_numeric_value() {
+        node.set_min_numeric_value((v * 100.0).round());
+    }
+    if let Some(v) = node.max_numeric_value() {
+        node.set_max_numeric_value((v * 100.0).round());
+    }
+    if let Some(v) = node.numeric_value_step() {
+        node.set_numeric_value_step(v * 100.0);
+    }
+    // egui would take a value set in percent for a fraction; the step actions stay
+    node.remove_action(Action::SetValue);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn containers_get_their_contents_size_and_dividers_percent() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::Panel::left("tree").show(ui, |ui| {
+                ui.scope_builder(egui::UiBuilder::new().accessibility_role(Role::Group).accessibility_label("Tags"), |ui| {
+                    let _ = ui.button("Rename");
+                    let _ = ui.button("Delete");
+                });
+            });
+        });
+        out.textures_delta.clear();
+        let mut nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes.iter().any(|(_, n)| n.role() == Role::Pane), "egui stopped using panes: is this still needed?");
+        correct(&mut nodes);
+        let named = |role, name: &str| &nodes.iter().find(|(_, n)| n.role() == role && n.label() == Some(name)).unwrap().1;
+        let (group, first, last) = (named(Role::Group, "Tags").bounds().unwrap(), named(Role::Button, "Rename").bounds().unwrap(), named(Role::Button, "Delete").bounds().unwrap());
+        assert_eq!(group, first.union(last));
+        assert!(nodes.iter().all(|(_, n)| n.role() != Role::Pane));
+        let divider = &nodes.iter().find(|(_, n)| n.role() == Role::Slider).unwrap().1;
+        assert!(divider.numeric_value().unwrap() >= 1.0, "{:?}", divider.numeric_value());
+        assert!(!divider.supports_action(Action::SetValue));
+    }
+
+    #[test]
+    fn a_trees_rows_are_all_in_the_tree() {
+        let node = |role, children: &[u64]| {
+            let mut n = Node::new(role);
+            n.set_children(children.iter().map(|c| NodeId(*c)).collect::<Vec<_>>());
+            n
+        };
+        // 1 tree: a scroll area 8 with 2 (3 (a container 9 with 4), a label 5) and 6; a scroll bar 7
+        let mut nodes = vec![
+            (NodeId(1), node(Role::Tree, &[8, 7])),
+            (NodeId(2), node(Role::TreeItem, &[3, 5])),
+            (NodeId(3), node(Role::TreeItem, &[9])),
+            (NodeId(4), node(Role::TreeItem, &[])),
+            (NodeId(5), node(Role::Label, &[])),
+            (NodeId(6), node(Role::TreeItem, &[])),
+            (NodeId(7), node(Role::ScrollBar, &[])),
+            (NodeId(8), node(Role::GenericContainer, &[2, 6])),
+            (NodeId(9), node(Role::GenericContainer, &[4])),
+        ];
+        correct(&mut nodes);
+        let kids = |i: usize| nodes[i].1.children().iter().map(|c| c.0).collect::<Vec<_>>();
+        assert_eq!(kids(0), [8, 7]);
+        assert_eq!(kids(7), [2, 3, 4, 6]);
+        assert_eq!(kids(1), [5]);
+        assert_eq!(kids(2), [9]);
+        assert!(kids(8).is_empty());
+    }
+
+    #[test]
+    fn a_tree_is_an_outline_with_cells() {
+        let row = |name: &str, selected: bool| {
+            let mut n = Node::new(Role::TreeItem);
+            n.set_label(name.to_owned());
+            n.set_selected(selected);
+            n.add_action(Action::Click);
+            n
+        };
+        let mut tree = Node::new(Role::Tree);
+        tree.set_children(vec![NodeId(2), NodeId(3)]);
+        let start = vec![(NodeId(1), tree), (NodeId(2), row("H1", true)), (NodeId(3), row("P", false))];
+        let mut vo = VoiceOver::default();
+        let mut nodes = start.clone();
+        let mut focus = NodeId(3);
+        vo.outlines(&mut nodes, &mut focus);
+        assert_eq!(focus, NodeId(1));
+        assert_eq!((nodes[1].1.position_in_set(), nodes[2].1.position_in_set()), (Some(0), Some(1)));
+        assert_eq!((nodes[1].1.is_selected(), nodes[2].1.is_selected()), (Some(false), Some(true)));
+        assert_eq!(nodes[1].1.label(), Some("H1, selected"));
+        let cell = nodes[2].1.children()[0];
+        assert_eq!(nodes.iter().find(|(id, _)| *id == cell).unwrap().1.label(), Some("P"));
+
+        // a row that only stands in for a parent out of view is left out
+        nodes = start.clone();
+        nodes[1].1.set_bounds(Rect::new(0.0, 5.0, 90.0, 5.0));
+        VoiceOver::default().outlines(&mut nodes, &mut NodeId(3));
+        assert!(!nodes.iter().any(|(id, _)| *id == NodeId(2)));
+        assert_eq!(nodes[0].1.children(), [NodeId(3)]);
+
+        // with the focus elsewhere, the tree keeps its row
+        nodes = start;
+        focus = NodeId(9);
+        vo.outlines(&mut nodes, &mut focus);
+        assert_eq!((focus, nodes[2].1.is_selected()), (NodeId(9), Some(true)));
+
+        let sent = |target, action| {
+            let (mut t, mut a) = (target, action);
+            vo.redirect(&mut t, &mut a);
+            (t, a)
+        };
+        assert_eq!(sent(cell, Action::Click), (NodeId(3), Action::Click));
+        assert_eq!(sent(NodeId(2), Action::Click), (NodeId(2), Action::Focus));
+        assert_eq!(sent(NodeId(1), Action::Focus), (NodeId(3), Action::Focus));
+        assert_eq!(sent(NodeId(9), Action::Click), (NodeId(9), Action::Click));
+    }
+
+    /// TagCraft's own rows in egui, scrolled so that the parents of the rows in view are out of
+    /// view: AccessKit takes every update (it stops the program over a node outside the tree).
+    #[test]
+    fn a_scrolled_tree_is_whole() {
+        struct Changes;
+        impl accesskit_consumer::TreeChangeHandler for Changes {
+            fn node_added(&mut self, _: &accesskit_consumer::NodeRef) {}
+            fn node_updated(&mut self, _: &accesskit_consumer::NodeRef, _: &accesskit_consumer::NodeRef) {}
+            fn focus_moved(&mut self, _: Option<&accesskit_consumer::NodeRef>, _: Option<&accesskit_consumer::NodeRef>) {}
+            fn node_removed(&mut self, _: &accesskit_consumer::NodeRef) {}
+        }
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.add_plugin(VoiceOver::default());
+        let id = |i: usize| egui::Id::unique(("row", i));
+        // 0 (1 (2, 3, 4 ...))
+        let parent = |i: usize| (i > 0).then(|| if i == 1 { 0 } else { 1 });
+        let mut tree: Option<accesskit_consumer::Tree> = None;
+        for first in [0, 1, 2, 5, 9, 3, 0] {
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.scope_builder(egui::UiBuilder::new().accessibility_role(Role::Tree).accessibility_label("Rows"), |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            crate::app::tree_stand_ins(ui, first, 20, parent, |i| (id(i), 0, format!("Row {i}")));
+                            for i in first..first + 6 {
+                                crate::app::tree_row_under(ui, parent(i).map(id), |ui| {
+                                    let (rect, _) = ui.allocate_exact_size(egui::vec2(90.0, 20.0), egui::Sense::hover());
+                                    let r = ui.interact(rect, id(i), if i == first + 2 { egui::Sense::click() } else { egui::Sense::CLICK });
+                                    r.widget_info(|| egui::WidgetInfo::labeled(Role::TreeItem, true, format!("Row {i}")));
+                                    if i == first + 2 {
+                                        r.request_focus();
+                                    }
+                                });
+                            }
+                        });
+                    });
+                });
+                out.textures_delta.clear();
+                let update = out.platform_output.accesskit_update.take().unwrap();
+                let rows = update.nodes.iter().filter(|(_, n)| n.role() == Role::TreeItem).count();
+                assert_eq!(rows, 6);
+                match &mut tree {
+                    None => tree = Some(accesskit_consumer::Tree::new(update, true)),
+                    Some(t) => t.update_and_process_changes(update, &mut Changes),
+                }
+            }
+        }
+    }
+}

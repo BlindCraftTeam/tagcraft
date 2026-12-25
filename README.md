@@ -71,7 +71,7 @@ file is given) and saves a picture.
 
 ## Screen readers
 
-TagCraft works with Orca on Linux and NVDA on Windows, through AccessKit: every control is
+TagCraft works with Orca on Linux, NVDA on Windows and VoiceOver on macOS, through AccessKit: every control is
 named, and the tag tree, the checker's results and the Content list are trees with levels.
 Tab moves between controls and the arrow keys inside them. The manual's chapter 13 lists
 every key, and [ACCESSIBILITY.md](ACCESSIBILITY.md) says how TagCraft is accessible.

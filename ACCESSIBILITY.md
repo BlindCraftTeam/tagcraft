@@ -27,7 +27,7 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 - TagCraft reports its window to the screen reader through the operating system's accessibility interface (AT-SPI on Linux, UI Automation on Windows, NSAccessibility on macOS).
 - Every ribbon button and menu item is read by its name ("Rename Tags, button"); the picture on a button is not read.
 - The ribbon tabs and the tabs on the right edge are real tabs that say which one is selected ("Checker, tab, selected").
-- The tag tree is a tree: every tag is read with its type, its text, whether it is open, its level and its place among the tags beside it ("H1 tag: Spring at the Garden, collapsed, level 2, 1 of 9"). Each row sits inside its parent row, as in the system's own tree views, so NVDA and Orca both know its level.
+- The tag tree is a tree: every tag is read with its type, its text, whether it is open, its level and its place among the tags beside it ("H1 tag: Spring at the Garden, collapsed, level 2, 1 of 9"). Each row sits inside its parent row, as in the system's own tree views, so NVDA and Orca both know its level; on macOS the tree is given as the system's outlines are, which is how VoiceOver moves through it.
 - The checker's results are a tree too: each group is read with its number of errors or warnings, whether it is open and its level ("PDF/UA: 38 errors, expanded, level 1"), and each problem by its message.
 - The Content list is a tree too: each entry is read with its text, whether and how it is tagged, how it looks and where it is on the page ("Annual Report 2026. Untagged. Large, bold, top of page.").
 - Every field and drop-down is named, and a drop-down says its choice ("Structure Type, combo box, Figure"). File and Help say they open a menu.
@@ -59,18 +59,18 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 - Nothing you need to do has a time limit. OCR's progress is written as a number ("3 of 12 pictures done").
 
 **The manual**
-- The Getting Started manual opens from the ? menu, as one HTML file in your web browser, with real headings, a linked table of contents, and a written description for every screenshot. Chapter 13 covers using TagCraft with Orca and the keyboard.
+- The Getting Started manual opens from the ? menu, as one HTML file in your web browser, with real headings, a linked table of contents, and a written description for every screenshot. Chapter 13 covers using TagCraft with a screen reader and the keyboard.
 
 ## Known limitations
 
 - **Tables:** Rolemap and Destinations are read as rows of separate text, not as tables with column headers.
 - **Choices in the OCR dialog** (Read and Result) are each their own Tab stop instead of one group moved through with the arrow keys.
 - **Window size:** the size chosen with Ctrl and plus isn't kept for next time.
-- **Screen readers tested:** TagCraft has been used with Orca on Linux and NVDA on Windows. It hasn't yet been tested with Narrator or VoiceOver.
+- **Screen readers tested:** TagCraft has been used with Orca on Linux and NVDA on Windows, and its main window with VoiceOver on macOS. It hasn't yet been tested with Narrator.
 
 ## How we check it
 
-- TagCraft's window is used with Orca on Linux and NVDA on Windows, and what they say is checked against what each control should say, also with real key presses. Controls TagCraft draws itself (the ribbon buttons, menu items, tabs, the tag tree and the checker's results) are given their spoken name, role and state in the code.
+- TagCraft's window is used with Orca on Linux, NVDA on Windows and VoiceOver on macOS, and what they say is checked against what each control should say, also with real key presses. Controls TagCraft draws itself (the ribbon buttons, menu items, tabs, the tag tree and the checker's results) are given their spoken name, role and state in the code.
 - An audit against Section 508 and WCAG 2.2 AA, and what has been fixed since, is in [docs/accessibility-audit-2026-12-18.md](docs/accessibility-audit-2026-12-18.md).
 - TagCraft's tests check the contrast of every colour in light, dark and high contrast.
 - TagCraft's tests check the checker and the repair tools against small PDFs made for each rule, just below and just above each limit, so their findings can be trusted.

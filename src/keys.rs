@@ -38,6 +38,11 @@ pub fn claim_arrows(ui: &Ui, id: Id) {
     });
 }
 
+/// Control+Space, also on a Mac, where Command+Space belongs to Spotlight.
+pub fn control_space(i: &mut egui::InputState) -> bool {
+    i.consume_key(Modifiers::COMMAND, Key::Space) || i.consume_key(Modifiers::CTRL, Key::Space)
+}
+
 fn is_arrow(key: Key) -> bool {
     matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight)
 }

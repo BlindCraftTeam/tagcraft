@@ -34,6 +34,7 @@ mod render;
 mod sample;
 mod tools;
 mod util;
+mod voiceover;
 #[cfg(test)]
 mod tests;
 

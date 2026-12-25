@@ -112,3 +112,16 @@ they were and then a tab they weren't on. Found with Orca 51.2's debug log, 2026
   them. Compiles for Windows; not yet run with NVDA.
 
 A selection that changes in a list that was already there is announced as before.
+
+## accesskit_macos: tree and heading levels, open and closed
+
+`accesskit_macos` 0.27.2 from crates.io (MIT OR Apache-2.0, by the AccessKit authors), with these
+changes for VoiceOver, all TagCraft's:
+
+- `src/node.rs`: a tree item's number in its outline (`accessibilityIndex`, its position in set,
+  counted from 0), its level (`accessibilityDisclosureLevel`, counted from 0) and whether it is open
+  (`isAccessibilityDisclosed`); taking the selection off a tree item isn't a click on it; a
+  heading's level as its value, counted from 1.
+- `src/event.rs`: "row expanded" and "row collapsed" when a tree item opens or closes.
+
+Remove this patch once an AccessKit release does the same.
