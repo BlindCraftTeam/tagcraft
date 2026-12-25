@@ -202,7 +202,9 @@ pub struct App {
     preview_open: bool,
     /// Checker rows whose open/closed state differs from the default (sets open, the rest closed).
     check_toggled: HashSet<String>,
-    report: Option<Report>,
+    report: Option<Arc<Report>>,
+    /// The checker's list of `report`, built once for each run of the checks.
+    check_rows: Arc<Vec<crate::checktree::Row>>,
     report_rev: u64,
     check_opts: checks::Options,
     cycle: HashMap<String, usize>,
@@ -464,6 +466,7 @@ impl App {
             preview_open: false,
             check_toggled: HashSet::new(),
             report: None,
+            check_rows: Default::default(),
             report_rev: 0,
             check_opts: checks::Options::default(),
             cycle: HashMap::new(),
@@ -781,7 +784,8 @@ impl App {
         if let Some(d) = &self.doc {
             let r = checks::run(d, self.check_opts);
             let verdict = r.summary.text();
-            self.report = Some(r);
+            self.check_rows = Arc::new(crate::checktree::rows(&r, false).0);
+            self.report = Some(Arc::new(r));
             self.report_rev = self.rev;
             self.cycle.clear();
             let msg = if base.is_empty() { verdict.to_string() } else { format!("{base} {verdict}") };
@@ -3664,7 +3668,7 @@ impl App {
             self.checker_controls(ui);
             return;
         };
-        let (rows, _) = crate::checktree::rows(&r, false);
+        let rows = self.check_rows.clone();
         // worst severity below each row: 2 error, 1 warning, 0 passed
         let sev_of = |k: usize| if r.issues[k].sev == Sev::Fail { 2u8 } else { 1u8 };
         let mut worst = vec![0u8; rows.len()];
@@ -4250,13 +4254,7 @@ impl App {
                 m.move_focus(egui::FocusDirection::Next);
             });
         }
-        let screen = ctx.content_rect();
-        let modal_id = egui::Id::unique("tagcraft-dialog");
-        let modal = egui::Modal::new(modal_id).area(egui::Modal::default_area(modal_id).accessible_name(&title)).show(ctx, |ui| {
-            ui.set_min_width(360.0);
-            ui.set_max_width((screen.width() - 40.0).clamp(360.0, 640.0));
-            dialog_heading(ui, &title);
-            egui::ScrollArea::vertical().max_height((screen.height() - 140.0).max(200.0)).auto_shrink([true, true]).show(ui, |ui| {
+        let modal = crate::dialogs::show(ctx, &title, |ui| {
             match &mut dlg {
                 Dialog::Insert { target, pos, s } => {
                     ui.label(match pos {
@@ -4337,7 +4335,7 @@ impl App {
                     }
                 }
                 Dialog::Rename { rows } => {
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    crate::dialogs::list(ui, egui::ScrollArea::vertical().max_height(360.0), |ui| {
                         egui::Grid::new("ren").num_columns(2).striped(true).show(ui, |ui| {
                             ui.label(RichText::new("Current Tag Name").strong());
                             ui.label(RichText::new("New Tag Name").strong());
@@ -4446,7 +4444,7 @@ impl App {
                     if rows.is_empty() {
                         ui.label(RichText::new("This table has no rows (TR tags) yet.").color(pal().fail));
                     }
-                    egui::ScrollArea::both().max_height(380.0).show(ui, |ui| {
+                    crate::dialogs::list(ui, egui::ScrollArea::both().max_height(380.0), |ui| {
                         egui::Grid::new("tablegrid").spacing([6.0, 6.0]).show(ui, |ui| {
                             for (ri, r) in rows.iter().enumerate() {
                                 ui.label(RichText::new(format!("Row {}", ri + 1)).small());
@@ -4620,7 +4618,7 @@ impl App {
                 }
                 Dialog::LinkToc { rows, heads } => {
                     ui.label("Each ticked entry gets a link to the heading chosen for it. Entries were matched to headings by their text.");
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    crate::dialogs::list(ui, egui::ScrollArea::vertical().max_height(360.0), |ui| {
                         egui::Grid::new("toc").num_columns(3).striped(true).spacing([10.0, 6.0]).show(ui, |ui| {
                             ui.label(RichText::new("Link").strong());
                             ui.label(RichText::new("Table of contents entry").strong());
@@ -4673,7 +4671,7 @@ impl App {
                     ui.checkbox(only_unmapped, "Show only codes without a Unicode mapping");
                     ui.label(RichText::new("Type the text each code should be read as (for example a letter, or \"fi\" for a ligature). Empty fields stay as they are.").small());
                     if let Some(f) = fonts.get(*sel) {
-                        egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                        crate::dialogs::list(ui, egui::ScrollArea::vertical().max_height(380.0), |ui| {
                             egui::Grid::new("ucodes").num_columns(4).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
                                 for h in ["Code", "Now reads as", "New text", "Used in"] {
                                     ui.label(RichText::new(h).strong());
@@ -4686,7 +4684,13 @@ impl App {
                                     }
                                     ui.label(RichText::new(if f.two_byte { format!("{code:04X}") } else { format!("{code:02X}") }).monospace());
                                     match cur {
-                                        Some(t) if !missing => ui.label(format!("{t:?}")),
+                                        Some(t) if !missing => {
+                                            let r = ui.label(format!("{t:?}"));
+                                            if let Some(name) = spoken_char(t) {
+                                                ui.ctx().accesskit_node_builder(r.id, |n| n.set_value(name));
+                                            }
+                                            r
+                                        }
                                         _ => ui.label(RichText::new("no mapping").color(pal().fail)),
                                     };
                                     let e = edits.entry(*code).or_default();
@@ -4814,11 +4818,19 @@ impl App {
                     egui::Grid::new("bm").num_columns(6).show(ui, |ui| {
                         for (i, l) in levels.iter_mut().enumerate() {
                             ui.checkbox(&mut l.on, format!("H{}", i + 1));
-                            ui.checkbox(&mut l.bold, "Bold");
-                            ui.checkbox(&mut l.italic, "Italic");
+                            // the names say which level's they are, as the row does on screen
+                            let name = |ui: &egui::Ui, r: egui::Response, what: &str| {
+                                ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(format!("H{}: {what}", i + 1)));
+                            };
+                            let r = ui.checkbox(&mut l.bold, "Bold");
+                            name(ui, r, "Bold");
+                            let r = ui.checkbox(&mut l.italic, "Italic");
+                            name(ui, r, "Italic");
                             ui.label("Color:");
-                            ui.color_edit_button_rgb(&mut l.color);
-                            ui.checkbox(&mut l.open, "Open");
+                            let r = ui.color_edit_button_rgb(&mut l.color);
+                            name(ui, r, "Color");
+                            let r = ui.checkbox(&mut l.open, "Open");
+                            name(ui, r, "Open");
                             ui.end_row();
                         }
                     });
@@ -5064,7 +5076,7 @@ impl App {
                 Dialog::About => {
                     ui.label(RichText::new("TagCraft").strong().size(18.0));
                     ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-                    ui.label("A Linux PDF accessibility editor: tag tree editing, PDF/UA and WCAG checks, and structure repair tools.");
+                    ui.label("A PDF accessibility editor: tag tree editing, PDF/UA and WCAG checks, and structure repair tools.");
                     ui.label("Open source under the Apache License 2.0 (File › License Information). No licence key or sign-in is needed.");
                     ui.hyperlink_to("Source code: github.com/BlindCraftTeam/tagcraft", "https://github.com/BlindCraftTeam/tagcraft");
                     if ui.button("Close").clicked() {
@@ -5072,7 +5084,6 @@ impl App {
                     }
                 }
             }
-            });
         });
         ctx.accesskit_node_builder(modal.response.id, |node| node.set_modal());
         if modal.is_top_modal && !modal.any_popup_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -5278,7 +5289,48 @@ fn name_widget(ui: &egui::Ui, r: &egui::Response, name: impl Into<String>) {
 }
 
 /// The top of a dialog: its title as a heading (the dialog itself is named by its modal area).
-fn dialog_heading(ui: &mut egui::Ui, title: &str) {
+/// The name of a space or a punctuation mark that stands alone, which a screen reader may leave out.
+fn spoken_char(t: &str) -> Option<&'static str> {
+    let mut chars = t.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    Some(match c {
+        ' ' => "space",
+        '\u{A0}' => "no-break space",
+        '\u{AD}' => "soft hyphen",
+        '\t' => "tab",
+        '.' => "period",
+        ',' => "comma",
+        ':' => "colon",
+        ';' => "semicolon",
+        '!' => "exclamation mark",
+        '?' => "question mark",
+        '\'' => "apostrophe",
+        '"' => "quotation mark",
+        '\u{2018}' => "left single quotation mark",
+        '\u{2019}' => "right single quotation mark",
+        '\u{201C}' => "left quotation mark",
+        '\u{201D}' => "right quotation mark",
+        '-' => "hyphen",
+        '\u{2013}' => "en dash",
+        '\u{2014}' => "em dash",
+        '\u{2026}' => "ellipsis",
+        '\u{2022}' => "bullet",
+        '(' => "left parenthesis",
+        ')' => "right parenthesis",
+        '[' => "left bracket",
+        ']' => "right bracket",
+        '/' => "slash",
+        '\\' => "backslash",
+        '_' => "underscore",
+        '*' => "asterisk",
+        _ => return None,
+    })
+}
+
+pub(crate) fn dialog_heading(ui: &mut egui::Ui, title: &str) {
     let r = ui.label(RichText::new(title).strong().size(15.0));
     heading_info(ui, &r, title, 2);
     ui.add_space(4.0);
@@ -5625,6 +5677,5 @@ impl eframe::App for App {
         self.dialogs(&ctx);
         self.manual.ui(&ctx);
         crate::keys::restore_after_escape(&ctx, false);
-        let _ = Arc::new(());
     }
 }

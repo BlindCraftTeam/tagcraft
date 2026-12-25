@@ -121,6 +121,9 @@ pub fn rows(report: &Report, ai: bool) -> (Vec<Row>, Vec<usize>) {
             pdfua_caps.insert(*c);
         }
     }
+    // each finding's checks and wording, looked up once
+    let caps: Vec<Vec<&str>> = report.issues.iter().map(|i| captions_of(&i.msg)).collect();
+    let texts: Vec<String> = report.issues.iter().map(|i| original_text(&i.msg)).collect();
     let mut section = "";
     for (i, (depth, cap)) in outline.iter().enumerate() {
         if *depth == 0 {
@@ -138,11 +141,11 @@ pub fn rows(report: &Report, ai: bool) -> (Vec<Row>, Vec<usize>) {
                     "Quality" => iss.set == CheckSet::Quality,
                     // WCAG: the PDF/UA findings of the checks under each criterion, plus
                     // WCAG's own checks (contrast)
-                    "WCAG" => iss.set == CheckSet::PdfUa || (iss.set == CheckSet::Wcag && !captions_of(&iss.msg).iter().any(|c| pdfua_caps.contains(c))),
+                    "WCAG" => iss.set == CheckSet::PdfUa || (iss.set == CheckSet::Wcag && !caps[k].iter().any(|c| pdfua_caps.contains(c))),
                     _ => false,
                 };
-                if fits_set && captions_of(&iss.msg).contains(cap) {
-                    findings.push(Finding { msg: original_text(&iss.msg), issue: k });
+                if fits_set && caps[k].contains(cap) {
+                    findings.push(Finding { msg: texts[k].clone(), issue: k });
                     used[k] = true;
                 }
             }
@@ -184,4 +187,26 @@ pub fn text(report: &Report) -> String {
         s.push_str(&format!("(not in the tree) [{}] {} / {}: {}\n", i.set.label(), i.group, i.check, i.msg));
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    /// Matching each finding with the known messages is the slow part, so it is done once for each
+    /// finding, not once for each check (which took minutes on a long report).
+    #[test]
+    fn a_long_report_is_listed_quickly() {
+        let doc = crate::model::PdfDoc::load(crate::sample::sample_pdf(), None).unwrap();
+        let mut report = crate::checks::run(&doc, Default::default());
+        let one = super::rows(&report, false).0[0].count;
+        assert!(one > 0);
+        let some = report.issues.clone();
+        while report.issues.len() < 2000 {
+            report.issues.extend(some.iter().cloned());
+        }
+        let start = std::time::Instant::now();
+        let rows = super::rows(&report, false).0;
+        let took = start.elapsed();
+        assert_eq!(rows[0].count, one * report.issues.len() / some.len());
+        assert!(took.as_secs() < 3, "{} findings took {took:?}", report.issues.len());
+    }
 }

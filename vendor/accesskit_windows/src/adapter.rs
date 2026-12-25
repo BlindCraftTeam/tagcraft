@@ -40,6 +40,8 @@ struct AdapterChangeHandler<'a> {
     /// Nodes added in this update (BlindCraft): a selection container among them hasn't
     /// changed its selection, it has appeared.
     added_nodes: HashSet<FullNodeId>,
+    /// The node focus moved to in this update (BlindCraft).
+    newly_focused: Option<FullNodeId>,
 }
 
 impl<'a> AdapterChangeHandler<'a> {
@@ -50,6 +52,7 @@ impl<'a> AdapterChangeHandler<'a> {
             text_changed: HashSet::new(),
             selection_changed: HashMap::new(),
             added_nodes: HashSet::new(),
+            newly_focused: None,
         }
     }
 }
@@ -128,6 +131,14 @@ impl AdapterChangeHandler<'_> {
 
     fn enqueue_selection_changes(&mut self, tree: &Tree) {
         let tree_state = tree.state();
+        // An item that is selected as focus moves to it: the focus event already has the screen
+        // reader say it is selected, and Narrator would read it twice. A tab can be selected in the
+        // update after focus came to it (BlindCraft).
+        let newly_focused = self.newly_focused;
+        let said_with_focus = |id: FullNodeId| {
+            newly_focused == Some(id)
+                || tree_state.focus().is_some_and(|f| f.id() == id && f.role() == Role::Tab)
+        };
         for (id, changes) in self.selection_changed.iter() {
             // A tab list or list that appeared in this update: no "selected" event, or the
             // screen reader announces its selected item away from where focus is (BlindCraft).
@@ -156,13 +167,15 @@ impl AdapterChangeHandler<'_> {
             }
 
             if let Some(only_selected_child) = only_selected_child {
-                self.queue.push(QueuedEvent::Simple {
-                    element: self
-                        .context
-                        .get_or_create_platform_node(only_selected_child.id())
-                        .into_interface(),
-                    event_id: UIA_SelectionItem_ElementSelectedEventId,
-                });
+                if !said_with_focus(only_selected_child.id()) {
+                    self.queue.push(QueuedEvent::Simple {
+                        element: self
+                            .context
+                            .get_or_create_platform_node(only_selected_child.id())
+                            .into_interface(),
+                        event_id: UIA_SelectionItem_ElementSelectedEventId,
+                    });
+                }
                 self.queue.push(QueuedEvent::PropertyChanged {
                     element: self
                         .context
@@ -198,16 +211,19 @@ impl AdapterChangeHandler<'_> {
                     let container_is_multiselectable =
                         container.is_some_and(|c| c.is_multiselectable());
                     for added_id in changes.added_items.iter() {
-                        self.queue.push(QueuedEvent::Simple {
-                            element: self
-                                .context
-                                .get_or_create_platform_node(*added_id)
-                                .into_interface(),
-                            event_id: match container_is_multiselectable {
-                                true => UIA_SelectionItem_ElementAddedToSelectionEventId,
-                                false => UIA_SelectionItem_ElementSelectedEventId,
-                            },
-                        });
+                        // (while a tab list changes tabs, two can count as selected for one update)
+                        if container_is_multiselectable || !said_with_focus(*added_id) {
+                            self.queue.push(QueuedEvent::Simple {
+                                element: self
+                                    .context
+                                    .get_or_create_platform_node(*added_id)
+                                    .into_interface(),
+                                event_id: match container_is_multiselectable {
+                                    true => UIA_SelectionItem_ElementAddedToSelectionEventId,
+                                    false => UIA_SelectionItem_ElementSelectedEventId,
+                                },
+                            });
+                        }
                         self.queue.push(QueuedEvent::PropertyChanged {
                             element: self
                                 .context
@@ -349,6 +365,7 @@ impl TreeChangeHandler for AdapterChangeHandler<'_> {
     }
 
     fn focus_moved(&mut self, _old_node: Option<&NodeRef>, new_node: Option<&NodeRef>) {
+        self.newly_focused = new_node.map(|n| n.id());
         if let Some(new_node) = new_node {
             self.queue.push(focus_event(self.context, new_node.id()));
         }

@@ -1,4 +1,4 @@
-//! TagCraft: a Linux PDF accessibility editor (tag tree, properties, PDF/UA + WCAG checker,
+//! TagCraft: a PDF accessibility editor (tag tree, properties, PDF/UA + WCAG checker,
 //! structure repair tools). Usage: tagcraft [file.pdf] [--screenshot out.png]
 
 // Windows: a windowed program, so no console window opens beside it
@@ -12,6 +12,7 @@ mod checktree;
 mod content;
 mod contentlist;
 mod contrast;
+mod dialogs;
 mod dump;
 mod extra;
 mod fontembed;

@@ -793,10 +793,10 @@ tree ([Workflow D](#6-workflow-d--edit-the-tag-tree)).
 
 ## 13. Using TagCraft with a screen reader and the keyboard
 
-TagCraft works with the **Orca** screen reader on Linux, **NVDA** on Windows and **VoiceOver**
-on macOS. Buttons,
-check boxes, drop-downs, text fields, the checker results, the page view and every tag in
-the tree have spoken names, for example *"H1 tag: Spring at the Garden, collapsed, level 2"*.
+TagCraft works with the **Orca** screen reader on Linux, **NVDA** and **Narrator** on
+Windows, and **VoiceOver** on macOS. Buttons, check boxes, drop-downs, text fields, the
+checker results, the page view and every tag in the tree have spoken names, for example
+*"H1 tag: Spring at the Garden, collapsed, level 2"*.
 
 | Keys | Action |
 |---|---|

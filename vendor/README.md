@@ -113,6 +113,15 @@ they were and then a tab they weren't on. Found with Orca 51.2's debug log, 2026
 
 A selection that changes in a list that was already there is announced as before.
 
+## Focus on a newly selected item is said once (`accesskit_windows`)
+
+Upstream sends both a focus event and `SelectionItem_ElementSelected` when an item is selected as focus
+moves to it (an arrow key on a tab). Narrator reads both, so it said every tab twice ("Content tab
+item, 2 of 6, selected"). `src/adapter.rs` keeps the node focus moved to in the update
+(`newly_focused`) and sends only the focus event for it, and for a tab that has focus already (a tab
+can be selected in the update after focus came to it, and for one update two tabs can count as
+selected); `IsSelected` changed is still sent.
+
 ## accesskit_macos: tree and heading levels, open and closed
 
 `accesskit_macos` 0.27.2 from crates.io (MIT OR Apache-2.0, by the AccessKit authors), with these
