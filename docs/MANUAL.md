@@ -774,6 +774,10 @@ tree ([Workflow D](#6-workflow-d--edit-the-tag-tree)).
 - **File → Save as...** writes a new file and leaves the original untouched. **Recommended for
   your first edits of a file.**
 - Closing a document or quitting with unsaved changes asks whether to save first.
+- A form from Adobe's tools can carry a *usage rights* signature, which signs the file exactly as
+  it was. TagCraft takes it out of the saved copy, because Acrobat Reader lets nobody fill in a
+  form whose signature no longer matches. If Reader says it can't save what you type into the
+  form, keep only the regular form ([The Content tab](#the-content-tab-every-pages-content-as-a-list)).
 
 ---
 

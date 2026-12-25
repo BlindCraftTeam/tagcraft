@@ -1651,9 +1651,36 @@ impl PdfDoc {
         if self.structure_changed && self.tree.root.is_some() {
             self.rebuild_parent_tree();
         }
+        self.drop_usage_rights();
         let mut buf = vec![];
         self.doc.save_to(&mut buf).map_err(|e| format!("The document could not be saved due to an error.\n\n{e}"))?;
-        Ok(buf)
+        Ok(complete_xref(buf))
+    }
+
+    /// Takes out the usage rights signature Adobe adds to forms (ISO 32000-1, 12.8.2.3), which
+    /// signs the whole file as it was: in a changed file it no longer matches, and Acrobat Reader
+    /// then lets nobody fill in the form. A certifying signature (DocMDP) stays.
+    fn drop_usage_rights(&mut self) {
+        let cat = self.catalog();
+        let Some(perms) = get_dict(&self.doc, &cat, b"Perms") else { return };
+        let mut perms = perms.clone();
+        let rights: Vec<Object> = [&b"UR3"[..], b"UR"].iter().filter_map(|k| perms.remove(k)).collect();
+        if rights.is_empty() {
+            return;
+        }
+        // the signature, and the dictionary itself where it is an object of its own
+        for id in rights.iter().filter_map(|r| r.as_reference().ok()).chain(ref_of(&cat, b"Perms")) {
+            self.doc.objects.remove(&id);
+        }
+        let val = if perms.is_empty() { None } else { Some(Object::Dictionary(perms)) };
+        if let Some(c) = self.catalog_mut() {
+            match val {
+                Some(v) => c.set("Perms", v),
+                None => {
+                    c.remove(b"Perms");
+                }
+            }
+        }
     }
 
     pub fn save(&mut self, path: PathBuf) -> Result<(), String> {
@@ -1672,6 +1699,69 @@ impl PdfDoc {
         self.content_changed = false;
         Ok(())
     }
+}
+
+/// Lists every object number from 0 up in the file's cross-reference stream, the unused ones as
+/// free (ISO 32000-1, 7.5.4 and 7.5.8). lopdf leaves object 0 and the unused numbers out, and
+/// readers such as poppler report the missing entry 0. A file with a classic table stays as it is.
+fn complete_xref(buf: Vec<u8>) -> Vec<u8> {
+    complete_xref_stream(&buf).unwrap_or(buf)
+}
+
+fn complete_xref_stream(buf: &[u8]) -> Option<Vec<u8>> {
+    const ENTRY: usize = 7; // lopdf writes /W[1 4 2]
+    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
+    let tail = &buf[buf.len().saturating_sub(64)..];
+    let tail = &tail[find(tail, b"startxref")?..];
+    let start: usize = std::str::from_utf8(tail).ok()?.split_whitespace().nth(1)?.parse().ok()?;
+    let xref = buf.get(start..)?;
+    let index_at = find(xref, b"/Index[")?;
+    let index_end = index_at + find(&xref[index_at..], b"]")? + 1;
+    let index: Vec<usize> = std::str::from_utf8(&xref[index_at + 7..index_end - 1]).ok()?.split_whitespace().map(|n| n.parse().ok()).collect::<Option<_>>()?;
+    find(xref, b"/W[1 4 2]")?;
+
+    let used: usize = index.chunks(2).map(|c| c.get(1).copied().unwrap_or(0)).sum();
+    let old_length = format!("/Length {}", used * ENTRY);
+    let length_at = find(xref, old_length.as_bytes())?;
+    let data_at = find(xref, b"stream\n")? + 7;
+    let data = xref.get(data_at..data_at + used * ENTRY)?;
+
+    let size = index.chunks(2).map(|c| c.iter().sum::<usize>()).max()?;
+    let mut entries: Vec<Option<&[u8]>> = vec![None; size];
+    let numbers = index.chunks(2).flat_map(|c| c[0]..c.iter().sum());
+    for (number, entry) in numbers.zip(data.chunks(ENTRY)) {
+        entries[number] = Some(entry);
+    }
+    // each free entry names the next free object, the last one object 0
+    let mut full = vec![0; size * ENTRY];
+    let mut next_free = 0u32;
+    for (number, entry) in entries.iter().enumerate().rev() {
+        let out = &mut full[number * ENTRY..][..ENTRY];
+        match entry {
+            Some(e) if number > 0 => out.copy_from_slice(e),
+            _ => {
+                out[1..5].copy_from_slice(&next_free.to_be_bytes());
+                if number == 0 {
+                    out[5..].copy_from_slice(&u16::MAX.to_be_bytes());
+                }
+                next_free = number as u32;
+            }
+        }
+    }
+
+    let mut parts = [(index_at, index_end, format!("/Index[0 {size}]")), (length_at, length_at + old_length.len(), format!("/Length {}", full.len()))];
+    parts.sort();
+    let mut out = buf[..start].to_vec();
+    let mut at = 0;
+    for (from, to, text) in parts {
+        out.extend(&xref[at..from]);
+        out.extend(text.as_bytes());
+        at = to;
+    }
+    out.extend(&xref[at..data_at]);
+    out.extend(full);
+    out.extend(&xref[data_at + data.len()..]);
+    Some(out)
 }
 
 pub fn is_elem(doc: &Document, id: ObjectId) -> bool {

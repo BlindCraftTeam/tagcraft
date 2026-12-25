@@ -29,6 +29,66 @@ fn sample_has_tree_and_content() {
     assert!(!has(&d, "Structural parent tree"), "{:?}", checks::run(&d, Default::default()).issues.iter().filter(|i| i.check == "Structural parent tree").map(|i| i.msg.clone()).collect::<Vec<_>>());
 }
 
+/// The saved cross-reference stream lists every object number from 0 up, unused ones as free, each
+/// naming the next, and the file reads back the same.
+#[test]
+fn saved_xref_starts_at_object_0() {
+    let mut d = sample();
+    d.doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceStream;
+    let (unused, last) = (d.doc.max_id + 3, d.doc.max_id + 5);
+    d.doc.objects.insert((last, 0), lopdf::Object::Integer(7));
+    d.doc.max_id = last;
+    let bytes = d.to_bytes().expect("saves");
+
+    let at = |needle: &[u8]| bytes.windows(needle.len()).rposition(|w| w == needle).unwrap();
+    let size = last as usize + 2; // the cross-reference stream itself comes last
+    let index = format!("/Index[0 {size}]");
+    assert!(bytes.windows(index.len()).any(|w| w == index.as_bytes()));
+    let start = bytes[at(b"/Type/XRef")..].windows(7).position(|w| w == b"stream\n").unwrap() + at(b"/Type/XRef") + 7;
+    let entry = |n: u32| &bytes[start + n as usize * 7..][..7];
+    let free = |n: u32| (entry(n)[0], u32::from_be_bytes(entry(n)[1..5].try_into().unwrap()));
+    assert_eq!(&entry(0)[5..], [255, 255]);
+    assert_eq!(free(unused), (0, unused + 1));
+    assert_eq!(free(unused + 1), (0, 0));
+    assert_eq!(entry(last)[0], 1);
+    let mut n = 0;
+    loop {
+        assert_eq!(free(n).0, 0, "object {n} is in the free list");
+        n = free(n).1;
+        if n == 0 {
+            break;
+        }
+    }
+
+    let back = PdfDoc::load(bytes, None).expect("reloads");
+    assert_eq!(back.doc.get_object((last, 0)).unwrap().as_i64().unwrap(), 7);
+    assert_eq!(back.pages.len(), d.pages.len());
+    assert_eq!(back.tree.nodes.len(), d.tree.nodes.len());
+}
+
+/// Adobe's usage rights signature no longer fits a changed file and stops Reader from filling in
+/// the form, so it goes; a certifying signature stays.
+#[test]
+fn saving_drops_usage_rights_and_keeps_certification() {
+    use lopdf::{dictionary, Object};
+    let mut d = sample();
+    let rights = d.doc.add_object(dictionary! { "Type" => "Sig" });
+    let certified = d.doc.add_object(dictionary! { "Type" => "Sig" });
+    d.set_catalog_entry("Perms", Some(dictionary! { "UR3" => rights, "DocMDP" => certified }.into()));
+    let back = reload(&mut d);
+    let perms = back.catalog().get(b"Perms").and_then(Object::as_dict).cloned().unwrap();
+    assert!(!perms.has(b"UR3"));
+    assert_eq!(perms.get(b"DocMDP").unwrap().as_reference().unwrap(), certified);
+    assert!(back.doc.get_object(rights).is_err() && back.doc.get_object(certified).is_ok());
+
+    let rights = d.doc.add_object(dictionary! { "Type" => "Sig" });
+    let perms = d.doc.add_object(dictionary! { "UR3" => rights });
+    d.set_catalog_entry("Perms", Some(perms.into()));
+    let back = reload(&mut d);
+    assert!(!back.catalog().has(b"Perms"));
+    assert!(back.doc.get_object(perms).is_err() && back.doc.get_object(rights).is_err());
+}
+
 #[test]
 fn edit_tree_and_save() {
     let mut d = sample();

@@ -2,7 +2,7 @@
 # 2. TagCraft's installers: builds every one as the release does (release.yml), installs each as
 #    a person would, starts the installed TagCraft as an MCP server (no screen needed), has it
 #    name a scanned page and read it with the built-in OCR (.github/scripts/mcp-check.sh / .py),
-#    and removes it again.
+#    and removes it again. On macOS it also opens the window and keeps pictures of it.
 # Runs on a push to a test/ branch, or by hand.
 name: Platform tests
 
@@ -237,6 +237,22 @@ jobs:
           else
             echo "No Rosetta on this runner: the Intel program was built but not started"
           fi
+          # its window: opened as Finder opens it, then drawn by the app itself with a PDF open
+          mkdir window
+          open /Applications/TagCraft.app
+          swift .github/scripts/mac-window.swift
+          sleep 3
+          screencapture -x window/screen.png || echo "no picture of the screen"
+          pkill -x tagcraft
+          "$app/MacOS/tagcraft" .github/test-files/scanned.pdf --screenshot window/tagcraft.png
+          test -s window/tagcraft.png
           rm -rf /Applications/TagCraft.app
           test ! -e /Applications/TagCraft.app
           echo "$(date +%H:%M:%S) ok: removed on $(uname -m)"
+      - name: Pictures of the window
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-window
+          path: window
+          if-no-files-found: ignore
