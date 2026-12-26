@@ -9,6 +9,8 @@
 //!   to whichever control is nearest on screen, which gives every page a second, unpredictable
 //!   way around; [`filter_input`] stops that. Menus, drop-down lists, text fields and sliders keep
 //!   their arrow keys.
+//! - A mouse click moves focus to the control it lands on, so the keyboard carries on from there
+//!   ([`focus_clicked`], and [`focus_on_click`] for the items of a group).
 //! - Escape never drops focus. egui clears focus on Escape; [`restore_after_escape`] puts it back
 //!   where it was when nothing else (a dialog closing, Settings closing) chose a new place.
 
@@ -36,6 +38,65 @@ pub fn claim_arrows(ui: &Ui, id: Id) {
     ui.memory_mut(|m| {
         m.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() });
     });
+}
+
+/// Run at the start of a frame: a control that takes focus and was just clicked with the mouse gets
+/// it. `opener` is the control that opened the menu or drop-down list that is open, if one is: a
+/// click inside it leaves focus on the opener, because the clicked item goes away. Screen readers'
+/// own clicks move no focus.
+pub fn focus_clicked(ctx: &Context, opener: Option<Id>) {
+    let Some(id) = ctx.viewport(|v| v.interact_widgets.clicked) else { return };
+    let Some(clicked) = ctx.read_response(id) else { return };
+    if let Some(o) = opener.and_then(|o| ctx.read_response(o)).filter(|o| o.layer_id != clicked.layer_id) {
+        ctx.memory_mut(|m| m.request_focus(o.id));
+    } else if clicked.sense.is_focusable() && clicked.enabled() {
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+}
+
+/// Whether the mouse has just clicked `id`. A row of a list or tree has to be focusable in the same
+/// frame it gets focus, or VoiceOver stays on the whole list.
+pub fn just_clicked(ctx: &Context, id: Id) -> bool {
+    ctx.viewport(|v| v.interact_widgets.clicked) == Some(id)
+}
+
+/// For an item of a group (a tab, a row of a list): only the group's Tab stop is focusable, so
+/// [`focus_clicked`] passes the others by. Call it before asking the item whether it has focus.
+/// Returns whether it was clicked.
+pub fn focus_on_click(response: &Response) -> bool {
+    let clicked = just_clicked(&response.ctx, response.id);
+    if clicked {
+        response.request_focus();
+    }
+    clicked
+}
+
+/// The arrow keys, Home and End in an open menu: from the button that opened it (Down to the first
+/// item, Up to the last) and between its items, round from the last to the first. `items` are the
+/// ones that can be chosen.
+pub fn menu_arrows(ui: &Ui, opener: &Response, items: &[Response]) {
+    let at = items.iter().position(|r| r.has_focus());
+    if items.is_empty() || (at.is_none() && !opener.has_focus()) {
+        return;
+    }
+    claim_arrows(ui, at.map_or(opener.id, |i| items[i].id));
+    let last = items.len() - 1;
+    let to = ui.input_mut(|i| {
+        if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
+            Some(at.map_or(0, |a| if a == last { 0 } else { a + 1 }))
+        } else if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
+            Some(at.map_or(last, |a| if a == 0 { last } else { a - 1 }))
+        } else if i.consume_key(Modifiers::NONE, Key::Home) {
+            Some(0)
+        } else if i.consume_key(Modifiers::NONE, Key::End) {
+            Some(last)
+        } else {
+            None
+        }
+    });
+    if let Some(to) = to {
+        items[to].request_focus();
+    }
 }
 
 /// Control+Space, also on a Mac, where Command+Space belongs to Spotlight.
@@ -117,6 +178,7 @@ impl Roving {
             response.request_focus();
             ui.ctx().data_mut(|d| d.remove::<usize>(self.pending_id()));
         }
+        focus_on_click(response);
         if !response.has_focus() || self.count == 0 {
             return None;
         }
@@ -162,6 +224,39 @@ mod tests {
         let mut raw = RawInput { events: vec![Event::Key { key: Key::ArrowLeft, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT }], ..Default::default() };
         filter_input(&ctx, &mut raw);
         assert_eq!(raw.events.len(), 1);
+    }
+
+    /// A click on a button, on an item of a group and on plain text, each with focus elsewhere.
+    #[test]
+    fn a_click_moves_focus() {
+        let ctx = Context::default();
+        let mut rects = [egui::Rect::NOTHING; 3];
+        let mut ids = [Id::unique("none"); 3];
+        let frame = |events: Vec<Event>, rects: &mut [egui::Rect; 3], ids: &mut [Id; 3]| {
+            let mut out = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+                focus_clicked(ui.ctx(), None);
+                let button = ui.button("button");
+                let group = Roving::new(Id::unique("g"), 2, 0);
+                let (_, first) = ui.allocate_exact_size(egui::vec2(40.0, 20.0), group.sense(ui, 0));
+                group.item(ui, 0, &first);
+                let (_, second) = ui.allocate_exact_size(egui::vec2(40.0, 20.0), group.sense(ui, 1));
+                group.item(ui, 1, &second);
+                let text = ui.add(egui::Label::new("text").sense(Sense::CLICK));
+                *rects = [button.rect, second.rect, text.rect];
+                *ids = [button.id, second.id, text.id];
+            });
+            out.textures_delta.clear();
+            ctx.memory(|m| m.focused())
+        };
+        frame(vec![], &mut rects, &mut ids);
+        for (n, takes) in [(0, true), (1, true), (2, false)] {
+            let pos = rects[n].center();
+            let press = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            frame(vec![Event::PointerMoved(pos)], &mut rects, &mut ids);
+            frame(vec![press(true)], &mut rects, &mut ids);
+            let focused = frame(vec![press(false)], &mut rects, &mut ids);
+            assert_eq!(focused == Some(ids[n]), takes, "control {n}");
+        }
     }
 
     #[test]

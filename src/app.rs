@@ -987,6 +987,16 @@ impl App {
         });
     }
 
+    /// A menu that closed takes the focused item with it: focus goes back to the button that
+    /// opened the menu, unless a click has put it somewhere else.
+    fn menu_closed(&mut self, button: &egui::Response, closed: bool) {
+        let elsewhere = button.ctx.input(|i| i.pointer.any_click()) && !button.has_focus();
+        if closed && !elsewhere {
+            button.request_focus();
+            self.last_focus = Some(button.id);
+        }
+    }
+
     fn ribbon(&mut self, ui: &mut egui::Ui) {
         use crate::icons::{self as ic, icon, with, Badge};
         egui::Panel::top("ribbon").frame(egui::Frame::NONE.fill(pal().ribbon).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 2 })).show(ui, |ui| {
@@ -1010,6 +1020,7 @@ impl App {
                     .show(|ui| {
                         ui.set_min_width(230.0);
                         ui.set_max_width(250.0);
+                        let mut items = vec![];
                         for (ico, name, enabled) in [
                             (icon(ic::FOLDER_OPEN), "Open", true),
                             (icon(ic::FILE_X), "Close", has),
@@ -1023,14 +1034,20 @@ impl App {
                             if name == "Undo" || name == "Product Information" || name == "Quit" {
                                 ui.separator();
                             }
-                            if ic::menu_item(ui, ico, name, enabled).clicked() {
+                            let r = ic::menu_item(ui, ico, name, enabled);
+                            if r.clicked() {
                                 pick = Some(name);
                             }
+                            if enabled {
+                                items.push(r);
+                            }
                         }
+                        crate::keys::menu_arrows(ui, &file, &items);
                     });
                 if pick.is_some() {
                     open = false;
                 }
+                self.menu_closed(&file, self.file_menu && !open);
                 self.file_menu = open;
                 match pick {
                     Some("Open") => self.guarded(After::Open),
@@ -1085,15 +1102,20 @@ impl App {
                         .show(|ui| {
                             ui.set_min_width(220.0);
                             ui.set_max_width(240.0);
+                            let mut items = vec![];
                             for (ico, name) in [(icon(ic::BOOK_OPEN), "User Manual"), (icon(ic::INFO), "Product Information"), (icon(ic::FILE_PDF), "Open sample document")] {
-                                if ic::menu_item(ui, ico, name, true).clicked() {
+                                let r = ic::menu_item(ui, ico, name, true);
+                                if r.clicked() {
                                     hpick = Some(name);
                                 }
+                                items.push(r);
                             }
+                            crate::keys::menu_arrows(ui, &help, &items);
                         });
                     if hpick.is_some() {
                         hopen = false;
                     }
+                    self.menu_closed(&help, self.help_menu && !hopen);
                     self.help_menu = hopen;
                     match hpick {
                         Some("User Manual") => {
@@ -1780,19 +1802,23 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
         let rid = row_id(row);
         // only the Tab stop (or the row an arrow key just moved to) takes Tab
-        let sense = if stop || self.focus_row == Some(rid) { Sense::click_and_drag() } else { Sense::CLICK | Sense::DRAG };
+        let sense = if stop || self.focus_row == Some(rid) || crate::keys::just_clicked(ui.ctx(), rid) { Sense::click_and_drag() } else { Sense::CLICK | Sense::DRAG };
         let resp = ui.interact(rect, rid, sense);
         if self.focus_row == Some(rid) {
             resp.request_focus();
             resp.scroll_to_me(None);
             self.focus_row = None;
         }
+        if crate::keys::focus_on_click(&resp) {
+            // a right click opens the row's menu: focus comes back here after it
+            self.focus_outside_popup = Some(rid);
+        }
         // keyboard: Up/Down move, Home/End to the first and last row, Right/Left open/close,
         // Enter/Space select, Ctrl+Space add to or take out of the selection
         let mut key_select = false;
         let mut key_add = false;
         let mut key_toggle: Option<bool> = None;
-        if resp.has_focus() {
+        if resp.has_focus() && !egui::Popup::is_any_open(ui.ctx()) {
             use egui::Key;
             self.tree_stop = Some(rid);
             crate::keys::claim_arrows(ui, rid);
@@ -3028,8 +3054,9 @@ impl App {
                         let row = &rows[j];
                         let width = ui.available_width();
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
-                        let sense = if Some(row.id) == stop || pending_focus == Some(row.id) { Sense::click() } else { Sense::CLICK };
+                        let sense = if Some(row.id) == stop || pending_focus == Some(row.id) || crate::keys::just_clicked(ui.ctx(), row.id) { Sense::click() } else { Sense::CLICK };
                         let resp = ui.interact(rect, row.id, sense);
+                        crate::keys::focus_on_click(&resp);
                         if pending_focus == Some(row.id) {
                             resp.request_focus();
                             resp.scroll_to_me(None);
@@ -3757,13 +3784,14 @@ impl App {
                     let width = width_of(ui);
                     let h = if sh.finding.is_some() { 20.0 } else { 22.0 };
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
-                    let sense = if Some(sh.id) == stop || self.check_focus == Some(sh.id) { Sense::click() } else { Sense::CLICK };
+                    let sense = if Some(sh.id) == stop || self.check_focus == Some(sh.id) || crate::keys::just_clicked(ui.ctx(), sh.id) { Sense::click() } else { Sense::CLICK };
                     let resp = ui.interact(rect, sh.id, sense);
                     if self.check_focus == Some(sh.id) {
                         resp.request_focus();
                         resp.scroll_to_me(None);
                         self.check_focus = None;
                     }
+                    crate::keys::focus_on_click(&resp);
                     // keyboard: Up/Down move, Home/End to the first and last row, Right opens a
                     // group (or goes into an open one), Left closes it (or goes to its group),
                     // Enter or Space opens and closes a group and shows a problem
@@ -5607,12 +5635,18 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let menu_open = self.file_menu || self.help_menu || egui::Popup::is_any_open(&ctx);
+        crate::keys::focus_clicked(&ctx, self.focus_outside_popup.filter(|_| menu_open));
+        // Escape closes a menu or list and clears focus with it
+        if menu_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused()).is_none() {
+            self.focus_back = self.focus_outside_popup.map(|f| (f, 2));
+        }
         // a choice made in a drop-down list closed it: focus goes back to the list's button
         if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(CHOSEN))).unwrap_or(false) {
             if let Some(f) = self.focus_outside_popup {
                 ctx.memory_mut(|m| m.request_focus(f));
             }
-        } else if !egui::Popup::is_any_open(&ctx) {
+        } else if !menu_open {
             if let Some(f) = ctx.memory(|m| m.focused()) {
                 self.focus_outside_popup = Some(f);
             }

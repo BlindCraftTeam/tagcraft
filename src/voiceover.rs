@@ -10,7 +10,9 @@
 //!   one another (each has its level), and each has one cell with its text, because VoiceOver's
 //!   cursor goes to cells, never to rows. The tree has the focus and the row the person is on is the
 //!   selected one, because that is the row VoiceOver's cursor follows. A row that is selected in
-//!   TagCraft says so in its name.
+//!   TagCraft says so in its name. When a mouse click brings the focus into a tree, VoiceOver stays
+//!   on the whole tree and is silent for the arrow keys after it: the clicked row's cell has the
+//!   focus then, until the person moves on.
 //!
 //! Orca and NVDA read the tree as egui makes it, so it stays that way on Linux and Windows.
 
@@ -25,6 +27,10 @@ pub struct VoiceOver {
     cells: HashMap<NodeId, NodeId>,
     /// Each tree's row the person is on, or was last.
     current: HashMap<NodeId, NodeId>,
+    /// The focus egui gave last.
+    focus: Option<NodeId>,
+    /// The row a click brought the focus to from outside its tree.
+    clicked: Option<NodeId>,
 }
 
 impl egui::Plugin for VoiceOver {
@@ -32,10 +38,11 @@ impl egui::Plugin for VoiceOver {
         "voiceover"
     }
 
-    fn output_hook(&mut self, _: &egui::Context, output: &mut egui::FullOutput) {
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
         if let Some(update) = &mut output.platform_output.accesskit_update {
             correct(&mut update.nodes);
-            self.outlines(&mut update.nodes, &mut update.focus);
+            let clicked = ctx.viewport(|v| v.interact_widgets.clicked).map(|id| id.accesskit_id());
+            self.outlines(&mut update.nodes, &mut update.focus, clicked);
         }
     }
 
@@ -77,7 +84,13 @@ pub fn stays(ctx: &egui::Context, list: &str, i: usize) -> bool {
 
 impl VoiceOver {
     /// Gives each tree the focus of its rows, a selected row and a cell in every row.
-    fn outlines(&mut self, nodes: &mut Vec<(NodeId, Node)>, focus: &mut NodeId) {
+    /// `clicked` is what the mouse has just clicked.
+    fn outlines(&mut self, nodes: &mut Vec<(NodeId, Node)>, focus: &mut NodeId, clicked: Option<NodeId>) {
+        let given = *focus;
+        let before = self.focus.replace(given);
+        if before != Some(given) {
+            self.clicked = None;
+        }
         let at: HashMap<NodeId, usize> = nodes.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
         let mut current = HashMap::new();
         let mut unseen = HashSet::new();
@@ -100,11 +113,20 @@ impl VoiceOver {
             let on = rows.iter().map(|&r| nodes[r].0).find(|id| id == focus);
             if on.is_some() {
                 *focus = tree;
+                let outside = before.is_none_or(|b| !rows.iter().any(|&r| nodes[r].0 == b));
+                if outside && clicked == Some(given) {
+                    self.clicked = clicked;
+                }
+                if self.clicked == Some(given) {
+                    *focus = cell_of(given);
+                }
             }
             let last = self.current.get(&tree).copied().filter(|id| rows.iter().any(|&r| nodes[r].0 == *id));
             if let Some(row) = on.or(last).or(rows.first().map(|&r| nodes[r].0)) {
                 current.insert(tree, row);
                 nodes[i].1.add_action(Action::Focus);
+                // without it, VoiceOver's press clicks wherever the mouse is
+                nodes[i].1.add_action(Action::Click);
             }
             for (n, r) in rows.into_iter().enumerate() {
                 let (id, row) = &mut nodes[r];
@@ -127,7 +149,7 @@ impl VoiceOver {
                     cell.add_action(Action::Click);
                 }
                 cell.set_children(row.children().to_vec());
-                let cell_id = NodeId(id.0 ^ 0x7467_6365_6c6c);
+                let cell_id = cell_of(id);
                 row.set_children(vec![cell_id]);
                 self.cells.insert(cell_id, id);
                 nodes.push((cell_id, cell));
@@ -168,6 +190,10 @@ impl VoiceOver {
         }
         true
     }
+}
+
+fn cell_of(row: NodeId) -> NodeId {
+    NodeId(row.0 ^ 0x7467_6365_6c6c)
 }
 
 /// A tree's rows, also those in containers inside it.
@@ -346,7 +372,7 @@ mod tests {
         let mut vo = VoiceOver::default();
         let mut nodes = start.clone();
         let mut focus = NodeId(3);
-        vo.outlines(&mut nodes, &mut focus);
+        vo.outlines(&mut nodes, &mut focus, None);
         assert_eq!(focus, NodeId(1));
         assert_eq!((nodes[1].1.position_in_set(), nodes[2].1.position_in_set()), (Some(0), Some(1)));
         assert_eq!((nodes[1].1.is_selected(), nodes[2].1.is_selected()), (Some(false), Some(true)));
@@ -357,15 +383,23 @@ mod tests {
         // a row that only stands in for a parent out of view is left out
         nodes = start.clone();
         nodes[1].1.set_bounds(Rect::new(0.0, 5.0, 90.0, 5.0));
-        VoiceOver::default().outlines(&mut nodes, &mut NodeId(3));
+        VoiceOver::default().outlines(&mut nodes, &mut NodeId(3), None);
         assert!(!nodes.iter().any(|(id, _)| *id == NodeId(2)));
         assert_eq!(nodes[0].1.children(), [NodeId(3)]);
 
         // with the focus elsewhere, the tree keeps its row
-        nodes = start;
+        nodes = start.clone();
         focus = NodeId(9);
-        vo.outlines(&mut nodes, &mut focus);
+        vo.outlines(&mut nodes, &mut focus, None);
         assert_eq!((focus, nodes[2].1.is_selected()), (NodeId(9), Some(true)));
+
+        // a click from outside the tree: the row's cell has the focus until the person moves on
+        let tree = NodeId(1);
+        for (on, clicked, given) in [(3, Some(3), cell), (3, None, cell), (2, None, tree), (3, Some(3), tree)] {
+            focus = NodeId(on);
+            vo.outlines(&mut start.clone(), &mut focus, clicked.map(NodeId));
+            assert_eq!(focus, given, "{on} {clicked:?}");
+        }
 
         let sent = |target, action| {
             let (mut t, mut a) = (target, action);
@@ -375,6 +409,7 @@ mod tests {
         assert_eq!(sent(cell, Action::Click), (NodeId(3), Action::Click));
         assert_eq!(sent(NodeId(2), Action::Click), (NodeId(2), Action::Focus));
         assert_eq!(sent(NodeId(1), Action::Focus), (NodeId(3), Action::Focus));
+        assert_eq!(sent(NodeId(1), Action::Click), (NodeId(3), Action::Click));
         assert_eq!(sent(NodeId(9), Action::Click), (NodeId(9), Action::Click));
     }
 
