@@ -92,6 +92,7 @@ fn parse_rgb(text: &str) -> Option<[u8; 3]> {
 }
 
 /// A text size factor kept to what makes sense (Windows allows 100 to 225 percent).
+#[cfg_attr(target_os = "macos", allow(dead_code))] // macOS has no text size setting to read
 fn sane_scale(scale: f32) -> f32 {
     if scale.is_finite() { scale.clamp(1.0, 3.0) } else { 1.0 }
 }

@@ -439,6 +439,8 @@ impl App {
         if cfg!(target_os = "macos") {
             ctx.add_plugin(crate::voiceover::VoiceOver::default());
         }
+        #[cfg(target_os = "macos")]
+        crate::macquit::install(&ctx);
         // the system's colours, dark mode, high contrast, font and text size
         crate::look::install(&ctx, &look);
         crate::look::install_fonts(&ctx, look.font.as_deref());
@@ -2265,8 +2267,8 @@ impl App {
                 actual: n.actual.clone().unwrap_or_default(),
                 e: n.e.clone().unwrap_or_default(),
                 idstr: n.idstr.clone().unwrap_or_default(),
-                headers: d.attr(id, "Table", b"Headers").map(|o| as_list(&d.doc, &o).iter().filter_map(text_of).collect::<Vec<_>>().join(", ")).unwrap_or_default(),
-                summary: d.attr(id, "Table", b"Summary").and_then(|o| text_of(&o)).unwrap_or_default(),
+                headers: cell_headers(d, id),
+                summary: table_summary(d, id),
                 bbox,
             };
         }
@@ -2416,7 +2418,7 @@ impl App {
                     }
                     let l = caption(ui, "Headers");
                     let r = ui.add(egui::TextEdit::singleline(&mut self.props.headers).hint_text("IDs of header cells, comma separated").desired_width(180.0)).labelled_by(l.id);
-                    if r.lost_focus() {
+                    if r.lost_focus() && self.props.headers != cell_headers(d, id) {
                         let ids: Vec<Object> = self.props.headers.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).map(text_obj).collect();
                         attr_commit.push(("Table", "Headers", if ids.is_empty() { None } else { Some(Object::Array(ids)) }));
                     }
@@ -2425,7 +2427,7 @@ impl App {
                 if role == "Table" {
                     let l = caption(ui, "Summary");
                     let r = ui.add(egui::TextEdit::multiline(&mut self.props.summary).desired_rows(2).desired_width(180.0)).labelled_by(l.id);
-                    if r.lost_focus() {
+                    if r.lost_focus() && self.props.summary != table_summary(d, id) {
                         attr_commit.push(("Table", "Summary", if self.props.summary.is_empty() { None } else { Some(text_obj(&self.props.summary)) }));
                     }
                     ui.end_row();
@@ -2569,13 +2571,13 @@ impl App {
         egui::Grid::new("meta").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
             let l = caption(ui, "Title");
             let r = ui.add(egui::TextEdit::singleline(&mut self.settings.title).desired_width(190.0)).labelled_by(l.id);
-            if r.lost_focus() && Some(self.settings.title.clone()) != d.title() {
+            if r.lost_focus() && self.settings.title != d.title().unwrap_or_default() {
                 ops.push(SettingOp::Title(self.settings.title.clone()));
             }
             ui.end_row();
             let l = caption(ui, "Document language");
             let r = ui.add(egui::TextEdit::singleline(&mut self.settings.lang).hint_text("e.g. en-US").desired_width(190.0)).labelled_by(l.id);
-            if r.lost_focus() && Some(self.settings.lang.clone()) != d.lang() {
+            if r.lost_focus() && self.settings.lang != d.lang().unwrap_or_default() {
                 ops.push(SettingOp::Lang(self.settings.lang.clone()));
             }
             ui.end_row();
@@ -5346,6 +5348,16 @@ fn tab_info(ui: &egui::Ui, r: &egui::Response, name: &str, selected: bool) {
     });
 }
 
+/// A cell's Headers attribute as the Properties tab shows it: IDs, comma separated.
+fn cell_headers(d: &PdfDoc, id: ObjectId) -> String {
+    d.attr(id, "Table", b"Headers").map(|o| as_list(&d.doc, &o).iter().filter_map(text_of).collect::<Vec<_>>().join(", ")).unwrap_or_default()
+}
+
+/// A table's Summary attribute.
+fn table_summary(d: &PdfDoc, id: ObjectId) -> String {
+    d.attr(id, "Table", b"Summary").and_then(|o| text_of(&o)).unwrap_or_default()
+}
+
 fn tree_row_id(id: ObjectId) -> egui::Id {
     egui::Id::unique(("treerow", id.0, id.1))
 }
@@ -5631,6 +5643,11 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.dialog = Some(Dialog::NotSaved { then: After::Quit });
             }
+        }
+        // macOS's own Quit (Cmd+Q, the menu, the Dock) with unsaved changes
+        #[cfg(target_os = "macos")]
+        if crate::macquit::asked(self.doc.as_ref().is_some_and(|d| d.dirty)) {
+            self.guarded(After::Quit);
         }
         if self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

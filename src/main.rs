@@ -24,6 +24,8 @@ mod icons;
 mod keys;
 mod look;
 mod langcodes;
+#[cfg(target_os = "macos")]
+mod macquit;
 mod manual;
 mod mcp;
 mod ocr;
