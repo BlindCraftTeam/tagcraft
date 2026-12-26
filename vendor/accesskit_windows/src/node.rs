@@ -29,7 +29,7 @@ use windows::{
 };
 
 use crate::{
-    context::Context,
+    context::{Context, ListenedEvents},
     filters::{filter, filter_with_root_exception},
     table::TableNode,
     text::PlatformRange as PlatformTextRange,
@@ -808,12 +808,13 @@ impl NodeWrapper<'_> {
     pub(crate) fn enqueue_property_changes(
         &mut self,
         queue: &mut Vec<QueuedEvent>,
+        listened: &ListenedEvents,
         context: &Arc<Context>,
         element: &IRawElementProviderSimple,
         old: &mut NodeWrapper,
     ) {
-        self.enqueue_simple_property_changes(queue, context, element, old);
-        self.enqueue_pattern_property_changes(queue, element, old);
+        self.enqueue_simple_property_changes(queue, listened, context, element, old);
+        self.enqueue_pattern_property_changes(queue, listened, element, old);
         self.enqueue_property_implied_events(queue, element, old);
     }
 
@@ -876,6 +877,7 @@ fn enqueue_property_change(
     IRawElementProviderSimple,
     IRawElementProviderFragment,
     IRawElementProviderFragmentRoot,
+    IRawElementProviderAdviseEvents,
     IToggleProvider,
     IInvokeProvider,
     IValueProvider,
@@ -1104,7 +1106,7 @@ impl IRawElementProviderSimple_Impl for PlatformNode_Impl {
     }
 
     fn GetPropertyValue(&self, property_id: UIA_PROPERTY_ID) -> Result<VARIANT> {
-        self.resolve_with_tree_state_and_context(|node, state, context| {
+        let result = self.resolve_with_tree_state_and_context(|node, state, context| {
             let mut buffer = StringBuffer::acquire();
             let mut wrapper = NodeWrapper {
                 node: &node,
@@ -1144,7 +1146,15 @@ impl IRawElementProviderSimple_Impl for PlatformNode_Impl {
                 }
             }
             Ok(result.into())
-        })
+        });
+        // When a client has this property cached with an event (NVDA does, with every event) and we
+        // answer with an error, UI Automation stops filling its list of values and then clears the
+        // unfilled ones, which crashes the process now and then. The events about a closed dialog
+        // are always about a node that's gone, so say "no description" instead.
+        if property_id == UIA_ProviderDescriptionPropertyId && result.is_err() {
+            return Ok(VARIANT::default());
+        }
+        result
     }
 
     fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
@@ -1269,6 +1279,31 @@ impl IRawElementProviderFragmentRoot_Impl for PlatformNode_Impl {
     }
 }
 
+#[allow(non_snake_case)]
+impl IRawElementProviderAdviseEvents_Impl for PlatformNode_Impl {
+    fn AdviseEventAdded(
+        &self,
+        event_id: UIA_EVENT_ID,
+        property_ids: *const SAFEARRAY,
+    ) -> Result<()> {
+        let property_ids = i32_vec_from_safe_array(property_ids)?;
+        let context = self.upgrade_context()?;
+        context.add_event_listener(event_id, &property_ids);
+        Ok(())
+    }
+
+    fn AdviseEventRemoved(
+        &self,
+        event_id: UIA_EVENT_ID,
+        property_ids: *const SAFEARRAY,
+    ) -> Result<()> {
+        let property_ids = i32_vec_from_safe_array(property_ids)?;
+        let context = self.upgrade_context()?;
+        context.remove_event_listener(event_id, &property_ids);
+        Ok(())
+    }
+}
+
 macro_rules! properties {
     ($(($id:ident, $m:ident)),+) => {
         impl NodeWrapper<'_> {
@@ -1283,11 +1318,12 @@ macro_rules! properties {
             fn enqueue_simple_property_changes(
                 &mut self,
                 queue: &mut Vec<QueuedEvent>,
+                listened: &ListenedEvents,
                 context: &Arc<Context>,
                 element: &IRawElementProviderSimple,
                 old: &mut NodeWrapper,
             ) {
-                $({
+                $(if listened.has_property($id) {
                     let old_value = old.$m();
                     let new_value = self.$m();
                     if old_value != new_value {
@@ -1301,6 +1337,9 @@ macro_rules! properties {
                     }
                 })*
 
+                if !listened.has_property(UIA_ControllerForPropertyId) {
+                    return;
+                }
                 let mut old_controls = old.node.controls().filter(|controlled| filter(controlled) == FilterResult::Include);
                 let mut new_controls = self.node.controls().filter(|controlled| filter(controlled) == FilterResult::Include);
                 let mut are_equal = true;
@@ -1357,11 +1396,12 @@ macro_rules! patterns {
             fn enqueue_pattern_property_changes(
                 &mut self,
                 queue: &mut Vec<QueuedEvent>,
+                listened: &ListenedEvents,
                 element: &IRawElementProviderSimple,
                 old: &mut NodeWrapper,
             ) {
                 $(if self.$is_supported() && old.$is_supported() {
-                    $({
+                    $(if listened.has_property($property_id) {
                         let old_value = old.$getter();
                         let new_value = self.$getter();
                         if old_value != new_value {

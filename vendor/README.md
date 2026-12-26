@@ -134,3 +134,25 @@ changes for VoiceOver, all TagCraft's:
 - `src/event.rs`: "row expanded" and "row collapsed" when a tree item opens or closes.
 
 Remove this patch once an AccessKit release does the same.
+
+## A closed dialog could crash the app while a screen reader ran (`accesskit_windows`)
+
+When an event is raised, UI Automation collects the properties each client asked to have cached with
+it. If a provider answers `ProviderDescription` with an error, UI Automation stops there, leaves the
+rest of its list unfilled and then clears all of it with `VariantClear`: an access violation in
+`oleaut32.dll` whenever that memory held something. NVDA caches `ProviderDescription` with every event
+(`baseCachePropertyIDs`), and upstream answers "element not available" for every property of a node
+that's gone, which is always the case for the "window closed" event of a removed dialog.
+
+- `src/node.rs`, `GetPropertyValue`: a node that's gone has an empty `ProviderDescription`, not an error.
+
+Found 2026-12-25 with NVDA on Windows 10 from the crash's stack and Microsoft's symbols. Proved by
+filling the free memory with bad values before each event: without the change the first closed dialog
+crashes the app. Remove this once an AccessKit release does the same.
+
+## Only the events a client listens for (`accesskit_windows`)
+
+AccessKit pull request 917 (https://github.com/AccessKit/accesskit/pull/917, merged 2026-12-19), as
+merged: `src/adapter.rs`, `src/context.rs`, `src/node.rs` and `src/util.rs`. Upstream 0.35.3 raises
+every event and panics when an older Windows refuses a property it doesn't know (issue 912). Remove this
+once an AccessKit release includes it.
