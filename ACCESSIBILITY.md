@@ -82,4 +82,4 @@ We want to hear from you about TagCraft's accessibility: anything that is hard t
 
 Please open an issue at https://github.com/BlindCraftTeam/tagcraft/issues. If you use a screen reader, please tell us which one, its version, and your operating system.
 
-This statement was written on December 18, 2026, and updated on December 25, 2026, for TagCraft version 0.6.1.
+This statement was written on December 18, 2026, and updated on December 25, 2026, for TagCraft version 0.6.2.

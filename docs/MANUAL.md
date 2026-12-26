@@ -807,6 +807,7 @@ checker results, the page view and every tag in the tree have spoken names, for 
 | **Ctrl+Z** | Undo |
 | **F5** | Run the checks again |
 | **Page Up / Page Down** | Previous / next page |
+| In the File and Help menus: **Up / Down**, **Home / End** | Move between the items |
 | On the ribbon tabs and the tabs on the right edge: **Left / Right** or **Up / Down** | Choose another tab |
 | In the tag tree and the checker: **Up / Down** | Move to the previous / next row |
 | In the tag tree and the checker: **Home / End** | Go to the first / last row |
@@ -838,7 +839,8 @@ Tab follows the window from top left to bottom right: the ribbon, the tag tree, 
 the right edge and their panel, the page, the Preview and the status bar. The ribbon tabs,
 the tabs on the right edge, the tag tree, the checker's results and the Content list are one
 Tab stop each:
-Tab moves on to the next part of the window, and the arrow keys move inside.
+Tab moves on to the next part of the window, and the arrow keys move inside. A mouse click moves
+focus too, so the keys carry on from what you clicked.
 
 While a screen reader is running, every piece of text in the window can be reached with
 Tab, since a desktop program has no browse mode: for example *"Role: Figure"*, the warning
