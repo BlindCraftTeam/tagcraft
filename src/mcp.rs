@@ -32,7 +32,7 @@ const SIMPLE_TOOLS: [(&str, fn(&mut PdfDoc) -> String, &str); 24] = [
     ("set_link_contents", tools::set_link_contents, "Give every link annotation a description from its text"),
     ("delete_unreferenced_link_annotations", tools::delete_unreferenced_link_annots, "Delete link annotations that aren't in the tag tree"),
     ("add_note_ids", tools::add_note_ids, "Give every Note tag a unique ID"),
-    ("tag_text_automatically", crate::autotag::tag_text, "Tag every untagged text: paragraphs (P) and headings for larger text; blank filler becomes an artifact (for PDFs with real text but no tags)"),
+    ("tag_text_automatically", crate::autotag::tag_text, "Tag every untagged text: headings for larger text, paragraphs, lists, tables with their header cells, and links in Link tags; blank filler becomes an artifact (for PDFs with real text but no tags). Pictures and drawings stay untagged. It goes by how the page looks: check the tags and their order after it"),
     ("reset_zooms", tools::reset_zooms, "Set the zoom of every link's XYZ destination to 0, so following a link keeps the reader's zoom"),
     ("fix_cid_to_gid_mapping", extra::fix_cid_to_gid, "Set CIDToGIDMap Identity on embedded Type 2 CID fonts that lack a valid one"),
     ("fix_font_glyph_lists", crate::fontembed::fix_glyph_lists, "Remove each font's CIDSet or CharSet that doesn't list exactly the glyphs its embedded font has (both are optional)"),

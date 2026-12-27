@@ -341,6 +341,8 @@ fn tag_lines_as_a_list() {
     let d = reload(&mut d);
     let shape: Vec<String> = d.tree.order.iter().map(|i| format!("{}{}", "  ".repeat(d.tree.nodes[i].depth), d.tree.nodes[i].s)).collect();
     assert_eq!(shape.join("\n"), "Document\n  L\n    LI\n      Lbl\n      LBody\n    LI\n      Lbl\n      LBody\n    LI\n      LBody");
+    let list = d.tree.order.iter().find(|i| d.tree.nodes[i].s == "L").unwrap();
+    assert_eq!(d.attr(*list, "List", b"ListNumbering").and_then(|o| crate::util::name_of(&o)).as_deref(), Some("Disc"));
     assert!(crate::model::is_list_label("1.") && crate::model::is_list_label("(iv)") && crate::model::is_list_label("b)"));
     assert!(!crate::model::is_list_label("Apples") && !crate::model::is_list_label("2026."));
 }

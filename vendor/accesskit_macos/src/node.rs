@@ -15,9 +15,9 @@ use accesskit::{
 };
 use accesskit_consumer::{FilterResult, FullNodeId, NodeRef, Tree};
 use objc2::{
-    ClassType, DeclaredClass, declare_class, msg_send_id,
+    ClassType, DeclaredClass, declare_class, msg_send, msg_send_id,
     mutability::InteriorMutable,
-    rc::Id,
+    rc::{Allocated, Id},
     runtime::{AnyObject, Sel},
     sel,
 };
@@ -27,9 +27,12 @@ use objc2_foundation::{
     NSMutableDictionary, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSString,
     NSURL, ns_string,
 };
-use std::rc::{Rc, Weak};
+use std::{
+    ffi::c_void,
+    rc::{Rc, Weak},
+};
 
-use crate::{context::Context, filters::filter, util::*};
+use crate::{context::Context, filters::filter, table::TableNode, util::*};
 
 const SCROLL_TO_VISIBLE_ACTION: &str = "AXScrollToVisible";
 
@@ -415,6 +418,15 @@ declare_class!(
     }
 
     unsafe impl PlatformNode {
+        // For the class made from this one, TablePart (TagCraft's change). `ivars` is a
+        // `Box<PlatformNodeIvars>`.
+        #[method_id(initWithIvars:)]
+        fn init_with_ivars(this: Allocated<Self>, ivars: *mut c_void) -> Option<Id<Self>> {
+            let ivars = unsafe { Box::from_raw(ivars.cast::<PlatformNodeIvars>()) };
+            let this = this.set_ivars(*ivars);
+            unsafe { msg_send_id![super(this), init] }
+        }
+
         #[method_id(accessibilityParent)]
         fn parent(&self) -> Option<Id<AnyObject>> {
             self.resolve_with_context(|node, _, context| {
@@ -1365,7 +1377,146 @@ declare_class!(
     }
 );
 
+declare_class!(
+    /// A table, or a row or cell of one (TagCraft's change): its size, its headers and each cell's
+    /// place. A class of its own, because VoiceOver no longer goes into an outline whose elements
+    /// have these methods, even when they are not allowed.
+    #[derive(Debug)]
+    pub(crate) struct TablePart;
+
+    unsafe impl ClassType for TablePart {
+        #[inherits(NSAccessibilityElement, NSObject)]
+        type Super = PlatformNode;
+        type Mutability = InteriorMutable;
+        const NAME: &'static str = "AccessKitTablePart";
+    }
+
+    impl DeclaredClass for TablePart {}
+
+    unsafe impl TablePart {
+        #[method_id(accessibilityRows)]
+        fn rows(&self) -> Option<Id<NSArray<PlatformNode>>> {
+            self.nodes(|node| node.table_rows())
+        }
+
+        #[method_id(accessibilityVisibleRows)]
+        fn visible_rows(&self) -> Option<Id<NSArray<PlatformNode>>> {
+            self.nodes(|node| node.table_rows())
+        }
+
+        #[method(accessibilityIndex)]
+        fn index(&self) -> NSInteger {
+            self.resolve(|node| node.table_row_index().unwrap_or(0) as NSInteger)
+                .unwrap_or(0)
+        }
+
+        #[method(accessibilityRowCount)]
+        fn row_count(&self) -> NSInteger {
+            self.resolve(|node| node.table_row_count() as NSInteger)
+                .unwrap_or(0)
+        }
+
+        #[method(accessibilityColumnCount)]
+        fn column_count(&self) -> NSInteger {
+            self.resolve(|node| node.table_column_count() as NSInteger)
+                .unwrap_or(0)
+        }
+
+        #[method_id(accessibilityColumnHeaderUIElements)]
+        fn column_headers(&self) -> Option<Id<NSArray<PlatformNode>>> {
+            self.nodes(|node| {
+                if node.is_table() {
+                    node.table_column_headers()
+                } else {
+                    node.table_cell_column_headers()
+                }
+            })
+        }
+
+        #[method_id(accessibilityRowHeaderUIElements)]
+        fn row_headers(&self) -> Option<Id<NSArray<PlatformNode>>> {
+            self.nodes(|node| {
+                if node.is_table() {
+                    let cells = node.table_rows().into_iter().flat_map(|r| r.table_row_cells());
+                    cells.filter(|c| c.role() == Role::RowHeader).collect()
+                } else {
+                    node.table_cell_row_headers()
+                }
+            })
+        }
+
+        #[method_id(accessibilityCellForColumn:row:)]
+        fn cell_at(&self, column: NSInteger, row: NSInteger) -> Option<Id<PlatformNode>> {
+            self.resolve_with_context(|node, _, context| {
+                let (row, column) = (usize::try_from(row).ok()?, usize::try_from(column).ok()?);
+                let cell = node.table_cell_at(row, column)?;
+                Some(context.get_or_create_platform_node(cell.id()))
+            })
+            .flatten()
+        }
+
+        #[method(accessibilityRowIndexRange)]
+        fn row_index_range(&self) -> NSRange {
+            self.resolve(|node| {
+                NSRange::new(node.table_cell_row_index().unwrap_or(0), node.table_cell_row_span())
+            })
+            .unwrap_or_else(|| NSRange::new(0, 0))
+        }
+
+        #[method(accessibilityColumnIndexRange)]
+        fn column_index_range(&self) -> NSRange {
+            self.resolve(|node| {
+                NSRange::new(node.table_cell_column_index().unwrap_or(0), node.table_cell_column_span())
+            })
+            .unwrap_or_else(|| NSRange::new(0, 0))
+        }
+
+        #[method(isAccessibilitySelectorAllowed:)]
+        fn is_selector_allowed(&self, selector: Sel) -> bool {
+            self.resolve(|node| {
+                if selector == sel!(accessibilityRows)
+                    || selector == sel!(accessibilityVisibleRows)
+                    || selector == sel!(accessibilityRowCount)
+                    || selector == sel!(accessibilityColumnCount)
+                    || selector == sel!(accessibilityCellForColumn:row:)
+                {
+                    return Some(node.is_table());
+                }
+                if selector == sel!(accessibilityIndex) {
+                    return Some(node.table_row_index().is_some());
+                }
+                if selector == sel!(accessibilityColumnHeaderUIElements)
+                    || selector == sel!(accessibilityRowHeaderUIElements)
+                {
+                    return Some(node.is_table() || node.is_table_cell());
+                }
+                if selector == sel!(accessibilityRowIndexRange)
+                    || selector == sel!(accessibilityColumnIndexRange)
+                {
+                    return Some(node.is_table_cell());
+                }
+                None
+            })
+            .flatten()
+            .unwrap_or_else(|| unsafe { msg_send![super(self), isAccessibilitySelectorAllowed: selector] })
+        }
+    }
+);
+
 impl PlatformNode {
+    /// The element for a node: a [`TablePart`] for a table, its rows and its cells.
+    pub(crate) fn of(context: Weak<Context>, node_id: FullNodeId, node: Option<NodeRef>) -> Id<Self> {
+        if node.is_some_and(|n| n.is_table() || n.is_table_cell() || n.table_row_index().is_some()) {
+            let ivars = Box::into_raw(Box::new(PlatformNodeIvars { context, node_id }));
+            let this = TablePart::alloc().set_ivars(());
+            // PlatformNode's init takes the box back
+            let this: Id<TablePart> =
+                unsafe { msg_send_id![super(this), initWithIvars: ivars.cast::<c_void>()] };
+            return Id::into_super(this);
+        }
+        Self::new(context, node_id)
+    }
+
     pub(crate) fn new(context: Weak<Context>, node_id: FullNodeId) -> Id<Self> {
         let this = Self::alloc().set_ivars(PlatformNodeIvars { context, node_id });
 
@@ -1388,6 +1539,20 @@ impl PlatformNode {
         F: FnOnce(&NodeRef) -> T,
     {
         self.resolve_with_context(|node, _, _| f(node))
+    }
+
+    /// The nodes `get` finds from this one (TagCraft's change).
+    fn nodes(
+        &self,
+        get: impl for<'a> Fn(&NodeRef<'a>) -> Vec<NodeRef<'a>>,
+    ) -> Option<Id<NSArray<PlatformNode>>> {
+        self.resolve_with_context(|node, _, context| {
+            let found = get(node)
+                .iter()
+                .map(|n| context.get_or_create_platform_node(n.id()))
+                .collect();
+            NSArray::from_vec(found)
+        })
     }
 
     fn children_internal(&self) -> Option<Id<NSArray<PlatformNode>>> {

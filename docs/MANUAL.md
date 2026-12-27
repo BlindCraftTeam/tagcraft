@@ -1,6 +1,6 @@
 # TagCraft – Getting Started
 
-TagCraft checks and repairs the accessibility of PDF files on Linux. It shows a PDF's
+TagCraft checks and repairs the accessibility of PDF files on Linux, Windows and macOS. It shows a PDF's
 **tags** (the hidden structure that tells a screen reader "this is a heading, this is a
 list, this picture means …"), lets you edit them, and tests the file against **PDF/UA**,
 **WCAG** and a set of quality rules.
@@ -8,7 +8,8 @@ list, this picture means …"), lets you edit them, and tests the file against *
 **Where to find this manual:** in TagCraft, click the **?** button at the top right of the
 window and choose **User Manual**; it opens in its own window inside TagCraft, with all
 screenshots. **Contents** jumps back to the
-chapter list, **Open as web page** hands it to your program for web pages, and **Copy file
+chapter list, the arrow keys, **Page Up**, **Page Down**, **Home** and **End** scroll, **Escape**
+closes it, **Open as web page** hands it to your program for web pages, and **Copy file
 location** copies where the file is. After installing, the same page is the file
 `~/.local/share/doc/tagcraft/MANUAL.html`, and in the TagCraft folder it is
 `docs/MANUAL.html`. That one file holds every picture, so you can open it in any program
@@ -178,7 +179,7 @@ The title bar shows the document's name. A dot after it (for example
 Information, Quit. **License Information** shows TagCraft's licence (see
 [16. Licence](#16-licence)) and the open-source parts it is built from.
 
-![The File menu](images/filemenu.png)
+![The File menu: Open, Close, Save, Save as, Undo, Product Information, License Information, Quit](images/filemenu.png)
 
 **Viewer tab:** **Previous** / page number / **Next** (Navigation) · **Zoom Out**,
 **Zoom In**, **Zoom** (a menu of 10 % to 500 %, Fit Page and Fit Page Width) and
@@ -186,7 +187,7 @@ Information, Quit. **License Information** shows TagCraft's licence (see
 a labelled box around every tagged item (Tools). At 100 % a page is shown with one
 screen pixel for each point of the page.
 
-![Viewer ribbon tab](images/viewer.png)
+![The Viewer tab: page number, zoom, Tag Selection, Table and Show tags on page](images/viewer.png)
 
 ---
 
@@ -200,8 +201,8 @@ The checker runs by itself every time you open a file. After you change somethin
    bottom gives the verdict, for example *"This PDF contains errors: only partially
    accessible."*
 3. The results are a tree with three branches, **PDF/UA**, **WCAG** and **Quality**, each
-   with the number of findings in the **Count** column: ✕ for errors, ⚠ for warnings, ✓ for
-   checks that passed. Click the ▸ arrow in front of a line to open it.
+   with the number of findings in the **Count** column: ✖ for errors, ⚠ for warnings, ✔ for
+   checks that passed. Click the arrow in front of a line to open it.
 4. Below the tree, tick or untick **PDF/UA**, **Quality** and **WCAG** to choose which sets
    run, and choose **With Contrast** or **Without Contrast** for the WCAG colour-contrast
    check. **AI** stays grey (see the feature list). Press **Refresh** or **F5** to run the
@@ -217,7 +218,7 @@ The checker runs by itself every time you open a file. After you change somethin
 The **WCAG** branch orders the findings by WCAG principle and success criterion
 (1 Perceivable → 1.1 Text Alternatives → 1.1.1 Non-text Content, and so on):
 
-![WCAG results](images/wcag.png)
+![The WCAG branch opened down to the checks of 1.1.1 Non-text Content, each with its count](images/wcag.png)
 
 The **Quality** branch lists things that are allowed but probably wrong, such as a
 document whose first heading isn't H1, alternative text or a title that looks
@@ -226,7 +227,7 @@ place, text tagged as an artifact in the middle of the page, or a tag's lines th
 space before the next line's first word (screen readers read the two words as one; **Insert
 Spaces** fixes it):
 
-![Quality results](images/quality.png)
+![The Quality branch: a green check for each check that passed, a cross for missing bookmarks](images/quality.png)
 
 **Tip:** work through PDF/UA first. Most WCAG findings disappear with it.
 
@@ -237,7 +238,7 @@ Spaces** fixes it):
 Three errors show up in almost every untreated PDF: no title, no document language, and
 no PDF/UA identifier. All three are fixed in **Settings** on the right.
 
-![Settings tab](images/settings.png)
+![The Settings tab: title, document language, PDF/UA identifier, user interface and window options](images/settings.png)
 
 1. Click the **Settings** tab in the right panel.
 2. **Title** – type the document's real title (not the file name) and press **Enter** or
@@ -278,7 +279,7 @@ artifact instead (see [Workflow E](#7-workflow-e--tag-content-by-drawing-a-box))
 
 ### Other fields in Properties
 
-![Properties of a selected tag](images/properties.png)
+![Properties of a selected header cell (TH): General, Layout and Table fields](images/properties.png)
 
 | Field | Use it for |
 |---|---|
@@ -297,7 +298,7 @@ artifact instead (see [Workflow E](#7-workflow-e--tag-content-by-drawing-a-box))
 
 ## 6. Workflow D – Edit the tag tree
 
-The tree is where you give the document its structure. Click the ▸ arrow to open a tag and see what it holds:
+The tree is where you give the document its structure. Click the arrow to open a tag and see what it holds:
 
 - **tags** have a green-framed icon and their type, for example *H1* or *P*; point at one to
   see its text (and its role, for a custom tag);
@@ -326,7 +327,7 @@ The tree is where you give the document its structure. Click the ▸ arrow to op
 | **Outdent** | Moves the tag one level up, after its parent. |
 | **Enclose** | Wraps all selected tags in a new tag (for example several P tags in a Sect). |
 
-![Insert new tag dialog](images/insert.png)
+![The Insert new tag dialog: a list of structure types and a box to type one](images/insert.png)
 
 In the **Insert** dialog, choose the structure type from the list or type any name into
 the box next to it, then click **OK**.
@@ -365,12 +366,12 @@ keyboard, use the **Content** tab instead: see
 1. Click **Tag Selection** on the **Viewer** tab (Tools group). The button stays
    highlighted while the tool is on.
 
-   ![Tag Selection tool switched on](images/tagtool.png)
+   ![The Viewer tab with the Tag Selection button highlighted](images/tagtool.png)
 
 2. On the page, **drag a box** over the content you want to tag. Everything the box **touches** counts, even if the box covers only part of it.
 3. A dialog asks what to do with that content:
 
-   ![Tag Selection dialog](images/tagregion.png)
+   ![The Tag Selection dialog: tag as a structure element or mark as an artifact, the structure type, and where the new tag goes](images/tagregion.png)
 
    - **Tag it as a structure element** – choose the type (P, H1, Figure…), then where
      the new tag goes: where it belongs in reading order, inside the selected tag, after
@@ -396,7 +397,7 @@ screen reader, and shows what is tagged and what isn't.
 - Each entry says its text first, then its tag, then how it looks and where it is:
   *"Annual Report 2026. Untagged. Large, bold, top of page."* or *"The year began well.
   P tag. Middle of page."* Artifacts say *"Artifact"*.
-- On screen, a tag type in its colour marks tagged entries, ○ marks untagged ones and ⊘
+- On screen, a tag type in its colour marks tagged entries, ○ marks untagged ones and ⊗
   artifacts.
 - **Right** opens an entry into its lines, or a single line into its pieces, for when one
   word needs a different tag.
@@ -507,14 +508,14 @@ reader only understands the standard names, so every custom tag needs a **role**
 standard tag it stands for. In the tree, custom tags show their role after an arrow,
 for example *Volunteer days → H4*.
 
-![Rolemap tab](images/rolemap.png)
+![The Rolemap tab: a table with the custom type Heading4, its role H4 and a Remove button](images/rolemap.png)
 
 - **Rolemap** tab (right panel): every custom type with its role. Change a role with the
-  drop-down, remove a mapping with ✕, add one with **+ Add**, then click **Apply**.
+  drop-down, remove a mapping with ✖, add one with **+ Add**, then click **Apply**.
 - **Fix Roles** (Logical Structure tab) lists every custom tag in the document with a
   suggested standard role, and removes mappings that wrongly remap standard tags:
 
-  ![Fix Rolemapping dialog](images/fixroles.png)
+  ![The Fix Rolemapping dialog: the custom tag Heading4 with a drop-down list for its role](images/fixroles.png)
 
 - **Apply Standard Tags** (Logical Structure tab) goes further: it renames every custom
   tag to its role, so the role map is no longer needed.
@@ -528,28 +529,28 @@ Buttons that need more information first open a dialog.
 
 ### Logical Structure tab
 
-![Logical Structure ribbon tab](images/structure.png)
+![The Logical Structure tab with the groups Tags & Roles, Properties and Advanced](images/structure.png)
 
 | Group | Button | What it does |
 |---|---|---|
 | Tags & Roles | **Rename Tags** | Renames every tag of one type. |
-| | **Fix Roles** | See [Workflow F](#8-workflow-f--custom-tags-and-the-role-map). |
-| | **Apply Standard Tags** | Renames custom tags to their standard role. |
-| | **Delete Empty Tags** | Removes tags that hold no content (see below). |
+| Tags & Roles | **Fix Roles** | See [Workflow F](#8-workflow-f--custom-tags-and-the-role-map). |
+| Tags & Roles | **Apply Standard Tags** | Renames custom tags to their standard role. |
+| Tags & Roles | **Delete Empty Tags** | Removes tags that hold no content (see below). |
 | Properties | **Add Note IDs** | Gives every Note tag the unique ID that PDF/UA requires. |
-| | **Fix Placement** | Sets *Placement: Block* on figures, formulas, forms and notes that sit directly in a grouping tag. |
+| Properties | **Fix Placement** | Sets *Placement: Block* on figures, formulas, forms and notes that sit directly in a grouping tag. |
 | Advanced | **Remove broken MCRs**, **Repair Parent Keys**, **Remove Corrupt Elements** | Repair damaged structure trees. |
-| | **Rebuild Structural Parent Tree** | Rebuilds the table that links page content back to its tags. Use it when the checker reports parent-tree errors. |
-| | **Remove Logical Structure** | Deletes all tags (the page content stays). Asks first. |
+| Advanced | **Rebuild Structural Parent Tree** | Rebuilds the table that links page content back to its tags. Use it when the checker reports parent-tree errors. |
+| Advanced | **Remove Logical Structure** | Deletes all tags (the page content stays). Asks first. |
 
 **Delete Empty Tags** lets you choose which tag types to remove, and protects tags that
 carry alternative or actual text:
 
-![Delete Empty Tags dialog](images/deleteempty.png)
+![The Delete Empty Tags dialog: a check box for each tag type, and two to keep tags with alternative or actual text](images/deleteempty.png)
 
 ### Content tab
 
-![Content ribbon tab](images/content.png)
+![The Content tab with the groups Content and Recognition](images/content.png)
 
 | Button | What it does |
 |---|---|
@@ -563,7 +564,7 @@ carry alternative or actual text:
 
 **Insert Spaces** has four settings, in percent:
 
-![Insert Spaces dialog](images/spaces.png)
+![The Insert Spaces dialog with its four percentages and the space font check box](images/spaces.png)
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -584,7 +585,7 @@ finds nothing to read. **OCR Text in Images** (Content tab, *Recognition* group)
 text with the free **Tesseract** OCR engine, which is built into TagCraft (nothing else to
 install), and puts it into the document.
 
-![OCR Text in Images dialog](images/ocr.png)
+![The OCR Text in Images dialog: what to read, the language, and what to do with the text](images/ocr.png)
 
 1. Choose what to read: **the selected tags** (for example a Figure tag over a scan),
    **the pictures on this page**, or **the pictures on all pages**. A page with no text at all
@@ -624,33 +625,39 @@ the empty Logical Structure Tree says so and has a **Tag the text automatically*
 a file with no text at all it offers **Read the text (OCR)** instead). **Tag Text
 Automatically** (also on the Content tab) gives every untagged text a tag:
 
-- lines are found from where the text sits, a column at a time on pages set in two columns
-  (as the Content list reads them), and neighbouring lines of the same size become one
-  paragraph (**P**);
-- each line takes the Content list's suggestion: larger text becomes a heading (**H1** for
-  the largest, then **H2**, **H3**), and page numbers, running headers and footers, and text
-  set sideways in the margin become artifacts;
+- lines are found from where the text sits, a column at a time on pages set in columns (as the
+  Content list reads them; columns can also stand under a form), and neighbouring lines of the
+  same size become one paragraph (**P**), until a line set in from the margin starts the
+  next;
+- text larger than the body text becomes a heading. The first heading is **H1**, and a smaller
+  heading goes one level below the larger one it comes after, so no level is skipped. Page
+  numbers, running headers and footers, and text set sideways in the margin become artifacts;
 - each field line of a form (a label ending in a colon, or a line of underscores) becomes a
-  paragraph of its own, and the blank writing lines become artifacts;
+  paragraph of its own, the rows of a form with a line drawn between them are kept apart, and
+  the blank writing lines become artifacts;
 - words a program wrote in pieces are kept whole;
-- a **table** (cells lined up in columns down three rows or more, short, and seldom empty)
-  becomes a Table, with the line above it as its header row when that line is one; the first
-  row is column headers unless it holds numbers (and isn't bold). Check each
-  table's header cells in the Table dialog;
+- a **list** becomes an L tag with its items (LI), each with its bullet or number (Lbl) and its
+  text (LBody). Bullets, and numbers or letters that follow on from each other, start an item;
+  a list inside an item goes in that item;
+- a **table** becomes a Table with its rows, its header cells (TH) and cells that span several
+  rows or columns. TagCraft finds tables drawn with lines, and tables without lines whose cells
+  line up in columns down three rows or more. A form's boxes aren't made into a table. Check
+  each table's header cells in the Table dialog;
+- the text of a **link** goes in a Link tag, with the link itself;
 - a space is added where a line of a paragraph ends with no space before the next line's first
   word (as **Insert Spaces** does), so screen readers don't read the two words as one;
 - a font that says a space is several blank characters (macOS writes it as tab, line break,
   space and no-break space) is corrected, so a space reads as one space.
 
 Pictures and drawings (charts with their labels) are left for you to tag as figures, with
-alternative text; lists aren't recognised, and a table it isn't sure of is left as text (tag it
-with **T**). Read the result in **Preview**, change any
+alternative text, and a table it isn't sure of is left as text (tag it with **T** in the Content
+list). Read the result in **Preview**, change any
 tag type in Properties (for example a line of choices that came out as a heading), and set
 the document's title and language in **Settings**. **Undo** takes the whole run back.
 
 ### Font tab
 
-![Font ribbon tab](images/font.png)
+![The Font tab: Embed Fonts, Fix CID to GID Mapping, Fix Font Glyph Lists and Edit Unicode Mapping](images/font.png)
 
 | Button | What it does |
 |---|---|
@@ -659,7 +666,7 @@ the document's title and language in **Settings**. **Undo** takes the whole run 
 | **Fix Font Glyph Lists** | Removes a font's list of its glyphs (CIDSet or CharSet) when the list doesn't match the glyphs the embedded font has (the checker reports it as *The CIDSet … doesn't list exactly the glyphs*). Both lists are optional, so the font stays complete without them. |
 | **Edit Unicode Mapping** | When a screen reader reads gibberish or nothing for some text, the font is missing its "this code means this letter" table. Pick the font (the list says how many codes have no mapping), tick **Show only codes without a Unicode mapping**, and type the right letter for each code; **Used in** shows where each code appears. **OK** writes the corrections into the font. |
 
-![Edit Unicode Mapping dialog](images/unicode.png)
+![The Edit Unicode Mapping dialog: a table of codes, what each reads as now, a box for new text, and where it is used](images/unicode.png)
 
 #### Embed Fonts
 
@@ -667,7 +674,7 @@ A PDF can name a font without carrying it. Then each reader's computer shows a f
 in its place, and PDF/UA doesn't allow that. **Embed Fonts** looks for each of these fonts on
 your computer by the name the PDF gives it, and embeds it from there.
 
-![Embed Fonts dialog](images/embedfonts.png)
+![The Embed Fonts dialog: a font, whether it is on this computer, and the font to embed it with](images/embedfonts.png)
 
 - **Font** lists the fonts that aren't embedded, each with what will happen to it: found on
   this computer, embedded in its place, or not on this computer. A font for vertical writing
@@ -699,22 +706,22 @@ font's vertical forms (corner brackets, the long vowel mark).
 
 ### Extras tab
 
-![Extras ribbon tab](images/extras.png)
+![The Extras tab with the groups Metadata, Annotations, Navigation and Accessibility Support Properties](images/extras.png)
 
 | Group | Button | What it does |
 |---|---|---|
 | Metadata | **Add PDF/UA identifier** | Writes the PDF/UA marker into the document's metadata. |
-| | **Remove Suspect Flag** | Clears the "tags may be wrong" flag some converters set. |
-| | **Flag as tagged** | Marks the file as a tagged PDF (needed for PDF/UA). |
+| Metadata | **Remove Suspect Flag** | Clears the "tags may be wrong" flag some converters set. |
+| Metadata | **Flag as tagged** | Marks the file as a tagged PDF (needed for PDF/UA). |
 | Annotations | **Tag Links** | Puts every link in a Link tag, inside the tag that holds its text and right after that text; a link without a description gets its text. Tag the text first. |
 | Annotations | **Set Contents key of Link annotations** | Gives every link a description taken from its text. |
-| | **Delete Non-Referenced Link Annotations** | Removes links that aren't connected to the tag tree. Asks first. |
+| Annotations | **Delete Non-Referenced Link Annotations** | Removes links that aren't connected to the tag tree. Asks first. |
 | Navigation | **Add Bookmarks**, **Create Destinations**, **Add Links to Table of Content** | See [Workflow H](#10-workflow-h--bookmarks-destinations-and-links). |
-| | **Set Tab Order** | Sets the tab order of every page to "follow the structure" (a PDF/UA rule). |
-| | **Reset Zooms** | Makes every link keep the reader's zoom: links that jump to a fixed zoom level get "keep the current zoom" instead. |
+| Navigation | **Set Tab Order** | Sets the tab order of every page to "follow the structure" (a PDF/UA rule). |
+| Navigation | **Reset Zooms** | Makes every link keep the reader's zoom: links that jump to a fixed zoom level get "keep the current zoom" instead. |
 | Accessibility Support Properties | **Remove Language Assignments / Alternate Descriptions / Replacement Text / Expansion Text** | Removes those properties everywhere, to start over. A dialog asks where (structure, tagged content, untagged content). |
 
-![Remove Language Assignments dialog](images/removelang.png)
+![The Remove Language Assignments dialog: remove from the structure, tagged content or untagged content](images/removelang.png)
 
 ### Viewer tab: Tag Selection and Table
 
@@ -722,11 +729,11 @@ font's vertical forms (corner brackets, the long vowel mark).
 
 **Table** works on the selected Table tag (or any tag inside a table). It shows the table
 as a grid: tick **Header** for header cells (TH) and choose their **scope**: *Column* for
-headers above their column, *Row* for headers at the start of their row. **First row are
-column headers** and **First column are row headers** do a whole row or column at once.
+headers above their column, *Row* for headers at the start of their row. **First row is column
+headers** and **First column is row headers** do a whole row or column at once.
 Changes apply straight away; Undo works.
 
-![Table editor](images/tableedit.png)
+![The Table dialog: each cell with a Header check box, and a scope list for header cells](images/tableedit.png)
 
 ---
 
@@ -739,16 +746,17 @@ Documents longer than a few pages should have bookmarks.
 3. Choose which heading levels become bookmarks, and their style (bold, italic, colour,
    open or closed):
 
-   ![Create Bookmarks dialog](images/bookmarks.png)
+   ![The Create Bookmarks dialog: a row for each heading level H1 to H6 with bold, italic, color and open](images/bookmarks.png)
 
 4. Click **OK**. Existing bookmarks are replaced.
 
 **Destinations** (right panel) lists the named jump targets in the document.
 **Create Destinations** (Extras tab) makes one for every heading, caption, link, list or
 note (you choose which kinds), so other documents and links can point to them. In the
-Destinations tab, click a name to go to its page, and ✕ to delete one you don't need.
+Destinations tab, click a name to go to its page, and ✖ in the Delete column to delete one you
+don't need.
 
-![Destinations tab](images/dests.png)
+![The Destinations tab: a table with three destinations, their page and type, and a Delete button for each](images/dests.png)
 
 **Links:** a link needs a Link tag, and the link itself needs a description. Once the text is
 tagged, **Tag Links** (Extras tab) puts every link in a Link tag and gives it its text as the
@@ -771,7 +779,7 @@ Click **Preview** at the bottom. It shows the document the way a screen reader r
 in tag order, with the tag type in front of each line. Figures show their alternative
 text, or a red *[Figure without alternative text]*.
 
-![Preview of the reading order](images/preview.png)
+![The Preview, open at the bottom: the document in reading order, a tag type before each piece, and Figure without alternative text in red](images/preview.png)
 
 Read it from top to bottom. If something comes in the wrong place, move its tag in the
 tree ([Workflow D](#6-workflow-d--edit-the-tag-tree)).
@@ -825,8 +833,9 @@ checker results, the page view and every tag in the tree have spoken names, for 
 | In the Content list, on a blank: **M**, **Enter** | Make it a fillable field; choose its name, kind, and fillable or printed |
 | In the Content list: **Enter** | Tag as… (any tag type); on a tagged entry with nothing chosen, select its tag |
 | **Enter** in a text field | Apply the value |
-| **Escape** | Close a menu or a dialog |
-| On a panel divider: **arrow keys** | Make the panel beside it larger / smaller |
+| **Escape** | Close a menu, a dialog or this manual |
+| On a panel divider: **arrow keys** | Make the panel beside it larger / smaller (its size is read in percent of the window) |
+| In this manual's window: **Up / Down**, **Page Up / Page Down**, **Home / End** | Scroll it |
 | **Ctrl and plus / minus** | Make the whole window larger / smaller |
 | **Ctrl+0** | Back to the system's text size |
 
@@ -837,8 +846,8 @@ through the rows.
 
 Tab follows the window from top left to bottom right: the ribbon, the tag tree, the tabs on
 the right edge and their panel, the page, the Preview and the status bar. The ribbon tabs,
-the tabs on the right edge, the tag tree, the checker's results and the Content list are one
-Tab stop each:
+the tabs on the right edge, the tag tree, the checker's results, the Content list and each group of
+choices in a dialog are one Tab stop each:
 Tab moves on to the next part of the window, and the arrow keys move inside. A mouse click moves
 focus too, so the keys carry on from what you clicked.
 
@@ -854,8 +863,18 @@ The ribbon buttons, the File and Help menus and the tabs on the right edge are r
 their names (for example *"Rename Tags, button"*, *"Checker, tab, selected"*). Panel titles
 are headings, so a screen reader's heading keys move between them.
 
+The Rolemap, the Destinations, the checker's results and the tables in dialogs are tables with
+column headers. Your screen reader's table commands move through them by row and column and say
+each column's header: **Alt+Shift** with the arrows in Orca, **Ctrl+Alt** with the arrows in NVDA
+and Narrator, and **Control+Option** with the arrows in VoiceOver. In the checker's results Orca's
+table commands don't work, because focus is on a whole row; there the arrow keys read each row with
+its count (*"Basic requirements: 24 errors"*).
+
 TagCraft follows your system's high contrast, dark mode, text size and interface font, and
-changes with them while it runs.
+changes with them while it runs. The size you choose with Ctrl and plus is kept for next time. When
+the text is so large that the window's parts no longer fit, the whole window scrolls, and it follows
+the control that has focus; the status line stays in sight. On a small screen TagCraft starts filling
+the screen.
 
 If your screen reader says nothing in TagCraft, make sure it is running, then close and
 start TagCraft again.
@@ -869,7 +888,9 @@ start with **Content → OCR Text in Images** on all pages, so there is text to 
 
 1. **Open** the PDF and **Save as...** a copy right away.
 2. Look at the **Checker** tab to see how much work there is. If the tree is empty, the PDF
-   has no tags: tag it with **Tag Selection** ([Workflow E](#7-workflow-e--tag-content-by-drawing-a-box)).
+   has no tags: use [Tag Text Automatically](#tag-text-automatically-content-tab), then tag the
+   pictures and whatever it left in [the Content tab](#the-content-tab-every-pages-content-as-a-list)
+   or by [drawing a box](#7-workflow-e--tag-content-by-drawing-a-box).
 3. **Settings**: title, document language, *Display in window title → Document title*;
    **Extras → Add PDF/UA identifier**; **Extras → Flag as tagged**.
 4. **Fix Roles** or **Apply Standard Tags** for custom tag names.

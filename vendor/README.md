@@ -22,8 +22,13 @@ these changes in `src/node.rs`:
 
 Remove these patches once an AccessKit release does the same.
 
+- A tree grid's rows are its tree items, one inside the other (`is_row_role` in `src/table_tree.rs`,
+  and in `accesskit_windows`'s `src/table.rs`; TagCraft's change). Before, only `Row` nodes were rows,
+  so a tree with columns, like TagCraft's Checker, was a table without cells.
+
 In `accesskit_windows`, `src/node.rs` also gives a node's own size of set before its containers' (see
-above), for UI Automation's SizeOfSet.
+above), for UI Automation's SizeOfSet. A divider that takes a new value (`Role::Splitter` with
+`SetValue`) says it can be set; AccessKit counts every one as read-only.
 
 ## accesskit_windows: UI Automation table patterns, and a tree item's size of set
 
@@ -131,7 +136,15 @@ changes for VoiceOver, all TagCraft's:
   counted from 0), its level (`accessibilityDisclosureLevel`, counted from 0) and whether it is open
   (`isAccessibilityDisclosed`); taking the selection off a tree item isn't a click on it; a
   heading's level as its value, counted from 1.
-- `src/event.rs`: "row expanded" and "row collapsed" when a tree item opens or closes.
+- `src/event.rs`: "row expanded" and "row collapsed" when a tree item opens or closes; "menu opened"
+  and "menu closed" when a menu does, so VoiceOver says "Menu, 3 items".
+- `src/node.rs`, `TablePart`: a table, its rows and its cells give macOS their size
+  (`accessibilityRowCount`, `accessibilityColumnCount`), rows, column and row headers, each cell's
+  place (`accessibilityRowIndexRange`, `accessibilityColumnIndexRange`) and the cell at a place
+  (`accessibilityCellForColumn:row:`), so VoiceOver moves by row and column and says the headers. The
+  structure comes from `src/table.rs`, the same as `accesskit_atspi_common`'s `table_tree.rs`. These
+  methods are in a class of their own: with them in `PlatformNode`, VoiceOver no longer went into an
+  outline, even though `isAccessibilitySelectorAllowed` refused them there.
 
 Remove this patch once an AccessKit release does the same.
 

@@ -16,7 +16,7 @@ Open, Close, Save, Save as..., Undo, Product Information, License Information, Q
 | | Properties | Add Note IDs, Fix Placement |
 | | Advanced | Remove broken MCRs, Repair Parent Keys, Remove Corrupt Elements, Rebuild Structural Parent Tree, Remove Logical Structure |
 | Content | Content | Artifact non-tagged content, Remove Artifacts, Remove All Containers, Insert Spaces (four settings and a built-in space font), Flatten FormXObjects |
-| | Recognition | Tag Text Automatically, OCR Text in Images |
+| | Recognition | Tag Text Automatically (headings, paragraphs, lists, tables with their header cells, links, and artifacts), OCR Text in Images |
 | Font | Font | Embed Fonts (each font the pages use without carrying it, embedded from this computer's fonts: the font itself, or one you choose in its place, best fit first; Chinese, Japanese and Korean fonts too), Fix CID to GID Mapping, Fix Font Glyph Lists (removes a CIDSet or CharSet that doesn't match its embedded font), Edit Unicode Mapping (each font's character codes with the text they read as, to correct) |
 | Extras | Metadata | Add PDF/UA identifier, Remove Suspect Flag, Flag as tagged |
 | | Annotations | Tag Links, Set Contents key of Link annotations, Delete Non-Referenced Link Annotations |
@@ -68,8 +68,10 @@ Open, Close, Save, Save as..., Undo, Product Information, License Information, Q
 
 ## Accessibility
 
-TagCraft itself works with Orca on Linux, NVDA and Narrator on Windows, and VoiceOver on macOS, and fully from the keyboard, and
-follows the system's high contrast, dark mode, text size and font. See
+TagCraft itself works with Orca on Linux, NVDA and Narrator on Windows, and VoiceOver on macOS,
+and fully from the keyboard. Its lists are trees and its tables are tables with column headers
+for a screen reader. It follows the system's high contrast, dark mode, text size and font, and
+keeps the window size chosen with Ctrl and plus. See
 [ACCESSIBILITY.md](../ACCESSIBILITY.md).
 
 ## Other ways to work

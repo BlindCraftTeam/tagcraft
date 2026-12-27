@@ -12,7 +12,14 @@
 //!   selected one, because that is the row VoiceOver's cursor follows. A row that is selected in
 //!   TagCraft says so in its name. When a mouse click brings the focus into a tree, VoiceOver stays
 //!   on the whole tree and is silent for the arrow keys after it: the clicked row's cell has the
-//!   focus then, until the person moves on.
+//!   focus then, until the person moves on. A tree with columns (the Checker's) is an outline too:
+//!   the cell with a row's text is followed by one for each other column, which says its column's
+//!   name. The header row's text comes before the tree: with a header row in it, VoiceOver stops
+//!   on the whole tree and doesn't go into it.
+//! - egui puts an open menu inside the button that opened it. VoiceOver keeps its place inside a
+//!   control: after the menu closed it went back to the menu's item, now gone ("divider, dimmed"),
+//!   whenever the button got focus. The menu comes after the button instead. The list of an open
+//!   drop-down does the same, and is a menu, as it is in macOS's own pop-up buttons.
 //!
 //! Orca and NVDA read the tree as egui makes it, so it stays that way on Linux and Windows.
 
@@ -100,6 +107,7 @@ impl VoiceOver {
                 continue;
             }
             let tree = nodes[i].0;
+            let headers = headers_first(nodes, &at, i, &mut unseen);
             let mut rows = Vec::new();
             rows_of(nodes, &at, i, &mut rows);
             // rows out of view that stand in for the parents of those in view: no parents here
@@ -148,10 +156,26 @@ impl VoiceOver {
                 if row.supports_action(Action::Click) {
                     cell.add_action(Action::Click);
                 }
-                cell.set_children(row.children().to_vec());
                 let cell_id = cell_of(id);
-                row.set_children(vec![cell_id]);
-                self.cells.insert(cell_id, id);
+                // the row's own cells: the made one stands for the first
+                let kids = row.children().to_vec();
+                let is_cell = |c: &NodeId| at.get(c).is_some_and(|&c| nodes[c].1.role() == Role::Cell);
+                let (own, inside): (Vec<NodeId>, Vec<NodeId>) = kids.into_iter().partition(is_cell);
+                if let Some(first) = own.first() {
+                    cell.set_column_index(0);
+                    unseen.insert(*first);
+                }
+                cell.set_children(inside);
+                for c in own.iter().skip(1) {
+                    let node = &mut nodes[at[c]].1;
+                    if let (Some(header), Some(words)) = (node.column_index().and_then(|k| headers.get(k)), node.label()) {
+                        let words = format!("{header}: {words}");
+                        node.set_label(words);
+                    }
+                }
+                let own: Vec<NodeId> = std::iter::once(cell_id).chain(own.into_iter().skip(1)).collect();
+                self.cells.extend(own.iter().map(|c| (*c, id)));
+                nodes[r].1.set_children(own);
                 nodes.push((cell_id, cell));
             }
         }
@@ -196,6 +220,41 @@ fn cell_of(row: NodeId) -> NodeId {
     NodeId(row.0 ^ 0x7467_6365_6c6c)
 }
 
+/// Puts the text of a tree's header row just before the tree, and takes the row out into `gone`.
+/// Returns the columns' names.
+fn headers_first(nodes: &mut [(NodeId, Node)], at: &HashMap<NodeId, usize>, i: usize, gone: &mut HashSet<NodeId>) -> Vec<String> {
+    let kids = nodes[i].1.children().to_vec();
+    let (rows, rest): (Vec<NodeId>, Vec<NodeId>) = kids.into_iter().partition(|id| at.get(id).is_some_and(|&c| nodes[c].1.role() == Role::Row));
+    let mut names = Vec::new();
+    if rows.is_empty() {
+        return names;
+    }
+    let mut words = Vec::new();
+    let mut look: Vec<NodeId> = rows.iter().rev().copied().collect();
+    while let Some(id) = look.pop() {
+        gone.insert(id);
+        let Some(&c) = at.get(&id) else { continue };
+        let inside = std::mem::replace(&mut nodes[c].1, Node::new(Role::GenericContainer));
+        if inside.role() == Role::ColumnHeader {
+            names.push(inside.label().unwrap_or_default().to_owned());
+            words.extend_from_slice(inside.children());
+        } else {
+            look.extend(inside.children().iter().rev());
+        }
+    }
+    let tree = nodes[i].0;
+    nodes[i].1.set_children(rest);
+    nodes[i].1.clear_bounds();
+    size(nodes, at, i);
+    if let Some((_, parent)) = nodes.iter_mut().find(|(_, n)| n.children().contains(&tree)) {
+        let mut kids = parent.children().to_vec();
+        let place = kids.iter().position(|k| *k == tree).unwrap_or(0);
+        kids.splice(place..place, words);
+        parent.set_children(kids);
+    }
+    names
+}
+
 /// A tree's rows, also those in containers inside it.
 fn rows_of(nodes: &[(NodeId, Node)], at: &HashMap<NodeId, usize>, i: usize, out: &mut Vec<usize>) {
     for child in nodes[i].1.children() {
@@ -211,6 +270,9 @@ fn rows_of(nodes: &[(NodeId, Node)], at: &HashMap<NodeId, usize>, i: usize, out:
 pub fn correct(nodes: &mut [(NodeId, Node)]) {
     let at: HashMap<NodeId, usize> = nodes.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
     for i in 0..nodes.len() {
+        if nodes[i].1.role() == Role::TreeGrid {
+            nodes[i].1.set_role(Role::Tree);
+        }
         if nodes[i].1.role() == Role::Tree {
             flatten(nodes, &at, i);
         }
@@ -218,14 +280,69 @@ pub fn correct(nodes: &mut [(NodeId, Node)]) {
         if node.role() == Role::Pane && node.label().is_none() {
             node.set_role(Role::GenericContainer);
         }
+        if node.role() == Role::ListBoxOption {
+            node.set_role(Role::MenuItem);
+            if node.is_selected() == Some(true) {
+                let name = format!("{}, selected", node.label().unwrap_or_default());
+                node.set_label(name);
+            }
+            node.clear_selected();
+        }
         if node.role() == Role::Splitter {
             node.set_role(Role::Slider);
             percent(node);
         }
     }
+    menus_out(nodes, &at);
     for i in 0..nodes.len() {
         size(nodes, &at, i);
     }
+}
+
+/// Puts each open menu after the button it is in, and each open list after its drop-down.
+fn menus_out(nodes: &mut [(NodeId, Node)], at: &HashMap<NodeId, usize>) {
+    let opens = |nodes: &[(NodeId, Node)], id: &NodeId| at.get(id).is_some_and(|&i| matches!(nodes[i].1.role(), Role::Button | Role::ComboBox));
+    for i in 0..nodes.len() {
+        if !nodes[i].1.children().iter().any(|c| opens(nodes, c)) {
+            continue;
+        }
+        let mut kids = Vec::new();
+        for child in nodes[i].1.children().to_vec() {
+            kids.push(child);
+            if !opens(nodes, &child) {
+                continue;
+            }
+            let button = at[&child];
+            let (menus, own): (Vec<NodeId>, Vec<NodeId>) = nodes[button].1.children().iter().copied().partition(|c| holds_menu(nodes, at, *c));
+            if !menus.is_empty() {
+                for m in &menus {
+                    list_to_menu(nodes, at, *m);
+                }
+                nodes[button].1.set_children(own);
+                kids.extend(menus);
+            }
+        }
+        nodes[i].1.set_children(kids);
+    }
+}
+
+fn list_to_menu(nodes: &mut [(NodeId, Node)], at: &HashMap<NodeId, usize>, id: NodeId) {
+    let Some(&i) = at.get(&id) else { return };
+    if nodes[i].1.role() == Role::ListBox {
+        nodes[i].1.set_role(Role::Menu);
+    } else {
+        for child in nodes[i].1.children().to_vec() {
+            list_to_menu(nodes, at, child);
+        }
+    }
+}
+
+/// Whether `id` is a menu or a list, or a container with one in it.
+fn holds_menu(nodes: &[(NodeId, Node)], at: &HashMap<NodeId, usize>, id: NodeId) -> bool {
+    at.get(&id).is_some_and(|&i| {
+        let node = &nodes[i].1;
+        matches!(node.role(), Role::Menu | Role::ListBox) || node.role() == Role::GenericContainer && node.children().iter().any(|c| holds_menu(nodes, at, *c))
+    })
 }
 
 /// Puts the rows inside other rows next to them, in the order they are shown. egui has containers
@@ -330,6 +447,31 @@ mod tests {
     }
 
     #[test]
+    fn an_open_menu_comes_after_its_button() {
+        let node = |role, children: &[u64]| {
+            let mut n = Node::new(role);
+            n.set_children(children.iter().map(|c| NodeId(*c)).collect::<Vec<_>>());
+            n
+        };
+        // 1: a button 2 with a label 3 and a container 4 with a menu 5; a button 6
+        let mut nodes = vec![
+            (NodeId(1), node(Role::GenericContainer, &[2, 6, 7])),
+            (NodeId(2), node(Role::Button, &[3, 4])),
+            (NodeId(3), node(Role::Label, &[])),
+            (NodeId(4), node(Role::GenericContainer, &[5])),
+            (NodeId(5), node(Role::Menu, &[])),
+            (NodeId(6), node(Role::Button, &[])),
+            (NodeId(7), node(Role::ComboBox, &[8])),
+            (NodeId(8), node(Role::ListBox, &[9])),
+            (NodeId(9), node(Role::ListBoxOption, &[])),
+        ];
+        correct(&mut nodes);
+        assert_eq!(nodes[0].1.children(), [NodeId(2), NodeId(4), NodeId(6), NodeId(7), NodeId(8)]);
+        assert_eq!([nodes[7].1.role(), nodes[8].1.role()], [Role::Menu, Role::MenuItem]);
+        assert_eq!(nodes[1].1.children(), [NodeId(3)]);
+    }
+
+    #[test]
     fn a_trees_rows_are_all_in_the_tree() {
         let node = |role, children: &[u64]| {
             let mut n = Node::new(role);
@@ -411,6 +553,46 @@ mod tests {
         assert_eq!(sent(NodeId(1), Action::Focus), (NodeId(3), Action::Focus));
         assert_eq!(sent(NodeId(1), Action::Click), (NodeId(3), Action::Click));
         assert_eq!(sent(NodeId(9), Action::Click), (NodeId(9), Action::Click));
+    }
+
+    /// The Checker's rows: the made cell has the row's text, and Count is the cell after it.
+    #[test]
+    fn a_tree_with_columns_keeps_them() {
+        let node = |role, label: &str, children: &[u64]| {
+            let mut n = Node::new(role);
+            n.set_label(label.to_owned());
+            n.set_children(children.iter().map(|c| NodeId(*c)).collect::<Vec<_>>());
+            n
+        };
+        let mut nodes = vec![
+            (NodeId(1), node(Role::TreeGrid, "Checker results", &[2, 5])),
+            (NodeId(10), node(Role::Window, "", &[1])),
+            (NodeId(11), node(Role::Label, "Issue", &[])),
+            (NodeId(2), node(Role::Row, "", &[3, 4])),
+            (NodeId(3), node(Role::ColumnHeader, "Issue", &[11])),
+            (NodeId(4), node(Role::ColumnHeader, "Count", &[])),
+            (NodeId(5), node(Role::TreeItem, "PDF/UA: 2 errors", &[6, 7, 8])),
+            (NodeId(6), node(Role::Cell, "PDF/UA", &[])),
+            (NodeId(7), node(Role::Cell, "2 errors", &[])),
+            (NodeId(8), node(Role::TreeItem, "Title: 1 error", &[9])),
+            (NodeId(9), node(Role::Cell, "Title: 1 error", &[])),
+        ];
+        nodes[7].1.set_column_index(0);
+        nodes[8].1.set_column_index(1);
+        let mut focus = NodeId(5);
+        let mut vo = VoiceOver::default();
+        correct(&mut nodes);
+        vo.outlines(&mut nodes, &mut focus, None);
+        let get = |id: NodeId| nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n);
+        let table = get(NodeId(1)).unwrap();
+        assert_eq!((table.role(), table.children()), (Role::Tree, &[NodeId(5), NodeId(8)][..]));
+        assert_eq!(get(NodeId(10)).unwrap().children(), [NodeId(11), NodeId(1)], "the header's text comes before the tree");
+        let cells = get(NodeId(5)).unwrap().children();
+        assert_eq!(cells.iter().map(|c| get(*c).unwrap().label().unwrap()).collect::<Vec<_>>(), ["PDF/UA: 2 errors", "Count: 2 errors"]);
+        assert!([2, 3, 4, 6, 9].iter().all(|id| get(NodeId(*id)).is_none()), "nothing outside the tree");
+        let (mut t, mut a) = (NodeId(7), Action::Click);
+        vo.redirect(&mut t, &mut a);
+        assert_eq!((t, a), (NodeId(5), Action::Click));
     }
 
     /// TagCraft's own rows in egui, scrolled so that the parents of the rows in view are out of

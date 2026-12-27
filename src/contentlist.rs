@@ -187,7 +187,7 @@ pub fn tag_items_as_table(d: &mut PdfDoc, items: &[(usize, usize)], target: Opti
         }
         let mut now: Vec<(usize, usize)> = vec![];
         for (p, set) in by_page {
-            match d.split_wide_text(p, Some(&set)) {
+            match d.split_wide_text(p, Some(&set), 1000.0) {
                 Some(map) => now.extend(set.iter().flat_map(|i| map.get(*i).cloned().unwrap_or_default()).map(|i| (p, i))),
                 None => now.extend(set.into_iter().map(|i| (p, i))),
             }
@@ -263,14 +263,15 @@ pub fn drawings(pc: &PageContent, page_box: &[f64; 4]) -> Vec<Vec<usize>> {
 
 /// Charts drawn straight onto the page, as report generators draw them: a cluster of lines and
 /// shapes (each within 6 points of the next), at least 50 by 40 points and under 60% of the
-/// page, painted at least partly in colour, and with little text inside it: four or more shapes
+/// page, painted at least partly in colour (or, in black and white, looking like a chart: see
+/// `plain_chart`), and with little text inside it: four or more shapes
 /// with no more than three pieces of text inside (or one for every four shapes), or a few
 /// shapes in three or more colours (a pie) with no more pieces of text inside than shapes, since
 /// a table or a form holds text in its cells, and a coloured band holds a heading. Smaller
 /// clusters within 24 points of a chart, or within 80 points in the chart's own colours (a
 /// legend's swatches), are part of it, and so are short pieces of text (six words or fewer, no
 /// larger than the page's body text) with their middle within 24 points of it: its labels.
-/// Black-and-white drawings and anything less sure stay as they are listed.
+/// Anything less sure stays as it is listed.
 pub fn page_charts(pc: &PageContent, page_box: &[f64; 4]) -> Vec<Vec<usize>> {
     let page_area = ((page_box[2] - page_box[0]) * (page_box[3] - page_box[1])).max(1.0);
     let area = |b: &[f64; 4]| (b[2] - b[0]).max(0.0) * (b[3] - b[1]).max(0.0);
@@ -331,8 +332,9 @@ pub fn page_charts(pc: &PageContent, page_box: &[f64; 4]) -> Vec<Vec<usize>> {
             }
         }
         let inside = inside_of(&b);
-        b[2] - b[0] >= 50.0 && b[3] - b[1] >= 40.0 && area(&b) < 0.6 * page_area && coloured > 0
-            && ((c.len() >= 4 && inside <= 3.max(c.len() / 4)) || (c.len() >= 2 && colours.len() >= 3 && inside <= c.len()))
+        b[2] - b[0] >= 50.0 && b[3] - b[1] >= 40.0 && area(&b) < 0.6 * page_area && (coloured > 0 || plain_chart(pc, c, &b))
+            && ((c.len() >= 4 && inside <= 3.max(c.len() / 4)) || (c.len() >= 2 && colours.len() >= 3 && inside <= c.len())
+                || (coloured == 0 && c.len() == 3 && inside <= 3))
     };
     let m = 24.0;
     let within = |t: &[f64; 4], b: &[f64; 4]| t[0] >= b[0] - m && t[2] <= b[2] + m && t[1] >= b[1] - m && t[3] <= b[3] + m;
@@ -344,7 +346,9 @@ pub fn page_charts(pc: &PageContent, page_box: &[f64; 4]) -> Vec<Vec<usize>> {
         let mut v = clusters[k].clone();
         let b = bbox_of(pc, &v);
         // smaller clusters beside it, and a legend's swatches in its colours
-        let colours: Vec<[f32; 3]> = v.iter().map(|i| pc.items[*i].fill).filter(|c| colourful(*c)).collect();
+        let coloured = v.iter().any(|i| colourful(pc.items[*i].fill));
+        let grey = |c: [f32; 3]| c.iter().all(|v| *v > 0.1 && *v < 0.95);
+        let colours: Vec<[f32; 3]> = v.iter().map(|i| pc.items[*i].fill).filter(|c| colourful(*c) || (!coloured && grey(*c))).collect();
         let far = |t: &[f64; 4]| t[0] >= b[0] - 80.0 && t[2] <= b[2] + 80.0 && t[1] >= b[1] - 80.0 && t[3] <= b[3] + 80.0;
         for (j, o) in clusters.iter().enumerate() {
             let ob = bbox_of(pc, o);
@@ -367,6 +371,43 @@ pub fn page_charts(pc: &PageContent, page_box: &[f64; 4]) -> Vec<Vec<usize>> {
         out.push(v);
     }
     out
+}
+
+/// Whether shapes in black, white and grey look like a chart: curves or slanted lines running
+/// over a good part of it (a line chart, a pie), or bars, three or more of one width standing on
+/// one line with different heights (or lying, with three different lengths or more). A table's
+/// or a form's lines and shaded cells are neither, and what stands in a table is left to it.
+fn plain_chart(pc: &PageContent, shapes: &[usize], b: &[f64; 4]) -> bool {
+    use crate::content::Shape;
+    let of = |s: Shape| shapes.iter().map(|i| &pc.items[*i]).filter(|it| it.shape == s).map(|it| it.bbox).collect::<Vec<_>>();
+    let (w, h) = (b[2] - b[0], b[3] - b[1]);
+    let free = of(Shape::Free);
+    let long = free.iter().any(|f| f[2] - f[0] > 0.3 * w || f[3] - f[1] > 0.3 * h);
+    let bars = of(Shape::Bar);
+    // bars from the edge `on`, `width` across, as long as `length`: how many different lengths
+    // the bars on one line have, when there are three or more of one width
+    let lengths = |on: usize, width: fn(&[f64; 4]) -> f64, length: fn(&[f64; 4]) -> f64| bars.iter().map(|a| {
+        let row: Vec<f64> = bars.iter().filter(|o| (o[on] - a[on]).abs() < 1.0 && (width(o) - width(a)).abs() < 1.0).map(length).collect();
+        let mut kinds: Vec<f64> = vec![];
+        for l in &row {
+            if !kinds.iter().any(|k| (k - l).abs() < 2.0) {
+                kinds.push(*l);
+            }
+        }
+        if row.len() >= 3 { kinds.len() } else { 0 }
+    }).max().unwrap_or(0);
+    let across = |b: &[f64; 4]| b[2] - b[0];
+    let up = |b: &[f64; 4]| b[3] - b[1];
+    if !(long || lengths(1, across, up) >= 2 || lengths(0, up, across) >= 3) {
+        return false;
+    }
+    // a table's cells stand among its lines
+    let within = |i: &usize| {
+        let t = pc.items[*i].bbox;
+        let (x, y) = ((t[0] + t[2]) / 2.0, (t[1] + t[3]) / 2.0);
+        x > b[0] && x < b[2] && y > b[1] && y < b[3]
+    };
+    !crate::ruled::tables(pc, |_, _| true).iter().any(|t| t.cells.iter().filter(|c| c.items.iter().any(within)).count() >= 2)
 }
 
 /// What form XObjects on a page draw as one picture (a chart, a diagram), each as its items in
@@ -796,6 +837,12 @@ pub fn page_number_like(t: &str) -> bool {
     }
 }
 
+/// Whether text has a word in it (two letters or more side by side), and not only signs, numbers
+/// and dots, as the places to write in on a form do ("/ / /", "$", ". . . . 3b").
+fn has_word(t: &str) -> bool {
+    t.split(|c: char| !c.is_alphabetic()).any(|w| w.chars().count() >= 2)
+}
+
 /// Text set sideways (taller than it is wide), as in a margin stamp.
 fn vertical(e: &Entry) -> bool {
     e.what == What::Text && e.text.chars().count() > 3 && (e.bbox[3] - e.bbox[1]) > 2.0 * (e.bbox[2] - e.bbox[0])
@@ -861,7 +908,7 @@ impl Hints {
                     (Suggest::Artifact, "text set sideways in the margin".into())
                 } else if edge && page_number_like(&e.text) {
                     (Suggest::Artifact, "a page number".into())
-                } else if e.size >= self.body * 1.15 {
+                } else if e.size >= self.body * 1.15 && has_word(&e.text) {
                     // as Tag Text Automatically: the largest size H1, the next H2, the rest H3
                     // (a numbered heading, "1. Introduction", is a heading, not a list item)
                     let rounded = (e.size * 2.0).round() / 2.0;
@@ -933,20 +980,19 @@ pub fn reading_order_place(d: &PdfDoc, page: usize, item: usize) -> (Option<Obje
     (None, InsertPos::Inside)
 }
 
-/// A page's entries top to bottom, column by column: a gap running down the middle part of
-/// the page, crossed by no narrower entry, splits it into two columns; entries wider than a
-/// column (a title, a wide figure) start a new band, and inside a band the left column is read
-/// before the right. Drawn lines and shapes stay at the end. Returns indices into `es`.
 /// The gutter between two columns: the free x nearest the middle of the page with narrow boxes
 /// (under 55% of the page width) on both sides, three or more each. When both sides hold lines
 /// of text (a fifth of the page wide or more, as a rule), a box across counts only with column
 /// text above and below it on both sides: a title, a line of authors or a page number set above
-/// or below the columns doesn't stop them being found. (A form's short answers at the right,
-/// "Yes" and "No", are no column.)
-pub fn gutter(boxes: &[[f64; 4]], page_box: &[f64; 4]) -> Option<f64> {
+/// or below the columns doesn't stop them being found, and neither does a form set under or above
+/// them when some eight lines of text (a third of the page wide, as a rule) stand in both columns
+/// with nothing across, not even a drawn line (at the heights in `breaks`); there the columns are
+/// only where they stand, and the form is read row by row. (A form's short answers at the right,
+/// "Yes" and "No", are no column.) With it, the heights between which it runs.
+fn gutter(boxes: &[[f64; 4]], breaks: &[f64], page_box: &[f64; 4]) -> Option<(f64, Vec<(f64, f64)>)> {
     let w = (page_box[2] - page_box[0]).max(1.0);
     let narrow: Vec<&[f64; 4]> = boxes.iter().filter(|b| b[2] - b[0] < 0.55 * w).collect();
-    let mut gutter: Option<f64> = None;
+    let mut gutter: Option<(f64, Vec<(f64, f64)>)> = None;
     let mut best = f64::MAX;
     let mut x = page_box[0] + 0.3 * w;
     while x <= page_box[0] + 0.7 * w {
@@ -955,53 +1001,122 @@ pub fn gutter(boxes: &[[f64; 4]], page_box: &[f64; 4]) -> Option<f64> {
         let among = |b: &[f64; 4], side: &[&&[f64; 4]]| side.iter().any(|o| o[1] >= b[3]) && side.iter().any(|o| o[3] <= b[1]);
         let lines = |side: &[&&[f64; 4]]| !side.is_empty() && side.iter().map(|o| o[2] - o[0]).sum::<f64>() / side.len() as f64 >= 0.2 * w;
         let columns = lines(&lefts) && lines(&rights);
-        let crossed = narrow.iter().any(|b| b[0] < x && b[2] > x && (!columns || (among(b, &lefts) && among(b, &rights))));
+        let across: Vec<&&[f64; 4]> = narrow.iter().filter(|b| b[0] < x && b[2] > x && (!columns || (among(b, &lefts) && among(b, &rights)))).collect();
+        let long: Vec<(f64, f64)> = {
+            let mut at: Vec<f64> = boxes.iter().filter(|b| b[0] < x && b[2] > x).map(|b| (b[1] + b[3]) / 2.0).chain(breaks.iter().copied()).chain([f64::MIN, f64::MAX]).collect();
+            at.sort_by(f64::total_cmp);
+            // the height of the wide text (a box can hold a line, or a whole paragraph): eight
+            // lines of small text make columns, and then two lines do beside them
+            let prose = |side: &[&&[f64; 4]], y: &[f64]| side.iter().filter(|o| o[1] >= y[0] && o[3] <= y[1] && o[2] - o[0] >= 0.3 * w).map(|o| o[3] - o[1]).sum::<f64>();
+            let both: Vec<(f64, (f64, f64))> = at.windows(2).map(|y| (prose(&lefts, y).min(prose(&rights, y)), (y[0], y[1]))).collect();
+            if both.iter().any(|(h, _)| *h >= 64.0) { both.into_iter().filter(|(h, _)| *h >= 16.0).map(|(_, y)| y).collect() } else { vec![] }
+        };
+        let crossed = !across.is_empty() && long.is_empty();
         let left = lefts.len();
         let right = rights.len();
         let off = (x - (page_box[0] + w / 2.0)).abs();
         if !crossed && left >= 3 && right >= 3 && off < best {
             best = off;
-            gutter = Some(x);
+            gutter = Some((x, if across.is_empty() { vec![(f64::MIN, f64::MAX)] } else { long }));
         }
         x += 2.0;
     }
     gutter
 }
 
-pub fn visual_order(es: &[Entry], page_box: &[f64; 4]) -> Vec<usize> {
+/// A page's columns: the gutters between them, from left to right, and the heights between which
+/// they stand (all of the page, as a rule).
+#[derive(Default)]
+pub struct Columns {
+    pub gutters: Vec<f64>,
+    stretches: Vec<(f64, f64)>,
+}
+
+impl Columns {
+    /// The column a box stands in, counted from 0, or none when it stands across a gutter or
+    /// above or below the columns.
+    pub fn of(&self, b: &[f64; 4]) -> Option<usize> {
+        let y = (b[1] + b[3]) / 2.0;
+        let c = self.gutters.iter().filter(|g| b[0] >= **g).count();
+        (self.stretches.iter().any(|s| y > s.0 && y < s.1) && self.gutters.get(c).is_none_or(|g| b[2] <= *g)).then_some(c)
+    }
+}
+
+/// The lines drawn over most of the page's width: each ends what stands above it.
+pub fn breaks(rules: &[[f64; 4]], page_box: &[f64; 4]) -> Vec<crate::ruled::Rule> {
+    crate::ruled::joined(rules, true).into_iter().filter(|r| r.to - r.from >= 0.7 * (page_box[2] - page_box[0])).collect()
+}
+
+/// The columns of a page: the gutter nearest its middle, and inside a column so found the next,
+/// where text fills a quarter of the page's height on both sides of it and next to nothing
+/// stands across (three columns or four).
+pub fn columns(boxes: &[[f64; 4]], rules: &[[f64; 4]], page_box: &[f64; 4]) -> Columns {
+    let breaks: Vec<f64> = breaks(rules, page_box).iter().map(|r| r.at).collect();
+    let Some((g, stretches)) = gutter(boxes, &breaks, page_box) else { return Columns::default() };
+    let mut out = vec![g];
+    let high = 0.25 * (page_box[3] - page_box[1]);
+    let mut look = vec![(page_box[0], g), (g, page_box[2])];
+    while let Some((from, to)) = look.pop() {
+        let here: Vec<&[f64; 4]> = boxes.iter().filter(|b| b[0] >= from && b[2] <= to).collect();
+        let (lo, hi) = here.iter().fold((f64::MAX, f64::MIN), |(l, h), b| (l.min(b[0]), h.max(b[2])));
+        let filled = |f: &dyn Fn(&[f64; 4]) -> bool| here.iter().filter(|b| f(b)).map(|b| b[3] - b[1]).sum::<f64>();
+        let mut best: Option<(f64, f64)> = None;
+        let mut x = lo + 0.25 * (hi - lo);
+        while x < lo + 0.75 * (hi - lo) {
+            let (left, right) = (filled(&|b| b[2] <= x), filled(&|b| b[0] >= x));
+            let across = filled(&|b| b[0] < x && b[2] > x);
+            let off = (x - (lo + hi) / 2.0).abs();
+            if left >= high && right >= high && across <= 0.1 * (left + right) && best.is_none_or(|b| off < b.0) {
+                best = Some((off, x));
+            }
+            x += 2.0;
+        }
+        if let Some((_, x)) = best {
+            out.push(x);
+            look.extend([(from, x), (x, to)]);
+        }
+    }
+    out.sort_by(f64::total_cmp);
+    Columns { gutters: out, stretches }
+}
+
+/// A page's entries top to bottom, column by column: a gap running down the middle part of
+/// the page, crossed by no narrower entry, splits it into columns (see `columns`); entries wider
+/// than a column (a title, a wide figure) start a new band, and inside a band the columns are read
+/// from left to right. Drawn lines and shapes stay at the end. Returns indices into `es`.
+pub fn visual_order(es: &[Entry], rules: &[[f64; 4]], page_box: &[f64; 4]) -> Vec<usize> {
     let (content, rest): (Vec<usize>, Vec<usize>) = (0..es.len()).partition(|i| !matches!(es[*i].what, What::Shapes(_)));
-    let gutter = gutter(&content.iter().map(|i| es[*i].bbox).collect::<Vec<_>>(), page_box);
+    let columns = columns(&content.iter().map(|i| es[*i].bbox).collect::<Vec<_>>(), rules, page_box);
     let top = |i: &usize| -es[*i].bbox[3];
     let by_top = |v: &mut Vec<usize>| v.sort_by(|a, b| top(a).total_cmp(&top(b)).then(es[*a].bbox[0].total_cmp(&es[*b].bbox[0])));
-    let mut out: Vec<usize> = vec![];
-    match gutter {
-        None => {
-            // lines top to bottom (entries side by side form a line), left to right in a line;
-            // sorted in two steps, as "same line" isn't an order a sort can use
-            let mut v = content;
-            by_top(&mut v);
-            let mut lines: Vec<Vec<usize>> = vec![];
-            for i in v {
-                match lines.last_mut() {
-                    Some(l) if same_line(&es[l[0]].bbox, &es[i].bbox) => l.push(i),
-                    _ => lines.push(vec![i]),
-                }
-            }
-            for mut l in lines {
-                l.sort_by(|a, b| es[*a].bbox[0].total_cmp(&es[*b].bbox[0]));
-                out.extend(l);
+    // lines top to bottom (entries side by side form a line), left to right in a line; sorted in
+    // two steps, as "same line" isn't an order a sort can use
+    let by_line = |mut v: Vec<usize>| -> Vec<usize> {
+        by_top(&mut v);
+        let mut lines: Vec<Vec<usize>> = vec![];
+        for i in v {
+            match lines.last_mut() {
+                Some(l) if same_line(&es[l[0]].bbox, &es[i].bbox) => l.push(i),
+                _ => lines.push(vec![i]),
             }
         }
-        Some(g) => {
-            let mut wide: Vec<usize> = content.iter().copied().filter(|i| es[*i].bbox[0] < g && es[*i].bbox[2] > g).collect();
-            by_top(&mut wide);
+        for l in lines.iter_mut() {
+            l.sort_by(|a, b| es[*a].bbox[0].total_cmp(&es[*b].bbox[0]));
+        }
+        lines.concat()
+    };
+    let mut out: Vec<usize> = vec![];
+    match columns.gutters.len() {
+        0 => out = by_line(content),
+        n => {
+            let wide = by_line(content.iter().copied().filter(|i| columns.of(&es[*i].bbox).is_none()).collect());
             let mut placed = vec![false; es.len()];
             let mut band_top = f64::MAX;
             for wi in wide.iter().copied().map(Some).chain(std::iter::once(None)) {
                 // the band above this wide entry (or the rest of the page)
                 let floor = wi.map(|i| es[i].bbox[3]).unwrap_or(f64::MIN);
-                for side in [true, false] {
-                    let mut col: Vec<usize> = content.iter().copied().filter(|i| !placed[*i] && *i != wi.unwrap_or(usize::MAX) && (if side { es[*i].bbox[2] <= g } else { es[*i].bbox[0] >= g }) && es[*i].bbox[3] <= band_top && es[*i].bbox[3] > floor).collect();
+                for side in 0..=n {
+                    let mut col: Vec<usize> = content.iter().copied().filter(|i| !placed[*i] && *i != wi.unwrap_or(usize::MAX) && columns.of(&es[*i].bbox) == Some(side) && es[*i].bbox[3] <= band_top && es[*i].bbox[3] > floor).collect();
                     by_top(&mut col);
                     for i in col {
                         placed[i] = true;
@@ -1025,8 +1140,8 @@ pub fn visual_order(es: &[Entry], page_box: &[f64; 4]) -> Vec<usize> {
 /// How far the file's order is from the order on the page: the share of neighbouring entries
 /// (in the file's order) that go backwards in `visual_order`. Above a quarter, the page is
 /// drawn out of reading order.
-pub fn out_of_order(es: &[Entry], page_box: &[f64; 4]) -> f64 {
-    let v = visual_order(es, page_box);
+pub fn out_of_order(es: &[Entry], rules: &[[f64; 4]], page_box: &[f64; 4]) -> f64 {
+    let v = visual_order(es, rules, page_box);
     let mut rank = vec![0usize; es.len()];
     for (r, i) in v.iter().enumerate() {
         rank[*i] = r;
@@ -1123,8 +1238,8 @@ impl Listing {
         let pages = all_entries(d, &owners(d), shapes);
         let boxes: Vec<[f64; 4]> = (0..d.pages.len()).map(|p| page_box(d, p)).collect();
         let hints = hints(&pages, &boxes, body_size(d));
-        let visual = pages.iter().zip(&boxes).map(|(es, b)| visual_order(es, b)).collect();
-        let scrambled = pages.iter().zip(&boxes).map(|(es, b)| out_of_order(es, b) > 0.25).collect();
+        let visual = pages.iter().zip(&boxes).enumerate().map(|(p, (es, b))| visual_order(es, &d.content[p].rules, b)).collect();
+        let scrambled = pages.iter().zip(&boxes).enumerate().map(|(p, (es, b))| out_of_order(es, &d.content[p].rules, b) > 0.25).collect();
         Listing { shapes, hints, pages, visual, scrambled, boxes }
     }
 
@@ -1391,7 +1506,7 @@ pub fn text(d: &PdfDoc) -> String {
     let l = Listing::new(d, false);
     let mut s = String::new();
     for (p, es) in l.pages.iter().enumerate() {
-        let off = out_of_order(es, &l.boxes[p]);
+        let off = out_of_order(es, &d.content[p].rules, &l.boxes[p]);
         s.push_str(&format!("== page {}{}\n", p + 1, if off > 0.25 { format!(" (drawn out of reading order: {:.0}% of steps go backwards)", off * 100.0) } else { String::new() }));
         for e in es {
             s.push_str(&format!("  {}\n", label(d, e, &l.hints, &l.boxes[p])));
@@ -1509,9 +1624,28 @@ mod tests {
         let o = owners(&d);
         let es = page_entries(&d, 0, &o, false);
         let pb = page_box(&d, 0);
-        let order: Vec<String> = visual_order(&es, &pb).into_iter().map(|i| es[i].text.clone()).collect();
+        let order: Vec<String> = visual_order(&es, &[], &pb).into_iter().map(|i| es[i].text.clone()).collect();
         assert_eq!(order, vec!["A Title Across the Page", "Left 0", "Left 1", "Left 2", "Left 3", "Right 0", "Right 1", "Right 2", "Right 3"]);
-        assert!(out_of_order(&es, &pb) > 0.25);
+        assert!(out_of_order(&es, &[], &pb) > 0.25);
+    }
+
+    #[test]
+    fn columns_stand_beside_each_other_or_under_a_form() {
+        let page = [0.0, 0.0, 612.0, 792.0];
+        // lines of text, 12 points apart, from a height down
+        let lines = |x: f64, w: f64, top: f64, n: usize| (0..n).map(move |k| [x, top - 12.0 * k as f64 - 9.0, x + w, top - 12.0 * k as f64]);
+        // three columns down the page
+        let three: Vec<[f64; 4]> = lines(36.0, 170.0, 700.0, 40).chain(lines(221.0, 170.0, 700.0, 40)).chain(lines(406.0, 170.0, 700.0, 40)).collect();
+        let c = columns(&three, &[], &page);
+        assert_eq!(c.gutters.len(), 2, "{:?}", c.gutters);
+        assert_eq!([three[0], three[40], three[80]].map(|b| c.of(&b)), [Some(0), Some(1), Some(2)]);
+        // a form's rows, three of them with answers side by side, then a line across and two columns
+        let form: Vec<[f64; 4]> = lines(36.0, 520.0, 700.0, 10).chain([500.0, 488.0, 476.0].into_iter().flat_map(|y| [[36.0, y, 120.0, y + 9.0], [200.0, y, 420.0, y + 9.0], [440.0, y, 480.0, y + 9.0]]))
+            .chain(lines(36.0, 250.0, 400.0, 12)).chain(lines(320.0, 250.0, 400.0, 12)).collect();
+        let c = columns(&form, &[[36.0, 450.0, 576.0, 450.5]], &page);
+        assert_eq!(c.gutters.len(), 1);
+        assert_eq!([form[0], form[10], form[12]].map(|b| c.of(&b)), [None, None, None], "the form is read row by row");
+        assert_eq!([form[19], form[31]].map(|b| c.of(&b)), [Some(0), Some(1)]);
     }
 
     #[test]
@@ -1592,11 +1726,35 @@ mod tests {
         let d = build(&[c.as_str()], None, Some("en-US"));
         let es = Listing::new(&d, false).pages[0].clone();
         let drawings: Vec<&Entry> = es.iter().filter(|e| matches!(e.what, What::Drawing(_))).collect();
-        assert_eq!(drawings.len(), 1, "{:?}", es.iter().map(|e| (e.what, e.text.clone())).collect::<Vec<_>>());
-        assert_eq!(drawings[0].text, "Jan, Feb, Mar, Apr, Rain each month");
+        assert_eq!(drawings.len(), 2, "{:?}", es.iter().map(|e| (e.what, e.text.clone())).collect::<Vec<_>>());
+        assert!(drawings.iter().all(|e| e.text == "Jan, Feb, Mar, Apr, Rain each month"));
         let texts: Vec<String> = es.iter().filter(|e| e.what == What::Text).map(|e| e.text.clone()).collect();
         assert!(texts.iter().any(|t| t.contains("Tomatoes")) && texts.iter().any(|t| t.contains("South")), "the table's cells stay text: {texts:?}");
-        assert!(texts.iter().filter(|t| t.as_str() == "Jan").count() == 1, "the grey chart stays as it was listed: {texts:?}");
+    }
+
+    #[test]
+    fn black_and_white_charts_are_drawings_and_forms_are_not() {
+        let body = "BT /F1 10 Tf 50 750 Td (A paragraph of body text above it, long enough to set the size.) Tj ET 0 g 0 G";
+        let drawn = |c: &str| {
+            let d = build(&[&format!("{body} {c}")], None, Some("en-US"));
+            let es = Listing::new(&d, false).pages[0].clone();
+            es.iter().filter(|e| matches!(e.what, What::Drawing(_))).map(|e| e.text.clone()).collect::<Vec<_>>()
+        };
+        // a line chart: two axes, ticks and a line in black, with its numbers beside it
+        let line = "100 400 m 300 400 l S 100 400 m 100 500 l S 97 450 m 100 450 l S 97 500 m 100 500 l S \
+                    100 410 m 150 440 l 200 430 l 250 480 l 300 495 l S \
+                    BT /F1 8 Tf 85 447 Td (50) Tj ET BT /F1 8 Tf 80 497 Td (100) Tj ET BT /F1 8 Tf 190 388 Td (Year) Tj ET";
+        assert_eq!(drawn(line), ["Year"], "its numbers are in it, not in its words");
+        // a form: boxes with rounded corners, and shaded rows to write in, all one length
+        let form = "100 300 200 20 re S 100 330 200 20 re S 0.9 g 100 360 200 20 re f 100 390 200 20 re f 100 420 200 20 re f 0 g \
+                    105 450 m 295 450 l 298 450 300 452 300 455 c 300 465 l 300 468 298 470 295 470 c 105 470 l 102 470 100 468 100 465 c 100 455 l 100 452 102 450 105 450 c S \
+                    BT /F1 8 Tf 102 455 Td (Name) Tj ET";
+        assert_eq!(drawn(form), Vec::<String>::new());
+        // a table ruled in black, its cells shaded
+        let table = "0.9 g 100 280 100 20 re f 100 240 100 20 re f 0 g 100 300 m 300 300 l S 100 280 m 300 280 l S 100 260 m 300 260 l S 100 240 m 300 240 l S \
+                     100 240 m 100 300 l S 200 240 m 200 300 l S 300 240 m 300 300 l S \
+                     BT /F1 10 Tf 105 285 Td (Bed) Tj ET BT /F1 10 Tf 205 285 Td (Crop) Tj ET BT /F1 10 Tf 105 265 Td (North) Tj ET BT /F1 10 Tf 105 245 Td (South) Tj ET";
+        assert_eq!(drawn(table), Vec::<String>::new());
     }
 
     #[test]

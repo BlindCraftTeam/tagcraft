@@ -587,6 +587,60 @@ mod tests {
         }
     }
 
+    /// A tree grid (TagCraft's Checker): its rows are tree items, one inside
+    /// the other, after a header row.
+    #[test]
+    fn a_tree_grids_rows_are_its_tree_items() {
+        let node = |role: Role, label: &str, row: usize, column: Option<usize>, kids: &[u64]| {
+            let mut n = Node::new(role);
+            n.set_label(label);
+            n.set_row_index(row);
+            if let Some(column) = column {
+                n.set_column_index(column);
+            }
+            n.set_children(kids.iter().map(|k| NodeId(*k)).collect::<Vec<_>>());
+            n
+        };
+        let mut root = Node::new(Role::Window);
+        root.set_children(vec![NodeId(1)]);
+        let mut grid = Node::new(Role::TreeGrid);
+        grid.set_row_count(3);
+        grid.set_column_count(2);
+        grid.set_children(vec![NodeId(2), NodeId(5)]);
+        let update = TreeUpdate {
+            nodes: vec![
+                (ROOT, root),
+                (NodeId(1), grid),
+                (NodeId(2), node(Role::Row, "", 0, None, &[3, 4])),
+                (NodeId(3), node(Role::ColumnHeader, "Issue", 0, Some(0), &[])),
+                (NodeId(4), node(Role::ColumnHeader, "Count", 0, Some(1), &[])),
+                (NodeId(5), node(Role::TreeItem, "PDF/UA", 1, None, &[6, 7, 8])),
+                (NodeId(6), node(Role::Cell, "PDF/UA", 1, Some(0), &[])),
+                (NodeId(7), node(Role::Cell, "2 errors", 1, Some(1), &[])),
+                (NodeId(8), node(Role::TreeItem, "Title", 2, None, &[9, 10])),
+                (NodeId(9), node(Role::Cell, "Title", 2, Some(0), &[])),
+                (NodeId(10), node(Role::Cell, "1 error", 2, Some(1), &[])),
+            ],
+            tree: Some(TreeInfo::new(ROOT)),
+            tree_id: TreeId::ROOT,
+            focus: ROOT,
+        };
+        let adapter = adapter(update);
+        let grid = adapter.platform_node(id(&adapter, NodeId(1)));
+        assert_eq!(grid.table_n_rows().unwrap(), 2);
+        assert_eq!(grid.table_n_columns().unwrap(), 2);
+        assert_eq!(
+            grid.table_accessible_at(1, 1).unwrap(),
+            Some(id(&adapter, NodeId(10)))
+        );
+        assert_eq!(
+            grid.table_column_header(1).unwrap(),
+            Some(id(&adapter, NodeId(4)))
+        );
+        let cell = adapter.platform_node(id(&adapter, NodeId(10)));
+        assert!(cell.interfaces().unwrap().contains(Interface::TableCell));
+    }
+
     #[test]
     fn launcher_table_interfaces() {
         let adapter = adapter(launcher_table());

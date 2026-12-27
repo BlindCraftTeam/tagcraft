@@ -73,7 +73,12 @@ impl Context {
             return result.clone();
         }
 
-        let result = PlatformNode::new(Rc::downgrade(self), id);
+        // a table's elements are of a class of their own (TagCraft's change)
+        let result = {
+            let tree = self.tree.try_borrow().ok();
+            let node = tree.as_ref().and_then(|t| t.state().node_by_id(id));
+            PlatformNode::of(Rc::downgrade(self), id, node)
+        };
         platform_nodes.insert(id, result.clone());
         result
     }

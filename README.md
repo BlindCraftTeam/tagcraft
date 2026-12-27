@@ -1,4 +1,4 @@
-# TagCraft – PDF accessibility editor for Linux
+# TagCraft – PDF accessibility editor for Linux, Windows and macOS
 
 Open a PDF, see and edit its tag tree, fix properties (alternative text, language, title…),
 run PDF/UA, WCAG and quality checks, use the repair tools, read scanned pages with OCR, and
@@ -72,7 +72,8 @@ file is given) and saves a picture.
 ## Screen readers
 
 TagCraft works with Orca on Linux, NVDA and Narrator on Windows, and VoiceOver on macOS, through AccessKit:
-every control is named, and the tag tree, the checker's results and the Content list are trees with levels.
+every control is named, the tag tree, the checker's results and the Content list are trees with levels, and
+tables are read as tables with their headers.
 Tab moves between controls and the arrow keys inside them. The manual's chapter 13 lists every key, and
 [ACCESSIBILITY.md](ACCESSIBILITY.md) says how TagCraft is accessible.
 

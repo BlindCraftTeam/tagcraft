@@ -51,6 +51,11 @@ fn is_transparent_role(role: Role) -> bool {
     matches!(role, Role::RowGroup | Role::GenericContainer)
 }
 
+/// A table's row, or a tree grid's (TagCraft's change).
+fn is_row_role(role: Role) -> bool {
+    matches!(role, Role::Row | Role::TreeItem)
+}
+
 fn collect_rows<'a>(node: &NodeRef<'a>, rows: &mut Vec<NodeRef<'a>>) {
     for child in node.children() {
         if child.is_hidden() {
@@ -59,6 +64,11 @@ fn collect_rows<'a>(node: &NodeRef<'a>, rows: &mut Vec<NodeRef<'a>>) {
         let role = child.role();
         if role == Role::Row {
             rows.push(child);
+        } else if role == Role::TreeItem {
+            // a tree grid's rows are its tree items, each inside its parent row
+            // (TagCraft's change)
+            rows.push(child);
+            collect_rows(&child, rows);
         } else if is_transparent_role(role) {
             collect_rows(&child, rows);
         }
@@ -173,7 +183,7 @@ impl<'a> TableNode<'a> for NodeRef<'a> {
             if is_table_role(role) {
                 return Some(current);
             }
-            if role != Role::Row && !is_transparent_role(role) {
+            if !is_row_role(role) && !is_transparent_role(role) {
                 return None;
             }
             current = current.parent()?;
@@ -184,7 +194,7 @@ impl<'a> TableNode<'a> for NodeRef<'a> {
         let mut current = self.parent()?;
         loop {
             let role = current.role();
-            if role == Role::Row {
+            if is_row_role(role) {
                 return current.table_ancestor().map(|_| current);
             }
             if !is_transparent_role(role) {

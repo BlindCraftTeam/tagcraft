@@ -54,6 +54,11 @@ fn is_transparent_role(role: Role) -> bool {
     matches!(role, Role::RowGroup | Role::GenericContainer)
 }
 
+/// A table's row, or a tree grid's (TagCraft's change).
+fn is_row_role(role: Role) -> bool {
+    matches!(role, Role::Row | Role::TreeItem)
+}
+
 fn collect_rows<'a>(node: &NodeRef<'a>, rows: &mut Vec<NodeRef<'a>>) {
     for child in node.children() {
         if child.is_hidden() {
@@ -62,6 +67,11 @@ fn collect_rows<'a>(node: &NodeRef<'a>, rows: &mut Vec<NodeRef<'a>>) {
         let role = child.role();
         if role == Role::Row {
             rows.push(child);
+        } else if role == Role::TreeItem {
+            // a tree grid's rows are its tree items, each inside its parent row
+            // (TagCraft's change)
+            rows.push(child);
+            collect_rows(&child, rows);
         } else if is_transparent_role(role) {
             collect_rows(&child, rows);
         }
@@ -196,7 +206,7 @@ impl<'a> TableNode<'a> for NodeRef<'a> {
     }
 
     fn is_table_row(&self) -> bool {
-        self.role() == Role::Row && self.table_ancestor().is_some()
+        is_row_role(self.role()) && self.table_ancestor().is_some()
     }
 
     fn table_ancestor(&self) -> Option<NodeRef<'a>> {
@@ -206,7 +216,7 @@ impl<'a> TableNode<'a> for NodeRef<'a> {
             if is_table_role(role) {
                 return Some(current);
             }
-            if role != Role::Row && !is_transparent_role(role) {
+            if !is_row_role(role) && !is_transparent_role(role) {
                 return None;
             }
             current = current.parent()?;
@@ -217,7 +227,7 @@ impl<'a> TableNode<'a> for NodeRef<'a> {
         let mut current = self.parent()?;
         loop {
             let role = current.role();
-            if role == Role::Row {
+            if is_row_role(role) {
                 return current.table_ancestor().map(|_| current);
             }
             if !is_transparent_role(role) {
@@ -520,6 +530,57 @@ mod tests {
 
     fn labels(nodes: &[NodeRef]) -> Vec<String> {
         nodes.iter().map(|n| n.label().unwrap_or_default()).collect()
+    }
+
+    /// A tree grid (TagCraft's Checker): its rows are tree items, one inside
+    /// the other, after a header row.
+    #[test]
+    fn a_tree_grids_rows_are_its_tree_items() {
+        let new = |role: Role, label: &str, row: usize, column: Option<usize>, kids: &[u64]| {
+            let mut n = Node::new(role);
+            n.set_label(label);
+            n.set_row_index(row);
+            if let Some(column) = column {
+                n.set_column_index(column);
+            }
+            n.set_children(kids.iter().map(|k| NodeId(*k)).collect::<Vec<_>>());
+            n
+        };
+        let mut root = Node::new(Role::Window);
+        root.set_children(vec![NodeId(1)]);
+        let mut grid = Node::new(Role::TreeGrid);
+        grid.set_row_count(3);
+        grid.set_column_count(2);
+        grid.set_children(vec![NodeId(2), NodeId(5)]);
+        let update = TreeUpdate {
+            nodes: vec![
+                (ROOT, root),
+                (NodeId(1), grid),
+                (NodeId(2), new(Role::Row, "", 0, None, &[3, 4])),
+                (NodeId(3), new(Role::ColumnHeader, "Issue", 0, Some(0), &[])),
+                (NodeId(4), new(Role::ColumnHeader, "Count", 0, Some(1), &[])),
+                (NodeId(5), new(Role::TreeItem, "PDF/UA", 1, None, &[6, 7, 8])),
+                (NodeId(6), new(Role::Cell, "PDF/UA", 1, Some(0), &[])),
+                (NodeId(7), new(Role::Cell, "2 errors", 1, Some(1), &[])),
+                (NodeId(8), new(Role::TreeItem, "Title", 2, None, &[9, 10])),
+                (NodeId(9), new(Role::Cell, "Title", 2, Some(0), &[])),
+                (NodeId(10), new(Role::Cell, "1 error", 2, Some(1), &[])),
+            ],
+            tree: Some(TreeInfo::new(ROOT)),
+            tree_id: TreeId::ROOT,
+            focus: ROOT,
+        };
+        let tree = Tree::new(update, true);
+        let state = tree.state();
+        let grid = node(state, NodeId(1));
+        assert_eq!((grid.table_row_count(), grid.table_rows().len()), (2, 2));
+        let cell = node(state, NodeId(10));
+        assert!(cell.is_table_cell());
+        assert_eq!(cell.table_cell_row_index(), Some(1));
+        assert_eq!(labels(&cell.table_cell_column_headers()), ["Count"]);
+        assert_eq!(grid.table_cell_at(1, 1).map(|c| c.id()), Some(cell.id()));
+        // a row's cells are its own, not those of the rows inside it
+        assert_eq!(labels(&node(state, NodeId(5)).table_row_cells()), ["PDF/UA", "2 errors"]);
     }
 
     #[test]

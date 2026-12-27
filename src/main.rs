@@ -17,6 +17,9 @@ mod dump;
 mod extra;
 mod fontembed;
 mod forms;
+mod lists;
+mod ruled;
+mod settings;
 mod spaces;
 mod std14;
 mod icon;
@@ -35,6 +38,8 @@ mod platform;
 mod model;
 mod render;
 mod sample;
+mod table;
+mod tip;
 mod tools;
 mod util;
 mod voiceover;
@@ -42,6 +47,9 @@ mod voiceover;
 mod tests;
 
 use std::path::PathBuf;
+
+/// The size the window opens at, in points.
+const FIRST_SIZE: [f32; 2] = [1360.0, 880.0];
 
 fn main() -> eframe::Result {
     if std::env::args().len() > 1 {
@@ -155,8 +163,8 @@ fn main() -> eframe::Result {
     let look = look::read();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("TagCraft")
-        .with_inner_size([1360.0, 880.0])
-        .with_min_inner_size([900.0, 600.0])
+        .with_inner_size(FIRST_SIZE)
+        .with_min_inner_size([480.0, 360.0])
         .with_app_id(platform::app_id())
         .with_drag_and_drop(true)
         .with_icon(egui::IconData { rgba: icon::rgba(256), width: 256, height: 256 });

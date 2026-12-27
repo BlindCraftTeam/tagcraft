@@ -25,6 +25,11 @@ pub(crate) enum QueuedEvent {
         notification: &'static NSAccessibilityNotificationName,
     },
     NodeDestroyed(FullNodeId),
+    /// A menu opened or is about to go away (TagCraft's change).
+    Menu {
+        node_id: FullNodeId,
+        opened: bool,
+    },
     Announcement {
         text: String,
         priority: NSAccessibilityPriorityLevel,
@@ -51,6 +56,13 @@ impl QueuedEvent {
             } => {
                 let platform_node = context.get_or_create_platform_node(node_id);
                 unsafe { NSAccessibilityPostNotification(&platform_node, notification) };
+            }
+            Self::Menu { node_id, opened } => {
+                let platform_node = context.get_or_create_platform_node(node_id);
+                // AppKit has no names for these; they are kAXMenuOpenedNotification and
+                // kAXMenuClosedNotification of the accessibility API
+                let name = NSString::from_str(if opened { "AXMenuOpened" } else { "AXMenuClosed" });
+                unsafe { NSAccessibilityPostNotification(&platform_node, &name) };
             }
             Self::NodeDestroyed(node_id) => {
                 if let Some(platform_node) = context.remove_platform_node(node_id) {
@@ -230,6 +242,9 @@ impl TreeChangeHandler for EventGenerator {
         if filter(node) != FilterResult::Include {
             return;
         }
+        if node.role() == Role::Menu {
+            self.events.push(QueuedEvent::Menu { node_id: node.id(), opened: true });
+        }
         if let Some(true) = node.is_selected() {
             self.enqueue_selected_rows_change_if_needed(node);
         }
@@ -343,6 +358,9 @@ impl TreeChangeHandler for EventGenerator {
         self.insert_text_change_if_needed(node);
         if let Some(true) = node.is_selected() {
             self.enqueue_selected_rows_change_if_needed(node);
+        }
+        if node.role() == Role::Menu {
+            self.events.push(QueuedEvent::Menu { node_id: node.id(), opened: false });
         }
         self.events.push(QueuedEvent::NodeDestroyed(node.id()));
     }

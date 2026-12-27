@@ -15,9 +15,9 @@ pub fn show(ctx: &egui::Context, title: &str, content: impl FnOnce(&mut Ui)) -> 
         // egui offers a window no more than its last size, from before it had more to show
         ui.set_max_height(screen.height());
         crate::app::dialog_heading(ui, title);
-        ScrollArea::vertical().max_height((screen.height() - 140.0).max(200.0)).auto_shrink([true, true]).show(ui, |ui| {
+        ScrollArea::vertical().max_height((screen.height() - 140.0).max(screen.height() * 0.6)).auto_shrink([true, true]).show(ui, |ui| {
             content(ui);
-            follow_focus(ui);
+            follow_focus(ui, FOLLOWED, egui::Rect::EVERYTHING);
         });
     })
 }
@@ -32,7 +32,7 @@ pub fn list(ui: &mut Ui, area: ScrollArea, content: impl FnOnce(&mut Ui)) {
         // focus can move while the content is drawn, so look for it afterwards
         let focus = ui.memory(|m| m.focused());
         let place = focus.and_then(|f| ui.ctx().viewport(|v| v.this_pass.widgets.order(f)));
-        place.is_some_and(|(l, i)| l == layer && i >= before) && follow_focus(ui)
+        place.is_some_and(|(l, i)| l == layer && i >= before) && follow_focus(ui, FOLLOWED, egui::Rect::EVERYTHING)
     });
     if out.inner {
         // the list itself may be out of sight in a long dialog
@@ -40,16 +40,20 @@ pub fn list(ui: &mut Ui, area: ScrollArea, content: impl FnOnce(&mut Ui)) {
     }
 }
 
-/// Scrolls to the control focus has just moved to. Returns whether it did.
-fn follow_focus(ui: &Ui) -> bool {
+/// Where the focus a dialog last scrolled to is kept.
+const FOLLOWED: &str = "tagcraft-dialog-focus";
+
+/// Scrolls to the control focus has just moved to, or as much of it as is `within`. The last one
+/// scrolled to is kept under `key`. Returns whether it did.
+pub fn follow_focus(ui: &Ui, key: &str, within: egui::Rect) -> bool {
     let focus = ui.memory(|m| m.focused());
-    let key = Id::unique("tagcraft-dialog-focus");
+    let key = Id::unique(key);
     if focus == ui.data(|d| d.get_temp::<Option<Id>>(key)).flatten() {
         return false;
     }
-    let place = focus.and_then(|f| ui.ctx().read_response(f)).filter(|r| r.layer_id == ui.layer_id());
+    let place = focus.and_then(|f| ui.ctx().read_response(f)).filter(|r| r.layer_id == ui.layer_id() && r.rect.intersects(within));
     if let Some(r) = &place {
-        ui.scroll_to_rect(r.rect.expand(4.0), None);
+        ui.scroll_to_rect(r.rect.expand(4.0).intersect(within), None);
     }
     // not drawn yet: look again in the next frame
     if place.is_some() || focus.is_none() {

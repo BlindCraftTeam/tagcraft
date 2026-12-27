@@ -2,7 +2,7 @@
 name = "tagcraft"
 version = "0.6.2"
 edition = "2021"
-description = "PDF accessibility editor for Linux: tag tree, properties, checker and repair tools"
+description = "PDF accessibility editor for Linux, Windows and macOS: tag tree, properties, checker and repair tools"
 license = "Apache-2.0"
 
 [dependencies]

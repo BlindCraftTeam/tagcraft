@@ -2,6 +2,7 @@
 //! every screenshot inside it, so it shows its pictures in any browser and can be copied or
 //! moved on its own. Help > User Manual opens it in the default web browser.
 
+use crate::tip::Tip;
 use std::path::{Path, PathBuf};
 
 const STYLE: &str = "body{font-family:system-ui,'Noto Sans','DejaVu Sans',sans-serif;line-height:1.55;color:#1d2330;background:#f4f6fa;margin:0}
@@ -14,12 +15,13 @@ table{border-collapse:collapse;margin:12px 0 18px;width:100%}
 th,td{border:1px solid #d5dce8;padding:6px 10px;text-align:left;vertical-align:top}
 th{background:#eaf0f8}
 tr:nth-child(even) td{background:#f8fafd}
-code{background:#eef1f6;padding:1px 5px;border-radius:4px;font-size:.92em}
-pre{background:#1d2330;color:#f0f3f8;padding:12px 16px;border-radius:6px;overflow-x:auto}
+code{background:#eef1f6;padding:1px 5px;border-radius:4px;font-size:.92em;overflow-wrap:anywhere}
+pre{background:#1d2330;color:#f0f3f8;padding:12px 16px;border-radius:6px;white-space:pre-wrap}
 pre code{background:none;color:inherit;padding:0}
 a{color:#1f5fa8}
 hr{border:0;border-top:1px solid #d5dce8;margin:28px 0}
-:focus{outline:3px solid #f0a020;outline-offset:2px}
+@media (max-width:600px){main{padding:12px 12px 40px}table{table-layout:fixed}th,td{padding:4px 6px;overflow-wrap:break-word;hyphens:auto}a{overflow-wrap:anywhere}}
+:focus{outline:3px solid #1f5fa8;outline-offset:2px}
 @media print{body{background:#fff}main{box-shadow:none}img{break-inside:avoid}}";
 
 /// The manual's Markdown file: installed copy, the project's docs folder, or beside the program.
@@ -119,10 +121,12 @@ pub fn write_html(markdown: &Path, out: &Path) -> Result<usize, String> {
     Ok(n)
 }
 
+const MISSING: &str = "The manual wasn't found: the docs folder that comes with TagCraft is missing. Install TagCraft again to get it back.";
+
 /// The manual as a web page, ready to open: the MANUAL.html beside MANUAL.md when it is at
 /// least as new, otherwise freshly written to ~/.cache/tagcraft/MANUAL.html.
 pub fn html_path() -> Result<PathBuf, String> {
-    let md = markdown_path().ok_or("The manual wasn't found. Run packaging/install.sh again to install it.")?;
+    let md = markdown_path().ok_or(MISSING)?;
     let beside = md.with_file_name("MANUAL.html");
     let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     if let (Some(h), Some(m)) = (modified(&beside), modified(&md)) {
@@ -191,14 +195,21 @@ pub struct Viewer {
     source: Option<PathBuf>,
     error: Option<String>,
     textures: std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    sizes: std::collections::HashMap<String, Option<egui::Vec2>>,
     scroll_to: Option<String>,
     status: String,
     external: Option<std::sync::mpsc::Receiver<String>>,
+    /// Just opened: focus goes into the window.
+    arriving: bool,
+    /// Whether focus is in the window, so its keys scroll it.
+    pub inside: bool,
+    /// The control focus goes back to when the window closes.
+    pub back: Option<egui::Id>,
 }
 
 impl Default for Viewer {
     fn default() -> Self {
-        Viewer { open: false, blocks: vec![], base: PathBuf::new(), source: None, error: None, textures: Default::default(), scroll_to: None, status: String::new(), external: None }
+        Viewer { open: false, blocks: vec![], base: PathBuf::new(), source: None, error: None, textures: Default::default(), sizes: Default::default(), scroll_to: None, status: String::new(), external: None, arriving: false, inside: false, back: None }
     }
 }
 
@@ -352,7 +363,9 @@ impl Viewer {
     /// Opens the window, reading the manual again from disk.
     pub fn show_window(&mut self) {
         self.open = true;
+        self.arriving = true;
         self.error = None;
+        self.sizes.clear();
         match markdown_path() {
             Some(p) => match std::fs::read_to_string(&p) {
                 Ok(md) => {
@@ -362,10 +375,18 @@ impl Viewer {
                 }
                 Err(e) => self.error = Some(format!("Couldn't read {}: {e}", p.display())),
             },
-            None => self.error = Some("The manual wasn't found. Run packaging/install.sh again to install it.".into()),
+            None => self.error = Some(MISSING.into()),
         }
     }
 
+    /// How large a picture is, read from the start of its file.
+    fn picture_size(&mut self, src: &str) -> Option<egui::Vec2> {
+        let path = self.base.join(src);
+        *self.sizes.entry(src.to_string()).or_insert_with(|| image::image_dimensions(path).ok().map(|(w, h)| egui::vec2(w as f32, h as f32)))
+    }
+
+    /// A picture that is in view. Only those are read and kept: all of them together take long to
+    /// read and 150 MB to hold.
     fn texture(&mut self, ctx: &egui::Context, src: &str) -> Option<egui::TextureHandle> {
         if !self.textures.contains_key(src) {
             let tex = std::fs::read(self.base.join(src)).ok().and_then(|b| image::load_from_memory(&b).ok()).map(|img| {
@@ -392,7 +413,12 @@ impl Viewer {
         }
         let mut open = self.open;
         let screen = ctx.content_rect();
-        egui::Window::new("User Manual")
+        // with focus in the window, Escape closes it and the keys scroll it
+        let pressed = |k: egui::Key| self.inside && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+        let escape = pressed(egui::Key::Escape);
+        let page = screen.height() - 200.0;
+        let scroll: f32 = [(egui::Key::ArrowDown, 40.0), (egui::Key::ArrowUp, -40.0), (egui::Key::PageDown, page), (egui::Key::PageUp, -page), (egui::Key::Home, f32::MIN / 4.0), (egui::Key::End, f32::MAX / 4.0)].into_iter().filter(|(k, _)| pressed(*k)).map(|(_, y)| y).sum();
+        let shown = egui::Window::new("User Manual")
             .open(&mut open)
             .default_size([screen.width().min(980.0) - 40.0, screen.height() - 80.0])
             .default_pos(screen.min + egui::vec2(20.0, 40.0))
@@ -400,11 +426,18 @@ impl Viewer {
             .collapsible(false)
             .vscroll(false)
             .show(ctx, |ui| {
+                if let Some(focus) = ui.memory(|m| m.focused()).filter(|_| self.inside) {
+                    crate::keys::claim_arrows(ui, focus);
+                }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Contents").on_hover_text("Back to the list of chapters").clicked() {
+                    let contents = ui.button("Contents").tip("Back to the list of chapters");
+                    if std::mem::take(&mut self.arriving) {
+                        contents.request_focus();
+                    }
+                    if contents.clicked() {
                         self.scroll_to = Some("contents".into());
                     }
-                    if ui.button("Open as web page").on_hover_text("Open the manual, with its screenshots, in your program for web pages").clicked() {
+                    if ui.button("Open as web page").tip("Open the manual, with its screenshots, in your program for web pages").clicked() {
                         let (msg, rx) = open_external();
                         self.status = msg;
                         self.external = Some(rx);
@@ -426,15 +459,79 @@ impl Viewer {
                 }
                 egui::ScrollArea::vertical().id_salt("manual-scroll").auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_max_width(ui.available_width().min(940.0));
+                    if scroll != 0.0 {
+                        ui.scroll_with_delta_animation(egui::vec2(0.0, -scroll), egui::style::ScrollAnimation::none());
+                    }
                     let blocks = std::mem::take(&mut self.blocks);
                     for b in &blocks {
                         self.block(ui, b);
                     }
                     self.blocks = blocks;
                     ui.add_space(30.0);
+                    crate::dialogs::follow_focus(ui, "tagcraft-manual-focus", egui::Rect::EVERYTHING);
                 });
             });
-        self.open = open;
+        self.inside = shown.is_some_and(|w| {
+            // egui names it as a window. It is no dialog: the document can be used while it is open,
+            // and NVDA would read a dialog's whole text, here the whole manual, when it opens
+            ctx.memory(|m| m.focused()).and_then(|f| ctx.read_response(f)).is_some_and(|r| r.layer_id == w.response.layer_id)
+        });
+        // the window is still there in the frame in which focus leaves it: VoiceOver loses its place
+        // when what it is on goes away first
+        self.open = open && !escape;
+        if !self.open {
+            self.inside = false;
+            if let Some(back) = self.back.take() {
+                ctx.memory_mut(|m| m.request_focus(back));
+            }
+        }
+    }
+
+    /// Goes where a link points: to a heading of the manual, or to the web.
+    fn follow(&mut self, ui: &egui::Ui, target: &str) {
+        match target.strip_prefix('#') {
+            Some(a) => self.scroll_to = Some(a.to_string()),
+            None => ui.ctx().open_url(egui::OpenUrl::new_tab(target)),
+        }
+    }
+
+    /// Words with links in them, each link a control of its own. `number` is the item's in a
+    /// list: screen readers read it with the first words.
+    fn flow(&mut self, ui: &mut egui::Ui, spans: &[Span], width: f32, number: &str) {
+        let mut number = Some(number).filter(|n| !n.is_empty());
+        let mut numbered = |r: egui::Response, words: String, link: bool| {
+            if let Some(n) = number.take() {
+                r.ctx.accesskit_node_builder(r.id, |node| {
+                    let words = format!("{n} {words}");
+                    if link { node.set_label(words) } else { node.set_value(words) }
+                });
+            }
+            r
+        };
+        let text = |spans: &[Span]| spans.iter().map(|s| s.text.as_str()).collect::<String>();
+        if spans.iter().all(|s| s.link.is_none()) {
+            let r = ui.add(egui::Label::new(job(ui, spans, width)).wrap());
+            numbered(r, text(spans), false);
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(width);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for run in spans.chunk_by(|a, b| a.link == b.link) {
+                match &run[0].link {
+                    Some(target) => {
+                        let r = ui.link(text(run));
+                        if numbered(r, text(run), true).clicked() {
+                            self.follow(ui, target);
+                        }
+                    }
+                    None => {
+                        let r = ui.add(egui::Label::new(job(ui, run, f32::INFINITY)).wrap());
+                        numbered(r, text(run), false);
+                    }
+                }
+            }
+        });
     }
 
     fn block(&mut self, ui: &mut egui::Ui, b: &Block) {
@@ -447,8 +544,12 @@ impl Viewer {
                     2 => 20.0,
                     _ => 16.0,
                 };
-                let r = ui.label(egui::RichText::new(text).size(size).strong().color(accent));
+                // a Tab stop, so a link to it takes focus along
+                let r = ui.add(egui::Label::new(egui::RichText::new(text).size(size).strong().color(accent)).sense(egui::Sense::focusable_noninteractive()));
+                crate::app::heading_info(ui, &r, text, *level as usize);
+                crate::app::focus_ring(ui, &r);
                 if self.scroll_to.as_deref() == Some(anchor.as_str()) {
+                    r.request_focus();
                     r.scroll_to_me(Some(egui::Align::TOP));
                     self.scroll_to = None;
                 }
@@ -461,37 +562,38 @@ impl Viewer {
                 ui.horizontal(|ui| {
                     ui.add_space(*indent as f32 * 18.0);
                     if let Some(m) = marker {
-                        ui.add_sized([20.0, 18.0], egui::Label::new(m));
+                        let r = ui.add_sized([20.0, 18.0], egui::Label::new(m).sense(egui::Sense::hover()));
+                        // read with the text after it, not as a stop of its own
+                        ui.ctx().accesskit_node_builder(r.id, |n| n.set_hidden());
                     }
-                    // a paragraph that is one link (the contents list): a clickable link
-                    let links: Vec<&Span> = spans.iter().filter(|s| s.link.is_some() && !s.text.trim().is_empty()).collect();
-                    if !links.is_empty() && links.len() == spans.iter().filter(|s| !s.text.trim().is_empty()).count() {
-                        let target = links[0].link.clone().unwrap_or_default();
-                        let label: String = spans.iter().map(|s| s.text.as_str()).collect();
-                        if ui.link(label.trim()).clicked() {
-                            if let Some(a) = target.strip_prefix('#') {
-                                self.scroll_to = Some(a.to_string());
-                            } else {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(target));
-                            }
-                        }
-                    } else {
-                        let w = ui.available_width();
-                        ui.add(egui::Label::new(job(ui, spans, w)).wrap());
-                    }
+                    let w = ui.available_width();
+                    let number = marker.as_deref().filter(|m| *m != "•").unwrap_or("");
+                    ui.vertical(|ui| self.flow(ui, spans, w, number));
                 });
                 ui.add_space(4.0);
             }
             Block::Image { indent, src, alt } => {
-                let tex = self.texture(ui.ctx(), src);
+                let picture = self.picture_size(src);
                 ui.horizontal(|ui| {
                     ui.add_space(*indent as f32 * 18.0);
-                    match tex {
-                        Some(t) => {
-                            let s = t.size_vec2();
+                    match picture {
+                        Some(s) => {
                             let w = (ui.available_width() - 8.0).min(s.x).max(50.0);
                             let size = egui::vec2(w, s.y * w / s.x);
-                            let r = ui.add(egui::Image::new(egui::load::SizedTexture::new(t.id(), size)).alt_text(alt.clone()).corner_radius(4.0));
+                            // its description is text: a Tab stop when a screen reader is listening
+                            let sense = if ui.options(|o| o.screen_reader) { egui::Sense::focusable_noninteractive() } else { egui::Sense::hover() };
+                            let (rect, r) = ui.allocate_exact_size(size, sense);
+                            r.widget_info(|| {
+                                let mut info = egui::WidgetInfo::new(egui::Role::Image);
+                                info.label = Some(alt.clone());
+                                info
+                            });
+                            if !ui.is_rect_visible(rect) {
+                                self.textures.remove(src);
+                            } else if let Some(t) = self.texture(ui.ctx(), src) {
+                                egui::Image::new(egui::load::SizedTexture::new(t.id(), size)).corner_radius(4.0).paint_at(ui, rect);
+                            }
+                            crate::app::focus_ring(ui, &r);
                             ui.painter().rect_stroke(r.rect, 4.0, egui::Stroke::new(1.0, crate::look::pal().hairline), egui::StrokeKind::Outside);
                         }
                         None => {
@@ -505,26 +607,31 @@ impl Viewer {
                 let cols = head.len().max(1);
                 let colw = ((ui.available_width() - 20.0) / cols as f32).max(80.0);
                 egui::Frame::new().stroke(egui::Stroke::new(1.0, crate::look::pal().hairline)).inner_margin(6.0).show(ui, |ui| {
-                    egui::Grid::new(ui.next_auto_id()).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
-                        for c in head {
-                            ui.scope(|ui| {
+                    let words = |c: &[Span]| c.iter().map(|s| s.text.as_str()).collect::<String>();
+                    let name = format!("Table: {}", head.iter().map(|c| words(c)).collect::<Vec<_>>().join(", "));
+                    let node = crate::table::Table::area(ui, &name, |ui| {
+                        egui::Grid::new(ui.next_auto_id()).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
+                            let mut t = crate::table::Table::start(ui, cols);
+                            let heads: Vec<String> = head.iter().map(|c| words(c)).collect();
+                            t.header(ui, &heads.iter().map(String::as_str).collect::<Vec<_>>(), |ui, i| {
                                 ui.set_max_width(colw);
-                                let mut c = c.clone();
+                                let mut c = head[i].clone();
                                 c.iter_mut().for_each(|s| s.bold = true);
                                 ui.add(egui::Label::new(job(ui, &c, colw)).wrap());
                             });
-                        }
-                        ui.end_row();
-                        for r in rows {
-                            for c in r {
-                                ui.scope(|ui| {
-                                    ui.set_max_width(colw);
-                                    ui.add(egui::Label::new(job(ui, c, colw)).wrap());
-                                });
+                            for r in rows {
+                                t.row(ui);
+                                for c in r {
+                                    t.words(ui, &words(c), |ui| {
+                                        ui.set_max_width(colw);
+                                        self.flow(ui, c, colw, "");
+                                    });
+                                }
                             }
-                            ui.end_row();
-                        }
+                            t.end(ui);
+                        });
                     });
+                    crate::table::size(ui, node, rows.len() + 1, cols);
                 });
                 ui.add_space(8.0);
             }
@@ -636,5 +743,19 @@ mod tests {
             let anchor = &part[..part.find('"').unwrap()];
             assert!(html.contains(&format!("id=\"{anchor}\"")), "no heading for #{anchor}");
         }
+    }
+
+    #[test]
+    fn window_reads_only_the_pictures_in_view() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut v = super::Viewer::default();
+        v.show_window();
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1360.0, 850.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| v.ui(ui.ctx()));
+        }
+        assert!(v.sizes.len() > 20 && v.textures.len() < 4, "{} pictures, {} read", v.sizes.len(), v.textures.len());
+        assert!(v.inside, "focus goes into the window when it opens");
     }
 }

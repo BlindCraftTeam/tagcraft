@@ -37,6 +37,23 @@ pub struct Item {
     pub strings: usize,
     /// Text rendering mode (Tr): 0 fill, 1 stroke, 2 fill and stroke, 3 invisible, 4-7 clip.
     pub render_mode: u8,
+    /// In a font of the parts of large signs (TeX's cmex: a tall bracket is drawn in pieces),
+    /// whose codes aren't the characters they look like.
+    pub sign_part: bool,
+    pub shape: Shape,
+}
+
+/// What a painted path looks like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Shape {
+    /// Lines straight across or down, the outline of a box, or a box filled white: what tables
+    /// and forms are drawn with (and anything that isn't a path).
+    #[default]
+    Ruled,
+    /// A filled box, as a bar of a chart is.
+    Bar,
+    /// Curves or slanted lines.
+    Free,
 }
 
 #[allow(dead_code)]
@@ -64,6 +81,9 @@ pub struct PageContent {
     /// MCIDs declared on artifacts (some producers number their artifacts too): never
     /// structure content, so not missing from the structure tree.
     pub artifact_mcids: HashSet<(Option<ObjectId>, i64)>,
+    /// The straight lines drawn on the page, across and down: thin strokes, thin filled boxes
+    /// and the edges of stroked boxes.
+    pub rules: Vec<[f64; 4]>,
     pub parse_error: bool,
 }
 
@@ -152,6 +172,8 @@ pub struct FontInfo {
     pub enc: HashMap<u32, char>,
     pub missing_unicode: bool,
     pub bold: bool,
+    /// See `Item::sign_part`.
+    pub sign_parts: bool,
 }
 
 pub fn font_info(doc: &Document, fd: &Dictionary) -> FontInfo {
@@ -168,6 +190,7 @@ pub fn font_info(doc: &Document, fd: &Dictionary) -> FontInfo {
         let weight = desc.as_ref().and_then(|x| get_num(doc, x, b"FontWeight")).unwrap_or(0.0);
         let force = desc.as_ref().and_then(|x| get_int(doc, x, b"Flags")).map(|fl| fl & 0x40000 != 0).unwrap_or(false);
         f.bold = base.contains("bold") || base.contains("black") || base.contains("heavy") || weight >= 700.0 || force;
+        f.sign_parts = base.rsplit('+').next().is_some_and(|n| n.starts_with("cmex"));
     }
     if let Some(tu) = get(doc, fd, b"ToUnicode") {
         if let Object::Stream(s) = tu {
@@ -467,10 +490,89 @@ struct Interp<'a> {
     depth: usize,
     /// The page's Do operator whose form is being read.
     top_do: Option<usize>,
+    /// The letters of the page's own text, when they're wanted (see `glyphs`).
+    glyphs: Option<HashMap<usize, Vec<Glyph>>>,
+}
+
+/// One letter (one character code) a text-showing operator of the page draws.
+pub struct Glyph {
+    /// The string it is in (its place in a TJ's array, 0 for the other operators) and its place
+    /// in that string, counted in character codes.
+    pub part: usize,
+    pub code: usize,
+    pub text: String,
+    /// Its middle on the page.
+    pub mid: (f64, f64),
+}
+
+/// The letters each text-showing operator in a page's own content draws.
+pub fn glyphs(doc: &Document, page: ObjectId) -> HashMap<usize, Vec<Glyph>> {
+    let mut it = Interp { doc, out: PageContent::default(), fonts: HashMap::new(), stack: vec![], depth: 0, top_do: None, glyphs: Some(HashMap::new()) };
+    if let Ok(c) = Content::decode(&doc.get_page_content(page)) {
+        it.run(&c.operations, &page_resources(doc, page), ID, None);
+    }
+    it.glyphs.unwrap_or_default()
+}
+
+/// The straight lines among a painted path's pieces (see `PageContent::rules`).
+fn rules_of(m: &M, lines: &[[f64; 4]], boxes: &[[f64; 4]], stroked: bool, out: &mut Vec<[f64; 4]>) {
+    const THIN: f64 = 3.0;
+    let mut add = |b: [f64; 4]| {
+        let (w, h) = (b[2] - b[0], b[3] - b[1]);
+        if (h <= THIN && w > 5.0) || (w <= THIN && h > 5.0) {
+            out.push(b);
+        }
+    };
+    let on_page = |b: &[f64; 4]| bbox_pts(m, &[(b[0], b[1]), (b[2], b[3])]);
+    if stroked {
+        for l in lines {
+            let (a, b) = (apply(m, l[0], l[1]), apply(m, l[2], l[3]));
+            if (a.0 - b.0).abs() < 0.5 || (a.1 - b.1).abs() < 0.5 {
+                add([a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]);
+            }
+        }
+    }
+    for b in boxes.iter().map(on_page) {
+        if stroked && b[2] - b[0] > THIN && b[3] - b[1] > THIN {
+            for e in [[b[0], b[1], b[2], b[1]], [b[0], b[3], b[2], b[3]], [b[0], b[1], b[0], b[3]], [b[2], b[1], b[2], b[3]]] {
+                add(e);
+            }
+        } else {
+            add(b);
+        }
+    }
+    // a thin box drawn with lines and filled
+    if !stroked && !lines.is_empty() {
+        let pts: Vec<(f64, f64)> = lines.iter().flat_map(|l| [(l[0], l[1]), (l[2], l[3])]).collect();
+        add(bbox_pts(m, &pts));
+    }
+}
+
+/// What a painted path looks like: its straight lines, its curves (the box around each) and its
+/// boxes, on the page. A box's rounded corners don't make it a curve.
+fn shape_of(m: &M, bbox: &[f64; 4], lines: &[[f64; 4]], curves: &[[f64; 4]], boxes: usize, filled: Option<[f32; 3]>) -> Shape {
+    let size = |b: &[f64; 4]| (b[2] - b[0], b[3] - b[1]);
+    let (w, h) = size(bbox);
+    let curved = curves.iter().any(|c| {
+        let (cw, ch) = size(&bbox_pts(m, &[(c[0], c[1]), (c[2], c[3])]));
+        cw > 0.25 * w && cw > 1.0 || ch > 0.25 * h && ch > 1.0
+    });
+    let slanted: f64 = lines.iter().map(|l| {
+        let (a, b) = (apply(m, l[0], l[1]), apply(m, l[2], l[3]));
+        let (dx, dy) = ((a.0 - b.0).abs(), (a.1 - b.1).abs());
+        if dx > 0.2 && dy > 0.2 { dx.hypot(dy) } else { 0.0 }
+    }).sum();
+    if curved || slanted > 10.0 {
+        Shape::Free
+    } else if filled.is_some_and(|c| c.iter().any(|v| *v < 0.97)) && (boxes == 1 || (boxes == 0 && lines.len() >= 3)) && w > 3.0 && h > 0.5 {
+        Shape::Bar
+    } else {
+        Shape::Ruled
+    }
 }
 
 pub fn analyze_page(doc: &Document, page: ObjectId) -> PageContent {
-    let mut it = Interp { doc, out: PageContent::default(), fonts: HashMap::new(), stack: vec![], depth: 0, top_do: None };
+    let mut it = Interp { doc, out: PageContent::default(), fonts: HashMap::new(), stack: vec![], depth: 0, top_do: None, glyphs: None };
     let data = doc.get_page_content(page);
     let res = page_resources(doc, page);
     match Content::decode(&data) {
@@ -500,7 +602,7 @@ impl<'a> Interp<'a> {
         let mcid = self.current_mcid(stm);
         let idx = self.out.items.len();
         let (ops, form) = if self.depth == 0 { (Some(ops), None) } else { (None, self.top_do) };
-        self.out.items.push(Item { kind, bbox, text, mcid, in_artifact: self.in_artifact(), fill, font_size: fs, lang: self.lang(), bold, ops, form, strings: 1, render_mode: 0 });
+        self.out.items.push(Item { kind, bbox, text, mcid, in_artifact: self.in_artifact(), fill, font_size: fs, lang: self.lang(), bold, ops, form, strings: 1, render_mode: 0, sign_part: false, shape: Shape::Ruled });
         if let Some(k) = mcid {
             self.out.by_mcid.entry(k).or_default().push(idx);
         }
@@ -537,6 +639,9 @@ impl<'a> Interp<'a> {
         let mut font = FontInfo { default_w: 500.0, ..Default::default() };
         let mut path: Vec<(f64, f64)> = vec![];
         let mut path_start: usize = 0;
+        // the path's straight pieces and boxes, and where it is
+        let (mut lines, mut curves, mut boxes): (Vec<[f64; 4]>, Vec<[f64; 4]>, Vec<[f64; 4]>) = (vec![], vec![], vec![]);
+        let (mut from, mut at) = ((0.0, 0.0), (0.0, 0.0));
         let n = |o: &Object| num_of(o).unwrap_or(0.0);
 
         for (oi, op) in ops.iter().enumerate() {
@@ -640,7 +745,7 @@ impl<'a> Interp<'a> {
                     // table cut at its column gaps does), which is no part of what it shows
                     let mut first_x: Option<f64> = None;
                     let mut text = String::new();
-                    for p in &parts {
+                    for (part, p) in parts.iter().enumerate() {
                         match p {
                             Object::String(bytes, _) => {
                                 if !bytes.is_empty() {
@@ -651,9 +756,11 @@ impl<'a> Interp<'a> {
                                 } else {
                                     bytes.iter().map(|&b| b as u32).collect()
                                 };
-                                for c in codes {
+                                for (code, c) in codes.into_iter().enumerate() {
                                     let w = font.widths.get(&c).copied().unwrap_or(font.default_w);
                                     let space = !font.two_byte && c == 32;
+                                    let had = text.len();
+                                    let before = x;
                                     x += ((w / 1000.0) * fs + tc + if space { tw } else { 0.0 }) * th;
                                     if let Some(u) = font.to_unicode.get(&c) {
                                         text.push_str(u);
@@ -663,6 +770,10 @@ impl<'a> Interp<'a> {
                                         text.push(win_ansi(c));
                                     } else {
                                         text.push('\u{FFFD}');
+                                    }
+                                    if let Some(g) = self.glyphs.as_mut().filter(|_| self.depth == 0) {
+                                        let mid = apply(&mul(&start, &gs.ctm), (before + x) / 2.0, ts + 0.34 * fs);
+                                        g.entry(oi).or_default().push(Glyph { part, code, text: text[had..].to_string(), mid });
                                     }
                                 }
                             }
@@ -693,22 +804,43 @@ impl<'a> Interp<'a> {
                         if last.kind == Kind::Text {
                             last.strings = nstr.max(1);
                             last.render_mode = gs.tr;
+                            last.sign_part = font.sign_parts;
                         }
                     }
                 }
-                "m" | "l" if a.len() == 2 => path.push((n(&a[0]), n(&a[1]))),
+                "m" | "l" if a.len() == 2 => {
+                    let p = (n(&a[0]), n(&a[1]));
+                    path.push(p);
+                    if op.operator == "m" {
+                        from = p;
+                    } else {
+                        lines.push([at.0, at.1, p.0, p.1]);
+                    }
+                    at = p;
+                }
+                "h" => {
+                    lines.push([at.0, at.1, from.0, from.1]);
+                    at = from;
+                }
                 "c" if a.len() == 6 => {
                     path.push((n(&a[0]), n(&a[1])));
                     path.push((n(&a[2]), n(&a[3])));
                     path.push((n(&a[4]), n(&a[5])));
+                    let end = (n(&a[4]), n(&a[5]));
+                    curves.push([at.0.min(end.0), at.1.min(end.1), at.0.max(end.0), at.1.max(end.1)]);
+                    at = end;
                 }
                 "v" | "y" if a.len() == 4 => {
                     path.push((n(&a[0]), n(&a[1])));
                     path.push((n(&a[2]), n(&a[3])));
+                    let end = (n(&a[2]), n(&a[3]));
+                    curves.push([at.0.min(end.0), at.1.min(end.1), at.0.max(end.0), at.1.max(end.1)]);
+                    at = end;
                 }
                 "re" if a.len() == 4 => {
                     let (x, y, w, h) = (n(&a[0]), n(&a[1]), n(&a[2]), n(&a[3]));
                     path.extend([(x, y), (x + w, y + h)]);
+                    boxes.push([x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h)]);
                 }
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
                     if !path.is_empty() {
@@ -716,10 +848,27 @@ impl<'a> Interp<'a> {
                         // a line only stroked shows the stroke colour
                         let colour = if matches!(op.operator.as_str(), "S" | "s") { gs.stroke } else { gs.fill };
                         self.push_item(Kind::Path, bbox, String::new(), colour, 0.0, stm, (path_start, oi));
+                        if matches!(op.operator.as_str(), "s" | "b" | "b*") {
+                            lines.push([at.0, at.1, from.0, from.1]);
+                        }
+                        let filled = !matches!(op.operator.as_str(), "S" | "s");
+                        let shape = shape_of(&gs.ctm, &bbox, &lines, &curves, boxes.len(), filled.then_some(gs.fill));
+                        if let Some(it) = self.out.items.last_mut() {
+                            it.shape = shape;
+                        }
+                        rules_of(&gs.ctm, &lines, &boxes, !op.operator.eq_ignore_ascii_case("f") && op.operator != "f*", &mut self.out.rules);
                     }
                     path.clear();
+                    lines.clear();
+                    curves.clear();
+                    boxes.clear();
                 }
-                "n" => path.clear(),
+                "n" => {
+                    path.clear();
+                    lines.clear();
+                    curves.clear();
+                    boxes.clear();
+                }
                 "sh" => {
                     let bbox = bbox_pts(&gs.ctm, &[(0.0, 0.0), (1.0, 1.0)]);
                     self.push_item(Kind::Shading, bbox, String::new(), gs.fill, 0.0, stm, (oi, oi));

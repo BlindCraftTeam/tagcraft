@@ -155,6 +155,76 @@ pub fn remove_all_containers(d: &mut PdfDoc) -> String {
     format!("{total} marked-content containers were unwrapped; the page content was kept.")
 }
 
+/// Takes the marks off text that was marked for the tag tree but that no tag points to (what
+/// removing the logical structure leaves), so it can be tagged again. A mark that also says
+/// something about its text (a language, replacement text) stays, without its number. Returns
+/// how many marks were taken off.
+pub(crate) fn unmark_lost_text(d: &mut PdfDoc) -> usize {
+    let owners = crate::contentlist::owners(d);
+    let mut total = 0;
+    for pi in 0..d.pages.len() {
+        let lost: HashSet<i64> = d.content[pi].items.iter().filter(|it| it.kind == crate::content::Kind::Text && !it.in_artifact).filter_map(|it| it.mcid).filter(|(stm, m)| stm.is_none() && !owners.contains_key(&(pi, None, *m))).map(|(_, m)| m).collect();
+        if lost.is_empty() {
+            continue;
+        }
+        let named: std::collections::HashMap<Vec<u8>, Dictionary> = {
+            let res = crate::content::page_resources(&d.doc, d.pages[pi]);
+            match get_dict(&d.doc, &res, b"Properties") {
+                Some(p) => p.iter().filter_map(|(k, _)| get_dict(&d.doc, p, k).map(|v| (k.clone(), v.clone()))).collect(),
+                None => Default::default(),
+            }
+        };
+        total += rewrite_page(d, pi, |ops| {
+            let mut out = Vec::with_capacity(ops.len());
+            // for each open mark, whether it was taken off
+            let mut open: Vec<bool> = vec![];
+            let mut n = 0;
+            for mut op in ops {
+                match op.operator.as_str() {
+                    "BMC" => open.push(false),
+                    "BDC" => {
+                        let props = match op.operands.get(1) {
+                            Some(Object::Dictionary(x)) => Some(x.clone()),
+                            Some(Object::Name(k)) => named.get(k).cloned(),
+                            _ => None,
+                        };
+                        let mine = props.filter(|x| x.get(b"MCID").ok().and_then(|m| m.as_i64().ok()).is_some_and(|m| lost.contains(&m)));
+                        let off = match mine {
+                            Some(mut x) => {
+                                n += 1;
+                                x.remove(b"MCID");
+                                let bare = x.is_empty();
+                                if !bare {
+                                    op.operands[1] = Object::Dictionary(x);
+                                }
+                                bare
+                            }
+                            None => false,
+                        };
+                        open.push(off);
+                        if off {
+                            continue;
+                        }
+                    }
+                    "EMC" => {
+                        if open.pop() == Some(true) {
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+                out.push(op);
+            }
+            (out, n)
+        });
+    }
+    if total > 0 {
+        d.refresh_content();
+        d.dirty = true;
+    }
+    total
+}
+
 pub fn flag_as_tagged(d: &mut PdfDoc) -> String {
     let cat = d.catalog();
     let mut mi = get_dict(&d.doc, &cat, b"MarkInfo").cloned().unwrap_or_default();
@@ -671,8 +741,24 @@ pub fn set_link_contents(d: &mut PdfDoc) -> String {
 /// that lies wholly under the link moves into the Link with it. A link with no description gets
 /// its text (else its web address) as one. Links over untagged content are left, and counted.
 pub fn tag_links(d: &mut PdfDoc) -> String {
-    use crate::content::Kind;
     d.snapshot();
+    let (made, moved, untagged) = links_into_tags(d);
+    let mut msg = format!("{made} link{} put in Link tags", if made == 1 { "" } else { "s" });
+    if moved > 0 {
+        msg.push_str(&format!(", {moved} piece{} of their text with them", if moved == 1 { "" } else { "s" }));
+    }
+    msg.push('.');
+    if untagged > 0 {
+        msg.push_str(&format!(" {untagged} links are over content that isn't tagged yet: tag it, then run this again."));
+    }
+    msg
+}
+
+/// Puts each link that is in no tag into a Link tag, with its text, inside the tag that holds the
+/// text. Returns how many links, how many pieces of text went with them, and how many links are
+/// over nothing tagged.
+pub(crate) fn links_into_tags(d: &mut PdfDoc) -> (usize, usize, usize) {
+    use crate::content::Kind;
     let held = annot_owners(d);
     let owners = crate::contentlist::owners(d);
     let (mut made, mut moved, mut untagged) = (0, 0, 0);
@@ -723,7 +809,7 @@ pub fn tag_links(d: &mut PdfDoc) -> String {
                 continue;
             };
             // marked text wholly under the link goes into it
-            let inside = |b: &[f64; 4]| b[0] >= r[0] - 1.0 && b[2] <= r[2] + 1.0 && (b[1] + b[3]) / 2.0 >= r[1] && (b[1] + b[3]) / 2.0 <= r[3];
+            let inside = |b: &[f64; 4]| b[2].min(r[2] + 1.0) - b[0].max(r[0] - 1.0) >= 0.9 * (b[2] - b[0]) && (b[1] + b[3]) / 2.0 >= r[1] && (b[1] + b[3]) / 2.0 <= r[3];
             let mut take: Vec<i64> = under.iter().filter_map(|i| match pc.items[*i].mcid {
                 Some((None, m)) if owners.get(&(pi, None, m)) == Some(&owner) && pc.by_mcid.get(&(None, m)).is_some_and(|v| v.iter().all(|j| inside(&pc.items[*j].bbox))) => Some(m),
                 _ => None,
@@ -795,15 +881,7 @@ pub fn tag_links(d: &mut PdfDoc) -> String {
     d.rebuild_parent_tree();
     d.refresh_tree();
     d.dirty = true;
-    let mut msg = format!("{made} link{} put in Link tags", if made == 1 { "" } else { "s" });
-    if moved > 0 {
-        msg.push_str(&format!(", {moved} piece{} of their text with them", if moved == 1 { "" } else { "s" }));
-    }
-    msg.push('.');
-    if untagged > 0 {
-        msg.push_str(&format!(" {untagged} links are over content that isn't tagged yet: tag it, then run this again."));
-    }
-    msg
+    (made, moved, untagged)
 }
 
 pub fn delete_unreferenced_link_annots(d: &mut PdfDoc) -> String {

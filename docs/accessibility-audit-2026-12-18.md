@@ -13,7 +13,9 @@ TagCraft is a desktop program. Screen readers have no browse mode in it: Orca an
 
 Each finding says how it is known: **[Linux]** or **[Windows]** seen in that live tree, **[Code]** read in the code.
 
-### Not covered yet
+### Not covered in the audit itself
+
+All of these have been checked since: see [Fixed since the audit](#fixed-since-the-audit-2026-12-19) and [Second round](#second-round-2026-12-25-and-26).
 
 - Speech: what Orca and NVDA actually say. The trees show what they are given, not how they read it.
 - Real key presses. Tab order was taken from the order controls are created, which is the order egui's Tab follows.
@@ -46,13 +48,24 @@ Checked afterwards with real key presses in a closed-off session (KWin's remote 
 - **Opening Preview with Enter lost focus;** it stays on the Preview button now.
 - **The panel dividers** were all "Resize panel" and did nothing from the keyboard. They are "Tag tree width", "Panel width" and "Preview height", and the arrow keys move them.
 
-### Still open
+### Second round (2026-12-25 and 26)
 
-- Rolemap and Destinations as real tables, and the checker's "Issue" and "Count" as column headers (502.3.3).
-- The OCR dialog's radio groups are grouped but each choice is its own Tab stop.
-- The size chosen with Ctrl and plus isn't kept for next time.
-- At large text in a small window, the tabs on the right edge scroll instead of all showing.
-- Not yet checked: Windows' contrast themes and "Make text bigger" in the VM (they change its settings), 200% and 300% text, macOS and VoiceOver.
+What was still open is fixed and heard with Orca, NVDA, Narrator and VoiceOver:
+
+- **Tables (502.3.3):** Rolemap, Destinations, the checker's results and the tables in dialogs are tables with row and column headers. AccessKit's Linux, Windows and macOS parts were patched for it (`vendor/README.md`). Heard: "9 errors, column header Count, row 3 of 26, column 2 of 2" (Narrator, checker), "column 2 of 3" (Narrator, Rolemap), "Table. Row 1 of 26. Selected" (VoiceOver, checker).
+- **Groups of choices** are one Tab stop, with the arrow keys inside.
+- **The size** chosen with Ctrl and plus is kept, on all three systems.
+- **Large text:** the tabs on the right edge all show or scroll into view, and when the window's parts no longer fit, the whole window scrolls and follows focus. Looked at in pictures at 200 and 300 percent on Linux, and used at 200, 225 and 315 percent on Windows.
+- **Windows' settings:** contrast themes (High Contrast Black and White, switched on and off while TagCraft runs), "Make text bigger", sticky keys (a locked Ctrl too), filter keys, and Magnifier following focus.
+- **macOS and VoiceOver:** the whole window and every dialog with real keys.
+- **Focus rings** on the Help button, greyed-out toolbar buttons and the page.
+- **Panel dividers** give their size in percent and can be set by a screen reader.
+- **Small screens:** TagCraft starts filling the screen when its first size doesn't fit.
+- **The manual (602.3):** the web page was checked with axe (no findings), and for contrast (6.16:1 or more), heading order, link texts, picture descriptions, empty table cells and a 320 pixel wide window. Fixed: short picture descriptions, empty group cells in two tables, a focus outline below 3:1, and sideways scrolling in a narrow window. The manual's window in TagCraft had headings that were plain text, links inside sentences that couldn't be used, no scrolling from the keyboard, and no focus when it opened; all fixed and heard with Orca, NVDA, Narrator and VoiceOver.
+- **Drop-down lists:** their choices were toggle buttons; now they are options, focus starts on the chosen one, and each says whether it is chosen. The Zoom menu's choices are radio items. Heard with Orca, NVDA, Narrator and VoiceOver.
+- **VoiceOver after a menu:** once an item of the File or Help menu had focus, VoiceOver read "divider, dimmed" instead of the button when focus came back to it. Fixed; opening a menu now also says how many items it has.
+
+Left as they are, and listed in [ACCESSIBILITY.md](../ACCESSIBILITY.md#known-limitations): Orca's table commands in the checker's results, sideways scrolling at very large text, VoiceOver's box after a mouse click, and the page view's own colours.
 
 ---
 
@@ -165,29 +178,29 @@ Only buttons, fields and the tree rows take focus, so this text is never read du
 
 ## 3. Section 508 (Revised Standards) checklist
 
-As found on 2026-12-18; see "Fixed since the audit" above for what has changed.
+As it is on 2026-12-26. Sections 1 and 2 describe what was found on 2026-12-18.
 
 What applies to a desktop app (E205, E207): WCAG 2.0 A and AA (less 2.4.1, 2.4.5, 3.2.3 and 3.2.4 for non-web software), Chapter 5 (502 and 503; 504 applies too, because TagCraft is an authoring tool for PDF), Chapter 6, and Chapter 3 where those don't reach.
 
 | Item | Status | Why |
 |---|---|---|
 | 502.2.1 User control of platform features | Not applicable | |
-| 502.2.2 No disruption of platform features | Not checked | TagCraft changes no system setting. Not tested with sticky keys, filter keys or a magnifier. |
-| 502.3.1 Object information | Partially supports | Unnamed drop-downs and fields, wrong roles for buttons, tabs and the trees (Causes 3, 4). |
-| 502.3.2 Modification of object information | Supports, as far as checked | Buttons, tabs and tree rows took the accessibility click. |
-| 502.3.3 Row, column and headers | Does not support | Rolemap, Destinations and the checker are loose labels (Cause 2). |
-| 502.3.4 Values | Supports | Drop-downs (Windows), spin buttons and fields give values. |
-| 502.3.5 Modification of values | Supports, as far as checked | egui handles set value for fields and spin buttons. |
-| 502.3.6 Label relationships | Partially supports | Fields are named; drop-downs and label pairs are not linked (Causes 3, 4). |
-| 502.3.7 Hierarchical relationships | Does not support | The tag tree and checker have no tree structure; dialogs and radio groups aren't grouped (Cause 4). |
+| 502.2.2 No disruption of platform features | Supports | TagCraft changes no system setting. Used with sticky keys, filter keys and Magnifier on Windows. |
+| 502.3.1 Object information | Supports | Every control has its role, state and name. |
+| 502.3.2 Modification of object information | Supports | Buttons, tabs, tree rows and dividers can be used through the accessibility interface. |
+| 502.3.3 Row, column and headers | Supports | Rolemap, Destinations, the checker's results and the tables in dialogs are tables with headers. |
+| 502.3.4 Values | Supports | Drop-downs, spin buttons, fields and dividers give values. |
+| 502.3.5 Modification of values | Supports | Fields, spin buttons and dividers can be set. |
+| 502.3.6 Label relationships | Supports | Every field and drop-down carries its label as its name; label pairs are read as one. |
+| 502.3.7 Hierarchical relationships | Supports | The tag tree, the checker and the Content list are trees with levels; dialogs and groups of choices are grouped. |
 | 502.3.8 Text | Partially supports | As for the launcher: text is given as names; attributes of plain labels are not exposed. |
 | 502.3.9 Modification of text | Supports | Text fields take set value. |
 | 502.3.10 List of actions | Supports | |
 | 502.3.11 Actions on objects | Supports | |
-| 502.3.12 Focus cursor | Partially supports | Focus is exposed, but not moved into dialogs (Cause 5). |
-| 502.3.13 Modification of focus cursor | Not checked | |
-| 502.3.14 Event notification | Does not support | No announcements of results (Cause 6). |
-| 503.2 User preferences | Does not support | Colors, contrast, font, text size and cursor not taken from the system (Cause 7). |
+| 502.3.12 Focus cursor | Supports | Focus is exposed, goes into dialogs and comes back from them. |
+| 502.3.13 Modification of focus cursor | Supports | Focus, the text cursor and the selection were set through UI Automation. |
+| 502.3.14 Event notification | Supports | Results, focus, selection, values and expanded states are announced. |
+| 503.2 User preferences | Supports | Colours, contrast, font, text size and text cursor come from the system. |
 | 503.3 Alternative user interfaces | Not applicable | |
 | 503.4 Caption and audio description controls | Not applicable | No video. |
 | 504.2 Content creation or editing | Supports | TagCraft's purpose: it checks and repairs PDF/UA and WCAG, and keeps accessibility information when it saves. |
@@ -196,10 +209,10 @@ What applies to a desktop app (E205, E207): WCAG 2.0 A and AA (less 2.4.1, 2.4.5
 | 504.3 Prompts | Supports | The checker and Properties prompt for alternative text, language, title and the rest. |
 | 504.4 Templates | Not applicable | No templates. |
 | 602.2 Accessibility and compatibility features | Supports | ACCESSIBILITY.md and the manual's chapter 13. |
-| 602.3 Electronic support documentation | Not checked | The manual (HTML with headings and picture descriptions) has not been audited. |
-| 603 Support services | Partially supports | Help is through GitHub issues only. |
-| WCAG 2.0 A and AA | Does not support yet | 1.3.1, 1.4.3, 1.4.11, 2.1.1, 2.4.3, 2.4.6, 4.1.2 and 4.1.3 fail (sections 1 and 2). |
-| 302 Functional performance criteria | Partially supports | Without vision: screen reader support with the gaps above; limited vision: no high contrast or system text size; without color: problems are in words; hearing and speech: not used; limited manipulation: keyboard except Tag Selection and multi-select. |
+| 602.3 Electronic support documentation | Supports | The manual was audited on 2026-12-26 (see "Second round"). |
+| 603 Support services | Partially supports | Accessibility features are described in ACCESSIBILITY.md and the manual's chapter 13 (603.2). Help is in writing, through GitHub issues, which need a GitHub account (603.3). |
+| WCAG 2.0 A and AA | Supports, with exceptions | The exceptions are the known limitations in ACCESSIBILITY.md. Of WCAG 2.2, 1.4.10 Reflow is met in part: at very large text the window scrolls both ways. |
+| 302 Functional performance criteria | Supports | Without vision: Orca, NVDA, Narrator and VoiceOver; limited vision: high contrast, dark mode, text size, magnifier; without color: problems are in words; hearing and speech: not used; limited manipulation: everything from the keyboard, one key at a time with sticky keys. |
 
 ---
 

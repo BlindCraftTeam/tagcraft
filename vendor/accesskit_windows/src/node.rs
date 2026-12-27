@@ -617,6 +617,13 @@ impl NodeWrapper<'_> {
     }
 
     fn is_read_only(&self) -> bool {
+        // a divider that takes a new value (TagCraft's change): AccessKit
+        // counts every separator as read-only
+        if self.node.role() == Role::Splitter
+            && self.node.supports_action(Action::SetValue, &filter)
+        {
+            return self.node.is_disabled();
+        }
         self.node.is_read_only()
     }
 

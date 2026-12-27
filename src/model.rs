@@ -1278,6 +1278,7 @@ impl PdfDoc {
         if lines.is_empty() {
             return Err(NOTHING_TO_TAG.into());
         }
+        let marks: Vec<crate::lists::Marker> = lines.iter().filter_map(|(p, l, _)| l.map(|l| text(*p, l))).filter_map(|t| crate::lists::marker(t.trim())).collect();
         self.snapshot();
         let tgt = match target {
             Some(t) => Some(t),
@@ -1285,6 +1286,9 @@ impl PdfDoc {
         };
         let p = if target.is_none() { InsertPos::Inside } else { pos };
         let list = self.insert_inner(tgt, p, "L");
+        if let Some(first) = marks.first() {
+            self.set_attr_inner(list, "List", "ListNumbering", Some(name_obj(first.numbering(marks.get(1)))));
+        }
         let mut count = 0;
         for (page, lbl, body) in &lines {
             let li = self.insert_inner(Some(list), InsertPos::Inside, "LI");
@@ -1298,46 +1302,103 @@ impl PdfDoc {
         Ok((Some(list), count))
     }
 
-    /// Splits the TJ operators of a page's own content at gaps of a letter's width or more (a
-    /// number of -1000 or less between two strings, as LaTeX writes the gap between a table's
-    /// columns), so the text on each side is a piece of its own. What the page shows doesn't
-    /// change: each new TJ goes on where the one before ended. `only`: the page's items to split
-    /// (None: all). Returns, for each item as it was, the items it is now (the page is read
-    /// again); None when nothing was split.
-    pub(crate) fn split_wide_text(&mut self, page: usize, only: Option<&HashSet<usize>>) -> Option<Vec<Vec<usize>>> {
-        use lopdf::content::{Content, Operation};
-        let pc = self.content.get(page)?.clone();
-        let page_id = self.pages[page];
-        let ops = Content::decode(&self.doc.get_page_content(page_id)).ok()?.operations;
-        // the operators to split: each item's TJ, cut before each wide gap with a string on both sides
-        let mut cuts: HashMap<usize, Vec<usize>> = HashMap::new();
+    /// Splits the TJ operators of a page's own content at gaps of `gap` thousandths of the text's
+    /// size or more (1000: a letter's height, as LaTeX writes the gap between a table's columns:
+    /// a number of -1000 or less between two strings), so the text on each side is a piece of its own. `only`: the page's items to split
+    /// (None: all). Returns what `split_text` does.
+    pub(crate) fn split_wide_text(&mut self, page: usize, only: Option<&HashSet<usize>>, gap: f64) -> Option<Vec<Vec<usize>>> {
+        let pc = self.content.get(page)?;
+        let ops = lopdf::content::Content::decode(&self.doc.get_page_content(self.pages[page])).ok()?.operations;
+        let mut cuts: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
         for (i, it) in pc.items.iter().enumerate() {
             if it.kind != content::Kind::Text || only.is_some_and(|s| !s.contains(&i)) {
                 continue;
             }
             let Some((o, _)) = it.ops else { continue };
             let Some(Object::Array(v)) = ops.get(o).filter(|op| op.operator == "TJ").and_then(|op| op.operands.first()) else { continue };
+            // before each wide gap with a string on both sides
             let is_str = |x: &Object| matches!(x, Object::String(..));
-            let at: Vec<usize> = (1..v.len()).filter(|j| num_of(&v[*j]).is_some_and(|n| n <= -1000.0) && v[..*j].iter().any(is_str) && v[*j + 1..].iter().any(is_str)).collect();
+            let at: Vec<(usize, usize)> = (1..v.len()).filter(|j| num_of(&v[*j]).is_some_and(|n| n <= -gap) && v[..*j].iter().any(is_str) && v[*j + 1..].iter().any(is_str)).map(|j| (j, 0)).collect();
             if !at.is_empty() {
                 cuts.insert(o, at);
             }
         }
+        self.split_text(page, &cuts)
+    }
+
+    /// Cuts text-showing operators of a page's own content in two or more, so each part is a
+    /// piece of its own. `cuts`: for an operator, the places to cut before, in order: a string or
+    /// number (its place in the TJ's array, 0 for the other operators) and a character code in it
+    /// (0: before all of it). What the page shows doesn't change: each part goes on where the
+    /// one before ended. Returns, for each item as it was, the items it is now (the page is read
+    /// again); None when nothing was split.
+    pub(crate) fn split_text(&mut self, page: usize, cuts: &HashMap<usize, Vec<(usize, usize)>>) -> Option<Vec<Vec<usize>>> {
+        use lopdf::content::{Content, Operation};
         if cuts.is_empty() {
             return None;
         }
+        let pc = self.content.get(page)?.clone();
+        let page_id = self.pages[page];
+        let ops = Content::decode(&self.doc.get_page_content(page_id)).ok()?.operations;
+        // how many bytes a character code takes, for each operator to cut
+        let resources = content::page_resources(&self.doc, page_id);
+        let fonts = get_dict(&self.doc, &resources, b"Font").cloned().unwrap_or_default();
+        let two_byte = |name: &str| get_dict(&self.doc, &fonts, name.as_bytes()).is_some_and(|f| get_name(&self.doc, f, b"Subtype").as_deref() == Some("Type0"));
+        let mut width = 1;
         let mut out: Vec<Operation> = Vec::with_capacity(ops.len() + cuts.len());
-        for (k, op) in ops.into_iter().enumerate() {
-            match (cuts.get(&k), op.operands.first()) {
-                (Some(at), Some(Object::Array(v))) => {
-                    let mut from = 0;
-                    for &j in at.iter().chain(std::iter::once(&v.len())) {
-                        out.push(Operation::new("TJ", vec![Object::Array(v[from..j].to_vec())]));
-                        from = j;
-                    }
-                }
-                _ => out.push(op),
+        let mut parts_of: HashMap<usize, usize> = HashMap::new();
+        for (k, mut op) in ops.into_iter().enumerate() {
+            if op.operator == "Tf" {
+                width = if op.operands.first().and_then(name_of).is_some_and(|n| two_byte(&n)) { 2 } else { 1 };
             }
+            let Some(at) = cuts.get(&k) else {
+                out.push(op);
+                continue;
+            };
+            let array: Vec<Object> = match op.operands.last() {
+                Some(Object::Array(v)) if op.operator == "TJ" => v.clone(),
+                Some(s @ Object::String(..)) => vec![s.clone()],
+                _ => vec![],
+            };
+            let mut parts: Vec<Vec<Object>> = vec![vec![]];
+            for (j, o) in array.into_iter().enumerate() {
+                if at.contains(&(j, 0)) && !parts[parts.len() - 1].is_empty() {
+                    parts.push(vec![]);
+                }
+                let inside: Vec<usize> = at.iter().filter(|c| c.0 == j && c.1 > 0).map(|c| c.1 * width).collect();
+                match o {
+                    Object::String(bytes, format) if !inside.is_empty() => {
+                        let mut from = 0;
+                        for to in inside.into_iter().filter(|b| *b < bytes.len()) {
+                            parts.last_mut()?.push(Object::String(bytes[from..to].to_vec(), format.clone()));
+                            parts.push(vec![]);
+                            from = to;
+                        }
+                        parts.last_mut()?.push(Object::String(bytes[from..].to_vec(), format));
+                    }
+                    o => parts.last_mut()?.push(o),
+                }
+            }
+            if parts.len() < 2 {
+                out.push(op);
+                continue;
+            }
+            parts_of.insert(k, parts.len());
+            for (n, part) in parts.into_iter().enumerate() {
+                // ' and " also go to the next line: the first part keeps doing that
+                match (n, part.first().cloned()) {
+                    (0, Some(first)) if op.operator != "TJ" => {
+                        if let Some(l) = op.operands.last_mut() {
+                            *l = first;
+                        }
+                        out.push(op.clone());
+                    }
+                    _ => out.push(Operation::new("TJ", vec![Object::Array(part)])),
+                }
+            }
+        }
+        if parts_of.is_empty() {
+            return None;
         }
         let old = (self.doc.get_dictionary(page_id).ok()?.get(b"Contents").ok()?.clone(), pc.items.len());
         let bytes = (Content { operations: out }).encode().ok()?;
@@ -1353,7 +1414,7 @@ impl PdfDoc {
         let mut next = 0;
         for it in &pc.items {
             let n = match it.ops {
-                Some((o, _)) if it.kind == content::Kind::Text => cuts.get(&o).map(|c| c.len() + 1).unwrap_or(1),
+                Some((o, _)) if it.kind == content::Kind::Text => parts_of.get(&o).copied().unwrap_or(1),
                 _ => 1,
             };
             map.push((next..next + n).collect());

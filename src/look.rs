@@ -639,6 +639,17 @@ mod tests {
         }
     }
 
+    /// The signs TagCraft writes are in the fonts it brings itself: the system's fonts
+    /// don't have them all, and a missing one shows as an empty box.
+    #[test]
+    fn the_signs_have_letter_shapes() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        let missing: String = "⏷⏵✖✔⚠⊗○↕↔…–—•“”’€".chars().filter(|c| !ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::proportional(13.0), *c))).collect();
+        assert_eq!(missing, "");
+    }
+
     #[test]
     fn light_and_dark_meet_aa() {
         check(Palette::LIGHT, 4.5);

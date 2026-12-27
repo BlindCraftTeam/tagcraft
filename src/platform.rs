@@ -27,6 +27,19 @@ pub fn data_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Where TagCraft keeps its settings: ~/.config (or $XDG_CONFIG_HOME, which Flatpak points into
+/// ~/.var/app/<id>/config) on Linux; with its data on Windows and macOS.
+pub fn config_home() -> PathBuf {
+    if cfg!(any(windows, target_os = "macos")) {
+        return data_home();
+    }
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 /// Where TagCraft keeps files it can make again (the manual's web page): ~/.cache (or
 /// $XDG_CACHE_HOME) on Linux, %LOCALAPPDATA% on Windows, ~/Library/Caches on macOS, else the
 /// temporary folder.
@@ -69,7 +82,7 @@ pub fn fallback_fonts() -> Vec<PathBuf> {
     for p in ["/System/Library/Fonts/Apple Symbols.ttf", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/Library/Fonts/Arial Unicode.ttf"] {
         v.push(PathBuf::from(p));
     }
-    for p in ["/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/run/host/fonts/dejavu/DejaVuSans.ttf"] {
+    for p in ["/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/run/host/fonts/dejavu/DejaVuSans.ttf"] {
         v.push(PathBuf::from(p));
     }
     v
