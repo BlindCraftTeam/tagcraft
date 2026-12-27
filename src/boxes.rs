@@ -103,6 +103,31 @@ fn part(ts: &[&Text], across: &[Rule], down: &[Rule], fill: bool, me: Part, dept
     }
     let area = around(ts);
     let rect = me.rect;
+    // a margin that no line across reaches into ("Sign Here" beside the rows to sign): its words
+    // are read before the rows beside it
+    if fill {
+        let wide = area[2] - area[0];
+        let lines: Vec<&Rule> = across.iter().filter(|r| r.at > area[1] && r.at < area[3] && r.to > area[0] && r.from < area[2] && r.to.min(area[2]) - r.from.max(area[0]) > 0.5 * wide).collect();
+        let x = lines.iter().map(|r| r.from).fold(f64::MAX, f64::min) - 1.0;
+        // (what stands over the first of those lines, from side to side, is read before them)
+        let top = lines.iter().map(|r| r.at).fold(f64::MIN, f64::max);
+        let through = |t: &&&Text| t.bbox[0] < x && t.bbox[2] > x;
+        if lines.len() >= 3 && x - area[0] > 20.0 && x - area[0] < 0.25 * wide && ts.iter().any(|t| through(&t)) && ts.iter().filter(through).all(|t| mid(t) > top) && ts.iter().any(|t| mid(t) < top && middle(t) < x) {
+            let (above, below): (Vec<&Text>, Vec<&Text>) = ts.iter().partition(|t| mid(t) >= top);
+            part(&above, across, down, fill, Part { rect: [rect[0], top, rect[2], rect[3]], ..me }, depth + 1, out);
+            part(&below, across, down, fill, Part { rect: [rect[0], rect[1], rect[2], top], ..me }, depth + 1, out);
+            return;
+        }
+        let (left, right): (Vec<&Text>, Vec<&Text>) = ts.iter().partition(|t| middle(t) < x);
+        if lines.len() >= 2 && x - area[0] > 20.0 && x - area[0] < 0.25 * wide && !left.is_empty() && !ts.iter().any(|t| t.bbox[0] < x && t.bbox[2] > x)
+            && left.iter().all(|t| t.text.chars().filter(|c| c.is_alphabetic()).count() > 2) && rows(&left).len() < rows(&right).len()
+            && lines.iter().any(|r| r.at > around(&left)[1] - 20.0 && r.at < around(&left)[3] + 20.0)
+        {
+            part(&left, across, down, fill, Part { rect: [rect[0], rect[1], x, rect[3]], beside: true }, depth + 1, out);
+            part(&right, across, down, fill, Part { rect: [x, rect[1], rect[2], rect[3]], beside: true }, depth + 1, out);
+            return;
+        }
+    }
     // rows, from the lines across
     let mut at: Vec<f64> = vec![];
     let mut k = 0;
@@ -373,6 +398,16 @@ mod tests {
         // a sentence that runs on over where the line would be is left whole
         let texts = [t(60.0, 700.0, "At the time you file your"), t(186.0, 700.0, "return, are you a citizen?"), t(60.0, 660.0, "Yes, I am"), t(190.0, 660.0, "No, I am not")];
         assert_eq!(read(&texts, &rules, false).len(), 3);
+    }
+
+    #[test]
+    fn words_in_a_margin_no_line_reaches_are_read_before_its_rows() {
+        // a sentence from side to side, then three rows to sign with "Sign Here" in their margin
+        let texts = [t(40.0, 150.0, "I declare that I am the person named on this form"), t(40.0, 74.0, "Sign"), t(40.0, 62.0, "Here"),
+            t(70.0, 84.0, "Signature"), t(350.0, 84.0, "Date"), t(70.0, 58.0, "Title"), t(70.0, 37.0, "Spouse"), t(40.0, 20.0, "For the notice, see the next page of this form")];
+        let rules = [[65.0, 95.0, 576.0, 95.5], [65.0, 69.0, 576.0, 69.5], [65.0, 48.0, 576.0, 48.5], [36.0, 32.0, 576.0, 32.5]];
+        let read: Vec<String> = read(&texts, &rules, true).concat();
+        assert_eq!(read, ["I declare that I am the person named on this form", "Sign", "Here", "Signature", "Date", "Title", "Spouse", "For the notice, see the next page of this form"]);
     }
 
     #[test]
