@@ -753,7 +753,7 @@ mod tests {
         v.show_window();
         for _ in 0..3 {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1360.0, 850.0))), ..Default::default() };
-            let _ = ctx.run_ui(input, |ui| v.ui(ui.ctx()));
+            ctx.run_ui(input, |ui| v.ui(ui.ctx())).textures_delta.clear();
         }
         assert!(v.sizes.len() > 20 && v.textures.len() < 4, "{} pictures, {} read", v.sizes.len(), v.textures.len());
         assert!(v.inside, "focus goes into the window when it opens");
