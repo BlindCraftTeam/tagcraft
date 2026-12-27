@@ -629,8 +629,9 @@ Automatically** (also on the Content tab) gives every untagged text a tag:
   Content list reads them; columns can also stand under a form), and neighbouring lines of the
   same size become one paragraph (**P**), until a line set in from the margin starts the
   next;
-- text larger than the body text becomes a heading. The first heading is **H1**, and a smaller
-  heading goes one level below the larger one it comes after, so no level is skipped. Page
+- text larger than the body text becomes a heading. A heading set on two or three lines is one
+  heading, and a whole sentence in larger letters stays a paragraph. The first heading is **H1**,
+  and a smaller heading goes one level below the larger one it comes after, so no level is skipped. Page
   numbers, running headers and footers, and text set sideways in the margin become artifacts;
 - each field line of a form (a label ending in a colon, or a line of underscores) becomes a
   paragraph of its own, the rows of a form with a line drawn between them are kept apart, and

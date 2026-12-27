@@ -1055,9 +1055,18 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 Some(Suggest::Role(r)) if large && r.starts_with('H') => Some(r),
                 _ => None,
             });
-            let role = if l.form_field() || l.text().trim().chars().count() > 120 { "P" } else { heading.unwrap_or("P") };
             let h = (l.top - l.bottom).max(1.0);
-            let near = |p: &Line| p.col == l.col && !p.cell && !l.cell && (p.bottom - l.top) < 0.8 * h && (p.bottom - l.top) > -0.5 * h && (p.size - l.size).abs() < 0.6 && !parted(p, l);
+            // (a line can change its size after its first words: "... WAS / SUBMITTED (If known)")
+            let sized = |p: &Line| (p.size - l.size).abs() < 0.6
+                || form && l.pieces.iter().find(|q| !q.blank).zip(p.pieces.iter().rfind(|q| !q.blank)).is_some_and(|(a, b)| (a.size - b.size).abs() < 0.6 && (p.size - l.size).abs() < 1.6);
+            let near = |p: &Line| p.col == l.col && !p.cell && !l.cell && (p.bottom - l.top) < 0.8 * h && (p.bottom - l.top) > -0.5 * h && sized(p) && !parted(p, l);
+            // under the line before it: from the same edge, or both set in the middle
+            let lined_up = |p: &Line| (edges(l).0 - edges(p).0).abs() < 3.0 || ((edges(l).0 + edges(l).1) - (edges(p).0 + edges(p).1)).abs() < 6.0;
+            // the line before it has not ended its sentence, and this one goes on in small letters
+            let runs_on = |p: &Line| l.text().trim_start().starts_with(char::is_lowercase) && !p.text().trim_end().ends_with(['.', ':', '?', '!', ';']) && lined_up(p) && near(p);
+            // (a label that only ends the heading over it is part of the heading: "... a document / listed above:")
+            let ends_heading = heading.is_some() && prev.is_some_and(|(p, at): (&Line, usize)| paras[at].0 == heading.unwrap_or("P") && runs_on(p));
+            let role = if l.form_field() && !ends_heading || l.text().trim().chars().count() > 120 { "P" } else { heading.unwrap_or("P") };
             // a form's lines are set as close as its rows, so what goes on is looked at closer
             let numbered = form && l.numbered_row();
             // the words after a larger start ("Section 2. Employer Review: Employers must ...")
@@ -1066,9 +1075,9 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
             let close = |p: &Line| !form || p.bottom - l.bottom < 1.6 * l.size.max(1.0);
             // (a full line of a sentence can end in a colon too: "for the rest of the year if you: / are ...")
             let sentence = |p: &Line| form && p.text().trim().chars().count() > 60 && l.text().trim_start().starts_with(char::is_lowercase);
-            let label = |p: &Line| if form { p.field_line() && !sentence(p) || (l.field_line() && !l.ends(p)) } else { l.field_line() || p.field_line() };
+            let label = |p: &Line| if form { p.field_line() && !sentence(p) || (l.field_line() && !l.ends(p)) } else { l.field_line() && !runs_on(p) || p.field_line() };
             // text that stands apart in its line goes on under its own start
-            let under = if l.list.is_some() || role != "P" || numbered || l.apart == Some(true) { None } else {
+            let under = if l.list.is_some() || role != "P" || numbered || l.apart == Some(true) && !prev.is_some_and(|(p, _)| p.apart.is_some() && runs_on(p)) { None } else {
                 paras.iter().enumerate().rev().take(12).find(|(_, (r, ls))| {
                     let q = ls[ls.len() - 1];
                     *r == "P" && q.list.is_none() && (l.apart.is_some() || q.apart.is_some() || form && !q.text().trim_end().ends_with(['.', ';'])) && near(q) && close(q) && !q.text().trim_end().ends_with(':') && {
@@ -1087,7 +1096,8 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                     if under { Some(at) } else { text }
                 }
                 _ if under.is_some() => under,
-                Some((p, at)) if form && role != "P" && paras[at].0 == role && (edges(l).0 - edges(p).0).abs() < 3.0 && near(p) && close(p) => Some(at),
+                // a heading runs over its lines until it ends ("Chart for individual transcripts / (Form 1040 series ...")
+                Some((p, at)) if role != "P" && paras[at].0 == role && lined_up(p) && near(p) && close(p) && (form && (edges(l).0 - edges(p).0).abs() < 3.0 || !p.text().trim_end().ends_with(['.', ')', ':', '?', '!'])) => Some(at),
                 // (a line set in under the words beside a box goes on with them)
                 Some((p, _)) if l.apart.is_some() || p.apart.is_some() && !(edges(l).0 > edges(p).0 - 3.0 && edges(l).0 < edges(p).0 + 4.0 * l.size) => None,
                 Some((p, at)) if paras[at].0 == role && role == "P" => ((near(p) || goes_on(p)) && close(p) && !label(p) && !numbered && !(set_in(p, l, written.get(k + 1)) && !(form && p.numbered_row()))).then_some(at),
@@ -1110,6 +1120,13 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 }
             };
             prev = Some((l, at));
+        }
+        // a whole sentence in larger letters is no heading ("All documents ... must be unexpired.")
+        for (role, ls) in paras.iter_mut().filter(|(r, _)| r.starts_with('H')) {
+            let text: String = ls.iter().map(|l| l.text()).collect::<Vec<_>>().join(" ");
+            if text.trim_end().trim_end_matches(')').ends_with('.') && text.split_whitespace().count() >= 5 {
+                *role = "P";
+            }
         }
         // each paragraph's table cell, if it is one
         let item_of: Vec<Option<(usize, usize, bool)>> = paras.iter().map(|(_, ls)| ls[0].list).collect();
@@ -1476,6 +1493,21 @@ mod tests {
         }
         let roles: Vec<String> = tagged(&c).into_iter().map(|t| t.0).collect();
         assert_eq!(roles, ["H1", "H1", "H1", "H2", "H2", "H2", "H3", "H1", "P"]);
+    }
+
+    #[test]
+    fn a_heading_and_a_sentence_run_over_their_lines() {
+        let body = "BT /F1 10 Tf 50 300 Td (A paragraph of body text that is long enough to set the size of the page, as it has the most words.) Tj ET ";
+        let row = |size: i32, y: i32, t: &str| format!("BT /F1 {size} Tf 50 {y} Td ({t}) Tj ET ");
+        // a heading of three lines, the last of them ending in a colon
+        let t = tagged(&(body.to_string() + &row(14, 700, "Chart for the papers") + &row(14, 685, "of the first kind") + &row(14, 670, "and of the second:")));
+        assert_eq!(t[0], ("H1".to_string(), "Chart for the papers of the first kind and of the second:".to_string()), "{t:?}");
+        // whole sentences in larger letters are no headings
+        let t = tagged(&(body.to_string() + &row(14, 700, "Every paper with a date on it must be in force.") + &row(14, 685, "Papers kept longer still count.")));
+        assert_eq!(t.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["P", "P", "P"], "{t:?}");
+        // a sentence that ends in a colon on its next line is one paragraph
+        let t = tagged(&(row(10, 700, "You can send what you think of these times to us, and you can write") + &row(10, 688, "to:") + &row(10, 664, "The office of forms")));
+        assert_eq!(t.len(), 2, "{t:?}");
     }
 
     #[test]
