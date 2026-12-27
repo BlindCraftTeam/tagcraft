@@ -323,10 +323,12 @@ fn rows_of<'a>(pieces: &[&'a Piece]) -> Vec<Vec<&'a Piece>> {
     rows
 }
 
-/// Text that only draws a rule: two or more dashes, slashes, underscores or arrows, and nothing else.
+/// Text that only draws a rule: two or more dashes, slashes, underscores or arrows and nothing else,
+/// or one long dash alone (the dash printed between the boxes of a number).
 fn rules_only(t: &str) -> bool {
     let mut signs = t.chars().filter(|c| !c.is_whitespace() && *c != '\u{a0}');
-    signs.clone().count() >= 2 && signs.all(|c| "-‐‑–—_/→►▶".contains(c))
+    let n = signs.clone().count();
+    n >= 2 && signs.clone().all(|c| "-‐‑–—_/→►▶".contains(c)) || n == 1 && signs.all(|c| "–—".contains(c))
 }
 
 /// Where a line's words start after a gap wider than their height, and where it starts itself.
@@ -1087,7 +1089,11 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                     }
                 }).map(|(k, _)| k)
             };
+            // a sentence that goes on at the top of the next column
+            let over = |p: &Line| p.col != l.col && !p.cell && !l.cell && sized(p) && l.top > p.top + 4.0 * l.size && edges(l).0 > edges(p).0 + 4.0 * l.size
+                && l.text().trim_start().starts_with(char::is_lowercase) && !p.text().trim_end().ends_with(['.', ':', '?', '!', ';']) && p.text().trim().chars().count() > 30;
             let joins = match prev {
+                Some((p, at)) if l.list.is_none() && l.apart.is_none() && p.apart.is_none() && role == "P" && matches!(paras[at].0, "P" | "LBody") && over(p) => Some(at),
                 // an item's text is one piece, however its lines are set
                 Some((p, _)) if (l.list.is_some() || p.list.is_some()) && (l.list != p.list || own(l)) => None,
                 Some((p, at)) if l.list.is_some() => {
@@ -1100,7 +1106,7 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 Some((p, at)) if role != "P" && paras[at].0 == role && lined_up(p) && near(p) && close(p) && (form && (edges(l).0 - edges(p).0).abs() < 3.0 || !p.text().trim_end().ends_with(['.', ')', ':', '?', '!'])) => Some(at),
                 // (a line set in under the words beside a box goes on with them)
                 Some((p, _)) if l.apart.is_some() || p.apart.is_some() && !(edges(l).0 > edges(p).0 - 3.0 && edges(l).0 < edges(p).0 + 4.0 * l.size) => None,
-                Some((p, at)) if paras[at].0 == role && role == "P" => ((near(p) || goes_on(p)) && close(p) && !label(p) && !numbered && !(set_in(p, l, written.get(k + 1)) && !(form && p.numbered_row()))).then_some(at),
+                Some((p, at)) if (paras[at].0 == role || paras[at].0 == "LBody" && p.list.is_none()) && role == "P" => ((near(p) || goes_on(p)) && close(p) && !label(p) && !numbered && !(set_in(p, l, written.get(k + 1)) && !(form && p.numbered_row()))).then_some(at),
                 // a heading in a form's box runs over as many lines as the box is narrow
                 Some((p, at)) if paras[at].0 == role && beside.contains(&l.col) => (near(p) && close(p)).then_some(at),
                 _ => None,
@@ -1124,7 +1130,9 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
         // a whole sentence in larger letters is no heading ("All documents ... must be unexpired.")
         for (role, ls) in paras.iter_mut().filter(|(r, _)| r.starts_with('H')) {
             let text: String = ls.iter().map(|l| l.text()).collect::<Vec<_>>().join(" ");
-            if text.trim_end().trim_end_matches(')').ends_with('.') && text.split_whitespace().count() >= 5 {
+            // (nor is the form's name at the foot of a page, with nothing under it)
+            let foot = list.boxes[page][1] + 0.08 * (list.boxes[page][3] - list.boxes[page][1]);
+            if text.trim_end().trim_end_matches(')').ends_with('.') && text.split_whitespace().count() >= 5 || ls.iter().all(|l| l.top < foot) {
                 *role = "P";
             }
         }
@@ -1511,6 +1519,25 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_goes_on_at_the_top_of_the_next_column() {
+        let row = |x: i32, y: i32, t: &str| format!("BT /F1 10 Tf {x} {y} Td ({t}) Tj ET ");
+        let left: String = (0..8).map(|k| row(50, 700 - 12 * k, "The first column has lines of words that run on and on")).collect();
+        let right: String = (0..8).map(|k| row(330, 700 - 12 * k, if k == 0 { "and they go on at the top of the second column." } else { "The second column has lines of its own to read." })).collect();
+        let t = tagged(&(left.clone() + &right));
+        assert!(t.iter().any(|(r, t)| r == "P" && t.contains("run on and on and they go on at the top")), "{t:?}");
+        // a new sentence at the top of the second column starts its own paragraph
+        let t = tagged(&(left + &right.replace("and they go on", "And they go on")));
+        assert!(!t.iter().any(|(_, t)| t.contains("run on and on And they")), "{t:?}");
+    }
+
+    #[test]
+    fn a_forms_name_at_the_foot_of_a_page_is_no_heading() {
+        let body = "BT /F1 10 Tf 50 300 Td (A paragraph of body text that is long enough to set the size of the page, as it has the most words.) Tj ET ";
+        let t = tagged(&(body.to_string() + "BT /F1 14 Tf 400 30 Td (Form 12 of 2026) Tj ET BT /F1 14 Tf 50 700 Td (Request for a Paper) Tj ET"));
+        assert_eq!(t.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["H1", "P", "P"], "{t:?}");
+    }
+
+    #[test]
     fn a_line_set_in_after_a_sentence_starts_a_paragraph() {
         let rows = |x: [i32; 4]| ["The first paragraph has a line of words that runs on", "and it ends here.", "The second one starts set in from the margin and has", "a second line."].iter().zip(x).enumerate()
             .map(|(k, (t, x))| format!("BT /F1 10 Tf {x} {} Td ({t}) Tj ET ", 700 - 12 * k)).collect::<String>();
@@ -1630,7 +1657,7 @@ mod tests {
 
     #[test]
     fn dashes_and_slashes_that_only_draw_a_rule_have_nothing_to_read() {
-        for t in ["-- -- -- ---- -- →", "/ /", "/      /", "____", "– –"] {
+        for t in ["-- -- -- ---- -- →", "/ /", "/      /", "____", "– –", "–"] {
             assert!(rules_only(t), "{t}");
         }
         for t in ["-", "/", "", "  ", "a / b", "1-2", "$", "- 5", "N/A", "→ 7"] {
