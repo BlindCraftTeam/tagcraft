@@ -114,7 +114,7 @@ they were and then a tab they weren't on. Found with Orca 51.2's debug log, 2026
   `added_nodes` (nodes added in this update), as it already skipped removed ones.
 - `accesskit_windows/src/adapter.rs`: the change handler records the nodes added in this update
   (`added_nodes`, filled in `node_added`), and `enqueue_selection_changes` skips a container among
-  them. Compiles for Windows; not yet run with NVDA.
+  them. Heard with NVDA on Windows 10, 2026-12-26: opening a dialog or the manual names no tab.
 
 A selection that changes in a list that was already there is announced as before.
 
