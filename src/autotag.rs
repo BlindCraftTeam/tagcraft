@@ -341,8 +341,10 @@ fn come_apart(l: Line, ticks: &[(f64, bool)], stacked: &[f64], fields: &[[f64; 4
                 let dots = p.leader() || q.leader();
                 let now = &mut parts.last_mut().unwrap().2;
                 let only_number = number(&now.iter().map(|n| n.text.as_str()).collect::<String>());
-                // a row's number again at its end, after the box ("check here [ ] 35a")
-                let ends = number(&l.pieces[k..].iter().map(|n| n.text.as_str()).collect::<String>());
+                // a row's number again at its end, after the box ("check here [ ] 35a"), or before
+                // the place for its amount ("3f $")
+                let rest: String = l.pieces[k..].iter().flat_map(|n| n.text.chars()).filter(|c| !c.is_whitespace()).collect();
+                let ends = number(&rest) || rest.strip_suffix('$').is_some_and(|r| r.chars().any(|c| c.is_ascii_digit()) && number(r));
                 // the number before a box ("1 [ ] Line 3a") is its own
                 let k = now.iter().rposition(|n| !n.blank).unwrap_or(0);
                 let before = now[..k].iter().rev().find(|n| !n.blank);
@@ -1534,6 +1536,12 @@ mod tests {
     fn a_numbered_row_starts_with_its_number_and_a_gap() {
         assert!(words_at(&[(50.0, "1"), (56.0, "a"), (80.0, "Total amount")]).numbered_row());
         assert!(!words_at(&[(50.0, "20"), (62.0, "days")]).numbered_row());
+    }
+
+    #[test]
+    fn a_rows_number_before_its_amount_stays_with_the_row() {
+        assert_eq!(apart(words_at(&[(50.0, "f"), (65.0, "Enter:"), (480.0, "3f"), (500.0, "$")]), &[], &[]), ["f Enter: 3f $"]);
+        assert_eq!(apart(words_at(&[(50.0, "First name"), (480.0, "Last name")]), &[], &[]), ["First name", "Last name"]);
     }
 
     #[test]
