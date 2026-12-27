@@ -10,7 +10,8 @@
 //! box the words beside each box to tick, each label over a place of its own and each numbered row
 //! are paragraphs of their own (see `come_apart`). Lines with bullets or with numbers that follow each
 //! other become lists (see `lists`), and links go in Link tags with their text. Untagged text
-//! that is only blank space (filler such as the lines of a form) becomes an artifact too.
+//! that is only blank space (filler such as the lines of a form) becomes an artifact too, as do a
+//! form's rules written as text (rows of dashes, the slashes in a box for a date).
 //! Pictures and drawings (charts, with the words in them) are left to be tagged as figures.
 
 use crate::content::Kind;
@@ -291,9 +292,41 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> (Vec<Line>, Vec<Grid>, F
         Some(t) => std::mem::take(&mut cells[t]),
         None => vec![l],
     }).collect();
+    // a form's rules written as text (dashes leading to an arrow, the slashes printed in a box for
+    // a date) have nothing to read, and become artifacts
+    if parts.any() || fill {
+        for l in lines.iter_mut().filter(|l| l.table.is_none() && rules_only(&l.text())) {
+            l.pieces.iter_mut().for_each(|p| p.blank = true);
+        }
+    }
     lines.extend(stamps);
     let beside = parts.parts.iter().enumerate().filter(|(_, p)| p.beside).map(|(k, _)| (k * COLUMNS) as u16).collect();
     (lines, grids, Form { form: parts.any() || fill, beside, ticks: if fill { ticks } else { vec![] } })
+}
+
+/// The lines of text in a cell, from the top, each from the left.
+fn rows_of<'a>(pieces: &[&'a Piece]) -> Vec<Vec<&'a Piece>> {
+    let mut v: Vec<&Piece> = pieces.to_vec();
+    v.sort_by(|a, b| b.bbox[3].total_cmp(&a.bbox[3]));
+    let mut rows: Vec<Vec<&Piece>> = vec![];
+    for p in v {
+        let h = p.bbox[3] - p.bbox[1];
+        match rows.last_mut().filter(|r| {
+            let (top, bottom) = r.iter().fold((f64::MIN, f64::MAX), |(t, b), q| (t.max(q.bbox[3]), b.min(q.bbox[1])));
+            p.bbox[3].min(top) - p.bbox[1].max(bottom) > 0.5 * h.min(top - bottom).max(0.1)
+        }) {
+            Some(r) => r.push(p),
+            None => rows.push(vec![p]),
+        }
+    }
+    rows.iter_mut().for_each(|r| r.sort_by(|a, b| a.bbox[0].total_cmp(&b.bbox[0])));
+    rows
+}
+
+/// Text that only draws a rule: two or more dashes, slashes, underscores or arrows, and nothing else.
+fn rules_only(t: &str) -> bool {
+    let mut signs = t.chars().filter(|c| !c.is_whitespace() && *c != '\u{a0}');
+    signs.clone().count() >= 2 && signs.all(|c| "-‐‑–—_/→►▶".contains(c))
 }
 
 /// Where a line's words start after a gap wider than their height, and where it starts itself.
@@ -1122,6 +1155,22 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 if back {
                     pieces.sort_by(|a, b| a.bbox[0].total_cmp(&b.bbox[0]));
                 }
+                // a form's cell: its lines from the top, each from the left, when the file draws them in
+                // another order (not where tall signs stand beside several lines, as in a formula)
+                let ink: Vec<f64> = pieces.iter().filter(|p| !p.blank).map(|p| p.bbox[3] - p.bbox[1]).collect();
+                let even = ink.iter().copied().fold(0.0, f64::max) < 1.6 * ink.iter().copied().fold(f64::MAX, f64::min);
+                let rows = if l.cell && form && even { rows_of(&l.pieces.iter().collect::<Vec<_>>()) } else { vec![] };
+                let back = if rows.len() > 1 {
+                    let read: Vec<&Piece> = rows.into_iter().flatten().collect();
+                    let mut drawn = read.clone();
+                    drawn.sort_by_key(|p| p.op);
+                    let other = read.iter().zip(&drawn).any(|(a, b)| a.op != b.op);
+                    let plain = !read.iter().any(|p| p.text.chars().any(|c| ('\u{590}'..='\u{8ff}').contains(&c) || ('\u{fb1d}'..='\u{fefc}').contains(&c)));
+                    pieces = if other && plain { read } else { drawn };
+                    other && plain
+                } else {
+                    back
+                };
                 let mut run: Option<(usize, usize)> = None;
                 let mut link = None;
                 let mut close = |run: &mut Option<(usize, usize)>, marks: &mut Vec<(usize, usize, Option<i64>)>, mcids: &mut Vec<i64>| {
@@ -1536,6 +1585,25 @@ mod tests {
     fn a_numbered_row_starts_with_its_number_and_a_gap() {
         assert!(words_at(&[(50.0, "1"), (56.0, "a"), (80.0, "Total amount")]).numbered_row());
         assert!(!words_at(&[(50.0, "20"), (62.0, "days")]).numbered_row());
+    }
+
+    #[test]
+    fn a_cells_lines_are_read_from_the_top() {
+        // drawn in this order: both bullets, the second item, then the first
+        let at = [(204.0, 306.0, "•"), (204.0, 281.0, "•"), (214.0, 281.0, "INCREASE:"), (209.0, 273.0, "for this issue"), (214.0, 306.0, "NEW:"), (210.0, 298.0, "issue before."), (240.0, 306.0, "never claimed")];
+        let pieces: Vec<Piece> = at.iter().enumerate().map(|(k, (x, y, t))| Piece { op: k, item: k, hint: None, col: 0, bbox: [*x, *y, x + 5.0 * t.len() as f64, y + 9.5], size: 9.0, blank: false, link: None, text: t.to_string() }).collect();
+        let read: Vec<String> = rows_of(&pieces.iter().collect::<Vec<_>>()).iter().map(|r| r.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" ")).collect();
+        assert_eq!(read, ["• NEW: never claimed", "issue before.", "• INCREASE:", "for this issue"]);
+    }
+
+    #[test]
+    fn dashes_and_slashes_that_only_draw_a_rule_have_nothing_to_read() {
+        for t in ["-- -- -- ---- -- →", "/ /", "/      /", "____", "– –"] {
+            assert!(rules_only(t), "{t}");
+        }
+        for t in ["-", "/", "", "  ", "a / b", "1-2", "$", "- 5", "N/A", "→ 7"] {
+            assert!(!rules_only(t), "{t}");
+        }
     }
 
     #[test]

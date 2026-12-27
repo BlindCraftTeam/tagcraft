@@ -1037,7 +1037,10 @@ fn gutter(boxes: &[[f64; 4]], breaks: &[f64], page_box: &[f64; 4]) -> Option<(f6
         let off = (x - (page_box[0] + w / 2.0)).abs();
         if !crossed && left >= 3 && right >= 3 && off < best {
             best = off;
-            gutter = Some((x, if across.is_empty() { vec![(f64::MIN, f64::MAX)] } else { long }));
+            // in the middle of the gap it is in, so a line that ends in a space doesn't reach over it
+            let from = lefts.iter().map(|b| b[2]).fold(f64::MIN, f64::max);
+            let to = rights.iter().map(|b| b[0]).fold(f64::MAX, f64::min);
+            gutter = Some(((from + to) / 2.0, if across.is_empty() { vec![(f64::MIN, f64::MAX)] } else { long }));
         }
         x += 2.0;
     }
@@ -1092,6 +1095,10 @@ pub fn columns(boxes: &[[f64; 4]], rules: &[[f64; 4]], page_box: &[f64; 4]) -> C
             x += 2.0;
         }
         if let Some((_, x)) = best {
+            // in the middle of the gap it is in, so a line that ends in a space doesn't reach over it
+            let left = here.iter().filter(|b| b[2] <= x).map(|b| b[2]).fold(f64::MIN, f64::max);
+            let right = here.iter().filter(|b| b[0] >= x).map(|b| b[0]).fold(f64::MAX, f64::min);
+            let x = (left + right) / 2.0;
             out.push(x);
             look.extend([(from, x), (x, to)]);
         }
@@ -1678,6 +1685,9 @@ mod tests {
         let c = columns(&three, &[], &page);
         assert_eq!(c.gutters.len(), 2, "{:?}", c.gutters);
         assert_eq!([three[0], three[40], three[80]].map(|b| c.of(&b)), [Some(0), Some(1), Some(2)]);
+        // a gutter is in the middle of its gap: a line that ends in a space, two points past the
+        // others, is still in its column
+        assert_eq!([[36.0, 300.0, 208.0, 309.0], [221.0, 300.0, 393.0, 309.0]].map(|b| c.of(&b)), [Some(0), Some(1)], "{:?}", c.gutters);
         // a form's rows, three of them with answers side by side, then a line across and two columns
         let form: Vec<[f64; 4]> = lines(36.0, 520.0, 700.0, 10).chain([500.0, 488.0, 476.0].into_iter().flat_map(|y| [[36.0, y, 120.0, y + 9.0], [200.0, y, 420.0, y + 9.0], [440.0, y, 480.0, y + 9.0]]))
             .chain(lines(36.0, 250.0, 400.0, 12)).chain(lines(320.0, 250.0, 400.0, 12)).collect();
