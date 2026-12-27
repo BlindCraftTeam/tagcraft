@@ -635,6 +635,10 @@ Automatically** (also on the Content tab) gives every untagged text a tag:
 - each field line of a form (a label ending in a colon, or a line of underscores) becomes a
   paragraph of its own, the rows of a form with a line drawn between them are kept apart, and
   the blank writing lines become artifacts;
+- a **form drawn in boxes** is read a box at a time, and in a box each question, each numbered row
+  and the words beside each box to tick become a paragraph of their own, as does each label that
+  stands over its own field. Choices between two braces are read after the line they belong to,
+  and the braces become artifacts;
 - words a program wrote in pieces are kept whole;
 - a **list** becomes an L tag with its items (LI), each with its bullet or number (Lbl) and its
   text (LBody). Bullets, and numbers or letters that follow on from each other, start an item;

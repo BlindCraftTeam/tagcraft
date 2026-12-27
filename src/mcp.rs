@@ -111,9 +111,9 @@ fn entry_line(d: &PdfDoc, l: &crate::contentlist::Listing, e: &crate::contentlis
                 s.push_str(&format!("\"{}\"", short(&e.text, 160)));
             }
             let mut look = vec![];
-            if e.size >= l.hints.body * 1.15 {
+            if e.size >= l.hints.body_of(e.page) * 1.15 {
                 look.push("large".to_string());
-            } else if e.size > 0.0 && e.size <= l.hints.body * 0.85 {
+            } else if e.size > 0.0 && e.size <= l.hints.body_of(e.page) * 0.85 {
                 look.push("small".to_string());
             }
             if e.bold {

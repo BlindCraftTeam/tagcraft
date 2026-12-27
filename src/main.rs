@@ -6,6 +6,7 @@
 
 mod app;
 mod autotag;
+mod boxes;
 mod check_captions;
 mod checks;
 mod checktree;

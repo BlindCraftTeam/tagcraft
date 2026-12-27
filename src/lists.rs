@@ -128,7 +128,7 @@ impl Marker {
 #[derive(Clone, Debug, Default)]
 pub struct Line {
     /// The page's column it is in.
-    pub column: u8,
+    pub column: u16,
     pub top: f64,
     pub bottom: f64,
     pub x0: f64,

@@ -6,7 +6,9 @@
 //! text a heading (H1, H2, H3 by size), and page numbers, running headers and footers and text
 //! set sideways in the margin an artifact. Tables become Table tags with their header cells:
 //! those drawn with ruled lines (see `ruled`) and those whose text alone shows rows and columns
-//! (`find_tables`), but not a form's grid. Lines with bullets or with numbers that follow each
+//! (`find_tables`), but not a form's grid. A form is read a box at a time (see `boxes`), and in a
+//! box the words beside each box to tick, each label over a place of its own and each numbered row
+//! are paragraphs of their own (see `come_apart`). Lines with bullets or with numbers that follow each
 //! other become lists (see `lists`), and links go in Link tags with their text. Untagged text
 //! that is only blank space (filler such as the lines of a form) becomes an artifact too.
 //! Pictures and drawings (charts, with the words in them) are left to be tagged as figures.
@@ -27,7 +29,7 @@ struct Piece {
     /// What the Content list suggests for the entry it is in.
     hint: Option<Suggest>,
     /// Its column: 0 across the page (or no columns), 1 left, 2 right.
-    col: u8,
+    col: u16,
     bbox: [f64; 4],
     size: f64,
     blank: bool,
@@ -56,13 +58,18 @@ impl Piece {
 struct Line {
     /// Its place in reading order.
     id: usize,
-    col: u8,
+    /// Its column, and the form's box it is in (see `lines_of`): lines with the same one are read
+    /// one after another.
+    col: u16,
     /// A part of a line with wide gaps in it (a table's row): read on its own, never joined.
     cell: bool,
     /// A table's cell: its table, row and column on the page.
     table: Option<(usize, usize, usize)>,
     /// Holds the place of a table drawn with lines, until its cells take it.
     holds: Option<usize>,
+    /// On a page to fill in, a part of a line that stands apart from the rest of it (the words
+    /// beside a box to tick, or text set at another height), and whether a box comes before it.
+    apart: Option<bool>,
     /// In a list: the list, the item, and whether it is the item's bullet or number.
     list: Option<(usize, usize, bool)>,
     pieces: Vec<Piece>,
@@ -72,8 +79,8 @@ struct Line {
 }
 
 impl Line {
-    fn new(col: u8, top: f64, bottom: f64, size: f64, pieces: Vec<Piece>) -> Line {
-        Line { id: 0, col, cell: false, table: None, holds: None, list: None, pieces, top, bottom, size }
+    fn new(col: u16, top: f64, bottom: f64, size: f64, pieces: Vec<Piece>) -> Line {
+        Line { id: 0, col, cell: false, table: None, holds: None, apart: None, list: None, pieces, top, bottom, size }
     }
 }
 
@@ -97,6 +104,18 @@ impl Grid {
         if r < self.heads || (self.row_heads && c == 0) { "TH" } else { "TD" }
     }
 }
+
+/// Whether a page is a form (it has boxes, or something to fill in), and the `Line::col` of the
+/// boxes that stand beside another.
+struct Form {
+    form: bool,
+    beside: std::collections::HashSet<u16>,
+    /// The boxes to tick, on a page that is filled in.
+    ticks: Vec<[f64; 4]>,
+}
+
+/// More than the columns a part of a page can have.
+const COLUMNS: usize = 16;
 
 /// The boxes of a page's links.
 fn link_boxes(d: &PdfDoc, page: usize) -> Vec<[f64; 4]> {
@@ -157,8 +176,9 @@ fn filled_in(list: &Listing, page: usize) -> Vec<[f64; 4]> {
 
 /// Untagged text pieces of a page, in reading order (top to bottom, left to right; on a page in
 /// two columns, the left column before the right between anything set across both), as lines; and the
-/// tables drawn with lines, their cells in place among the lines.
-fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> (Vec<Line>, Vec<Grid>) {
+/// tables drawn with lines, their cells in place among the lines; and what is known of it as a form.
+/// A form's boxes (see `boxes`) are read one after another, each as a page of its own.
+fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> (Vec<Line>, Vec<Grid>, Form) {
     let pb = list.boxes[page];
     let texts: Vec<&crate::contentlist::Entry> = list.pages[page].iter().filter(|e| e.what == crate::contentlist::What::Text).collect();
     // a drawing's words are its own (it is tagged as a Figure, with alternative text)
@@ -174,15 +194,32 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> (Vec<Line>, Vec<Grid>) {
         ruled.iter().position(|t| x >= t.bbox[0] - 4.0 && x <= t.bbox[2] + 4.0 && y >= t.bbox[1] && y <= t.bbox[3])
     };
     // a table counts as one box, so its cells don't pass for the page's columns
-    let boxes: Vec<[f64; 4]> = texts.iter().map(|e| e.bbox).filter(|b| in_table(b).is_none()).chain(ruled.iter().map(|t| t.bbox)).collect();
-    let columns = crate::contentlist::columns(&boxes, &d.content[page].rules, &pb);
+    let whole: Vec<[f64; 4]> = ruled.iter().map(|t| t.bbox).collect();
+    // something to fill in: fields, or a box to tick among the blanks of a form on paper (a line
+    // drawn under a formula can pass for one blank)
+    let fill = list.pages[page].iter().any(|e| e.field.is_some())
+        || blanks.len() >= 4 && list.pages[page].iter().any(|e| e.blank.as_ref().is_some_and(|b| b.kind == crate::forms::BlankKind::Box));
+    // a form's boxes, each read on its own; a part that stands beside no other can be set in columns
+    let parts = crate::boxes::boxes(&d.content[page], &whole, &drawn, fill);
+    let boxes: Vec<[f64; 4]> = texts.iter().map(|e| e.bbox).filter(|b| in_table(b).is_none()).chain(whole.iter().copied()).collect();
+    let columns: Vec<crate::contentlist::Columns> = parts.parts.iter().enumerate().map(|(k, p)| {
+        if p.beside {
+            return Default::default();
+        }
+        let here: Vec<[f64; 4]> = boxes.iter().filter(|b| parts.of(b) == k).copied().collect();
+        let columns = crate::contentlist::columns(&here, &d.content[page].rules, &pb);
+        // a form's few labels at the left and right are no columns of text
+        // and neither are the dots and numbers its rows end in
+        let few = |c: usize| here.iter().filter(|b| columns.of(b) == Some(c) && b[2] - b[0] > 0.2 * (pb[2] - pb[0])).count() < 6;
+        if fill && (0..=columns.gutters.len()).any(few) { Default::default() } else { columns }
+    }).collect();
     let links = link_boxes(d, page);
     let hints: std::collections::HashMap<usize, Suggest> = texts.iter().filter(|e| e.state.untagged()).flat_map(|e| {
         let s = list.suggest(e).0;
         e.items.iter().map(move |i| (*i, s))
     }).collect();
     // 1 and up, or 0 for what stands across them (all of it, on a page without columns)
-    let col_of = |b: &[f64; 4]| columns.of(b).map_or(0, |c| c as u8 + 1);
+    let col_of = |b: &[f64; 4]| columns[parts.of(b)].of(b).map_or(0, |c| c as u16 + 1);
     let mut pieces: Vec<Piece> = d.content[page]
         .items
         .iter()
@@ -218,6 +255,140 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> (Vec<Line>, Vec<Grid>) {
         cells.push(made);
         grids.push(Grid { rows: r.rows, columns: r.columns, heads: r.heads, row_heads: r.row_heads, spans: r.cells.iter().filter(|c| c.rows > 1 || c.columns > 1).map(|c| ((c.row, c.column), (c.rows, c.columns))).collect() });
     }
+    // what the Content list takes for an artifact (a page number, a running header or footer, a
+    // stamp set sideways) is a line of its own with nothing to read, and becomes an artifact
+    // (a short word beside words set sideways, taller than it is wide, is set sideways with them)
+    let turned: Vec<[f64; 4]> = pieces.iter().filter(|p| p.sideways()).map(|p| p.bbox).collect();
+    let with_them = |p: &Piece| {
+        let b = &p.bbox;
+        p.text.trim().chars().count() > 1 && b[3] - b[1] > 1.2 * (b[2] - b[0])
+            && turned.iter().any(|t| (t[0] - b[0]).abs() < 3.0 && (t[2] - b[2]).abs() < 3.0 && b[1] - t[3] < p.size && t[1] - b[3] < p.size)
+    };
+    let (sideways, pieces): (Vec<Piece>, Vec<Piece>) = pieces.into_iter().partition(|p| p.sideways() || with_them(p) || p.hint == Some(Suggest::Artifact));
+    let stamps: Vec<Line> = sideways.into_iter().map(|mut p| {
+        p.blank = true;
+        Line::new(u16::MAX, p.bbox[3], p.bbox[1], 0.0, vec![p])
+    }).collect();
+    // the boxes to tick
+    let ticks: Vec<[f64; 4]> = list.pages[page].iter()
+        .filter(|e| e.field.as_ref().is_some_and(|f| matches!(f.kind, crate::forms::FieldKind::Check | crate::forms::FieldKind::Radio)) || e.blank.as_ref().is_some_and(|b| b.kind == crate::forms::BlankKind::Box))
+        .map(|e| e.bbox).collect();
+    let holders = |part: usize| -> Vec<Line> {
+        ruled.iter().enumerate().filter(|(_, r)| parts.of(&r.bbox) == part)
+            .map(|(t, r)| Line { holds: Some(t), ..Line::new(col_of(&r.bbox), r.bbox[3], r.bbox[1], 0.0, vec![]) }).collect()
+    };
+    let mut by_part: Vec<Vec<Piece>> = vec![vec![]; parts.parts.len()];
+    for p in pieces {
+        by_part[parts.of(&p.bbox)].push(p);
+    }
+    let lines: Vec<Line> = by_part.into_iter().enumerate().flat_map(|(k, ps)| {
+        let mut lines = part_lines(ps, holders(k), columns[k].gutters.len(), fill.then_some((&ticks, &blanks)));
+        // a number of its own for each column of each part
+        lines.iter_mut().for_each(|l| l.col += (k * COLUMNS) as u16);
+        lines
+    }).collect();
+    let mut lines: Vec<Line> = lines.into_iter().flat_map(|l| match l.holds {
+        Some(t) => std::mem::take(&mut cells[t]),
+        None => vec![l],
+    }).collect();
+    lines.extend(stamps);
+    let beside = parts.parts.iter().enumerate().filter(|(_, p)| p.beside).map(|(k, _)| (k * COLUMNS) as u16).collect();
+    (lines, grids, Form { form: parts.any() || fill, beside, ticks: if fill { ticks } else { vec![] } })
+}
+
+/// Where a line's words start after a gap wider than their height, and where it starts itself.
+fn stretches_of(l: &Line) -> Vec<f64> {
+    let ink: Vec<&Piece> = l.pieces.iter().filter(|p| !p.blank && !p.leader()).collect();
+    ink.iter().take(1).map(|p| p.bbox[0]).chain(ink.windows(2).filter(|w| w[1].bbox[0] - w[0].bbox[2] > l.size.max(1.0)).map(|w| w[1].bbox[0])).collect()
+}
+
+/// Whether a box to tick stands beside a line.
+fn beside(l: &Line, t: &[f64; 4]) -> bool {
+    let (y, size) = ((t[1] + t[3]) / 2.0, l.size.max(1.0));
+    y > l.bottom - 0.3 * size && y < l.top + 0.3 * size
+}
+
+/// A form's line in the parts that stand apart in it: the words beside each box to tick ("Yes",
+/// "No"), text a gap away set at another height, which is a line of something else, and labels
+/// side by side that go on in the line below (`stacked`: where they start). `ticks` are the
+/// middles of the boxes beside the line, and whether the words of each start in it; `fields` the
+/// places to fill in: words over one of their own ("First name", "Last name") are its label.
+fn come_apart(l: Line, ticks: &[(f64, bool)], stacked: &[f64], fields: &[[f64; 4]]) -> Vec<Line> {
+    let mut parts: Vec<(bool, bool, Vec<Piece>)> = vec![(false, false, vec![])];
+    let mut last: Option<Piece> = None;
+    let base = |p: &Piece| p.bbox[1] + 0.21 * p.size;
+    // words over a place of their own to fill in, beside words over another
+    let over_its_own = |p: &Piece, q: &Piece, now: &[Piece], gap: f64, size: f64| {
+        let start = now.iter().find(|n| !n.blank).unwrap_or(q).bbox[0];
+        // (a box to tick can stand lower, and its words closer to the next)
+        let small = |f: &[f64; 4]| f[2] - f[0] < 16.0 && (f[2] - f[0] - f[3] + f[1]).abs() < 3.0;
+        let under: Vec<&[f64; 4]> = fields.iter().filter(|f| f[3] < l.bottom + 4.0 && f[3] > l.bottom - if small(f) { 2.2 } else { 1.2 } * size).collect();
+        under.iter().filter(|f| (f[0] - start).abs() < 5.0 && f[2] < p.bbox[0] + 5.0).any(|f| {
+            under.iter().any(|g| g[0] >= f[2] - 1.0 && (g[0] - p.bbox[0]).abs() < 5.0 && gap > if small(f) && small(g) { 0.05 } else { 0.2 } * size || g[0] >= f[2] - 1.0 && g[2] > p.bbox[0] && gap > 1.2 * size)
+        })
+    };
+    // a row's number, or a box's: "4c", "(a)", "2"
+    let number = |t: &str| {
+        let t = t.trim().trim_start_matches('(').trim_end_matches(')');
+        (1..=3).contains(&t.chars().count()) && (t.chars().any(|c| c.is_ascii_digit()) || t.chars().count() == 1) && t.chars().all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
+    };
+    for (k, p) in l.pieces.iter().cloned().enumerate() {
+        if !p.blank {
+            let tick = ticks.iter().find(|(x, _)| *x < p.bbox[0] + 1.0 && last.as_ref().is_none_or(|q| *x > q.bbox[2] - 1.0)).map(|t| t.1);
+            if let Some(q) = &last {
+                let size = p.size.min(q.size).max(1.0);
+                let gap = p.bbox[0] - q.bbox[2];
+                let dots = p.leader() || q.leader();
+                let now = &mut parts.last_mut().unwrap().2;
+                let only_number = number(&now.iter().map(|n| n.text.as_str()).collect::<String>());
+                // a row's number again at its end, after the box ("check here [ ] 35a")
+                let ends = number(&l.pieces[k..].iter().map(|n| n.text.as_str()).collect::<String>());
+                // the number before a box ("1 [ ] Line 3a") is its own
+                let k = now.iter().rposition(|n| !n.blank).unwrap_or(0);
+                let before = now[..k].iter().rev().find(|n| !n.blank);
+                let own = number(&now[k].text) && before.is_none_or(|b| now[k].bbox[0] - b.bbox[2] > 0.6 * size);
+                if let Some(first) = tick.filter(|_| !ends || own && !only_number) {
+                    if only_number {
+                        parts.last_mut().unwrap().0 = true;
+                    } else {
+                        let moved = if own { now.split_off(k) } else { vec![] };
+                        parts.push((first, true, moved));
+                    }
+                } else if only_number || dots || ends {
+                } else if gap > 3.5 * size || over_its_own(&p, q, now, gap, size) {
+                    parts.push((false, true, vec![]));
+                } else if (p.size - q.size).abs() > 0.8 && gap > 0.8 * size {
+                    parts.push((false, false, vec![]));
+                } else if (base(&p) - base(q)).abs() > 1.5 && gap > if q.size - p.size > 2.0 { 0.3 } else { 1.0 } * size {
+                    parts.push((false, false, vec![]));
+                } else if gap > 1.2 * size && (!ticks.is_empty() || stacked.iter().any(|x| (x - p.bbox[0]).abs() < 0.01)) {
+                    parts.push((false, true, vec![]));
+                }
+            } else if tick == Some(true) {
+                parts[0].0 = true;
+            }
+            last = Some(p.clone());
+        }
+        parts.last_mut().unwrap().2.push(p);
+    }
+    // the first part is at the height of the others, unless one of those has a height of its own
+    parts[0].1 = parts.iter().skip(1).all(|p| p.1);
+    if parts.len() == 1 {
+        return vec![Line { apart: parts[0].0.then_some(true), ..l }];
+    }
+    parts.into_iter().filter(|(_, _, ps)| !ps.is_empty()).map(|(tick, level, ps)| {
+        let ink = |k: usize, f: fn(f64, f64) -> f64, or: f64| ps.iter().filter(|p| !p.blank).map(|p| p.bbox[k]).reduce(f).unwrap_or(or);
+        // parts at one height keep the line's, and so their order
+        let top = if level { l.top } else { ink(3, f64::max, l.top) };
+        let size = ps.iter().filter(|p| !p.blank).map(|p| p.size).fold(0.0, f64::max);
+        Line { apart: Some(tick), ..Line::new(l.col, top, ink(1, f64::min, l.bottom), size, ps) }
+    }).collect()
+}
+
+/// The lines of a part of a page (a form's box, or all of the page), in reading order: `tables`
+/// hold the places of the tables drawn with lines in it, and `fill` are the boxes to tick and all the
+/// places to fill in, on a page that has them.
+fn part_lines(mut pieces: Vec<Piece>, tables: Vec<Line>, gutters: usize, fill: Option<(&Vec<[f64; 4]>, &Vec<[f64; 4]>)>) -> Vec<Line> {
     pieces.sort_by(|a, b| b.bbox[3].partial_cmp(&a.bbox[3]).unwrap_or(std::cmp::Ordering::Equal));
     // a piece at the height of one set across the columns is in that line
     let across: Vec<[f64; 4]> = pieces.iter().filter(|p| p.col == 0).map(|p| p.bbox).collect();
@@ -227,19 +398,32 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> (Vec<Line>, Vec<Grid>) {
             p.col = 0;
         }
     }
-    // what the Content list takes for an artifact (a page number, a running header or footer, a
-    // stamp set sideways) is a line of its own with nothing to read, and becomes an artifact
-    let (sideways, pieces): (Vec<Piece>, Vec<Piece>) = pieces.into_iter().partition(|p| p.sideways() || p.hint == Some(Suggest::Artifact));
-    let stamps: Vec<Line> = sideways.into_iter().map(|mut p| {
-        p.blank = true;
-        Line::new(u8::MAX, p.bbox[3], p.bbox[1], 0.0, vec![p])
-    }).collect();
     let mut lines: Vec<Line> = vec![];
-    for p in pieces {
+    // what stands between two braces ("Enter: { ... }") is read after the line it belongs to
+    let choices: Vec<[f64; 4]> = if fill.is_none() { vec![] } else {
+        pieces.iter().filter(|p| p.text.trim() == "{").filter_map(|a| {
+            let b = pieces.iter().filter(|b| b.text.trim() == "}" && b.bbox[0] > a.bbox[2] && (b.bbox[1] - a.bbox[1]).abs() < 4.0).min_by(|x, y| x.bbox[0].total_cmp(&y.bbox[0]))?;
+            // (the sign's box reaches over the rows above and below it)
+            let h = a.bbox[3] - a.bbox[1];
+            Some([a.bbox[2] - 1.0, a.bbox[1] + 0.05 * h, b.bbox[0] + 1.0, a.bbox[3] - 0.12 * h])
+        }).collect()
+    };
+    let level = |c: &[f64; 4], b: &[f64; 4]| (b[1] + b[3]) / 2.0 > c[1] && (b[1] + b[3]) / 2.0 < c[3];
+    let choice = |b: &[f64; 4]| choices.iter().position(|c| level(c, b) && b[0] >= c[0] && b[2] <= c[2]);
+    // a brace beside several lines of a form only ties them together
+    let brace = |p: &Piece| fill.is_some() && matches!(p.text.trim(), "{" | "}");
+    for mut p in pieces {
+        if brace(&p) {
+            p.blank = true;
+            lines.push(Line::new(p.col, p.bbox[3], p.bbox[1], 0.0, vec![p]));
+            continue;
+        }
+        // large text beside two lines of small text doesn't make them one
+        let over = |l: &Line| fill.is_some() && !p.blank && l.pieces.iter().any(|q| !q.blank && q.bbox[2].min(p.bbox[2]) - q.bbox[0].max(p.bbox[0]) > 3.0);
         // the same line: the pieces overlap by at least half the smaller height
         let h = p.bbox[3] - p.bbox[1];
         let found = lines.iter_mut().find(|l| {
-            l.col == p.col && {
+            l.col == p.col && !l.pieces.iter().any(brace) && !over(l) && choice(&l.pieces[0].bbox) == choice(&p.bbox) && {
             let overlap = p.bbox[3].min(l.top) - p.bbox[1].max(l.bottom);
             overlap > 0.5 * h.min(l.top - l.bottom).max(0.1)
             }
@@ -261,6 +445,12 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> (Vec<Line>, Vec<Grid>) {
     }
     for l in lines.iter_mut() {
         l.pieces.sort_by(|a, b| a.bbox[0].partial_cmp(&b.bbox[0]).unwrap_or(std::cmp::Ordering::Equal));
+    }
+    for l in lines.iter_mut().filter(|l| l.pieces.iter().any(|p| !p.blank)) {
+        let b = [l.pieces[0].bbox[0], l.bottom, l.pieces[0].bbox[2], l.top];
+        if let (None, Some(c)) = (choice(&l.pieces[0].bbox), choices.iter().find(|c| level(c, &b))) {
+            l.top = l.top.max(c[3] + 0.5);
+        }
     }
     // a table's row is split into its cells, so each is read on its own: before a stretch of
     // text that comes after a gap wider than a letter's height and lines up (at its left, its
@@ -335,10 +525,33 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> (Vec<Line>, Vec<Grid>) {
             split.push(Line { cell, ..Line::new(l.col, l.top, l.bottom, size, ps) });
         }
     }
-    let mut lines = split;
-    lines.extend(ruled.iter().enumerate().map(|(t, r)| Line { holds: Some(t), ..Line::new(col_of(&r.bbox), r.bbox[3], r.bbox[1], 0.0, vec![]) }));
+    let mut lines = match fill {
+        Some((ticks, fields)) => {
+            // each box to tick, and the line its words start in: the first it stands beside
+            let starts: Vec<Option<usize>> = ticks.iter().map(|t| {
+                split.iter().enumerate().filter(|(_, l)| beside(l, t) && l.pieces.iter().any(|p| !p.blank && p.bbox[0] > (t[0] + t[2]) / 2.0 && p.bbox[0] - t[2] < 2.0 * l.size))
+                    .max_by(|a, b| a.1.top.total_cmp(&b.1.top)).map(|(k, _)| k)
+            }).collect();
+            // labels of two lines side by side ("Designee's / name", "Phone / no.")
+            let runs: Vec<Vec<f64>> = split.iter().map(stretches_of).collect();
+            let stacked: Vec<Vec<f64>> = split.iter().enumerate().map(|(k, l)| {
+                let pairs = |o: usize| runs[k].iter().filter(|x| runs[o].iter().any(|y| (*x - y).abs() < 1.5)).copied().collect::<Vec<f64>>();
+                (0..split.len()).filter(|o| *o != k && split[*o].col == l.col && (split[*o].bottom - l.bottom).abs() < 1.35 * l.size && (split[*o].size - l.size).abs() < 0.6)
+                    .map(pairs).filter(|v| v.len() >= 2).flatten().collect()
+            }).collect();
+            split.into_iter().enumerate().flat_map(|(k, l)| {
+                if l.cell {
+                    return vec![l];
+                }
+                let here: Vec<(f64, bool)> = ticks.iter().zip(&starts).filter(|(t, _)| beside(&l, t)).map(|(t, s)| ((t[0] + t[2]) / 2.0, *s == Some(k))).collect();
+                come_apart(l, &here, &stacked[k], fields)
+            }).collect()
+        }
+        None => split,
+    };
+    lines.extend(tables);
     lines.sort_by(|a, b| b.top.partial_cmp(&a.top).unwrap_or(std::cmp::Ordering::Equal));
-    if !columns.gutters.is_empty() {
+    if gutters > 0 {
         // bands between lines set across the columns: each column from the left, then the line
         // across
         let mut out: Vec<Line> = Vec::with_capacity(lines.len());
@@ -346,7 +559,7 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> (Vec<Line>, Vec<Grid>) {
         loop {
             let wide = rest.iter().position(|l| l.col == 0);
             let floor = wide.map(|w| rest[w].top).unwrap_or(f64::MIN);
-            for side in 1..=columns.gutters.len() as u8 + 1 {
+            for side in 1..=gutters as u16 + 1 {
                 let (band, keep): (Vec<Line>, Vec<Line>) = rest.into_iter().partition(|l| l.col == side && l.top > floor);
                 out.extend(band);
                 rest = keep;
@@ -361,12 +574,7 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> (Vec<Line>, Vec<Grid>) {
         }
         lines = out;
     }
-    let mut lines: Vec<Line> = lines.into_iter().flat_map(|l| match l.holds {
-        Some(t) => std::mem::take(&mut cells[t]),
-        None => vec![l],
-    }).collect();
-    lines.extend(stamps);
-    (lines, grids)
+    lines
 }
 
 /// Gives new headings levels that follow one another: the first is H1, and a smaller heading is
@@ -411,6 +619,27 @@ impl Line {
         let t = t.trim();
         t.contains("__") || t.ends_with(':') || self.pieces.iter().any(|p| p.filler())
     }
+    /// A numbered row of a form ("1a   Total amount from ...", "b   Enter ..."): its number, then a gap wider than
+    /// between words.
+    fn numbered_row(&self) -> bool {
+        let ink: Vec<&Piece> = self.pieces.iter().filter(|p| !p.blank).collect();
+        let mut read = String::new();
+        ink.windows(2).any(|w| {
+            read.extend(w[0].text.chars().filter(|c| !c.is_whitespace()));
+            let letters = read.trim_start_matches(|c: char| c.is_ascii_digit());
+            let digits = read.len() - letters.len();
+            let number = (1..=2).contains(&digits) && letters.is_empty() || digits <= 2 && letters.len() == 1 && letters.starts_with(|c: char| c.is_ascii_lowercase());
+            number
+                && w[1].bbox[0] - w[0].bbox[2] > 0.6 * self.size.max(1.0)
+        })
+    }
+    /// Ends the sentence the line above began, though it is a label itself ("enter the name of /
+    /// the person here:").
+    fn ends(&self, above: &Line) -> bool {
+        let (t, a) = (self.text(), above.text());
+        let wide = above.pieces.iter().map(|p| p.bbox[2]).fold(f64::MIN, f64::max) - above.pieces.iter().map(|p| p.bbox[0]).fold(f64::MAX, f64::min);
+        !t.contains("__") && !a.trim_end().ends_with(['.', ':', '?', '!']) && (t.trim_start().starts_with(|c: char| c.is_lowercase() || c == '(') || wide > 200.0)
+    }
     /// A field line of a form (underscores or a label ending in a colon): a paragraph of its own.
     fn field_line(&self) -> bool {
         let t = self.text();
@@ -451,7 +680,7 @@ fn span(ops: &[Operation], op: usize) -> (usize, usize) {
 /// words. Its first row is column headers unless it holds numbers and isn't bold. A run that is
 /// no table has each line's parts put back together, to be read as prose. Returns the lines
 /// (each cell a line of its own, `table` set); the tables are added to `tables`.
-fn find_tables(d: &PdfDoc, page: usize, taken: &[[f64; 4]], lines: Vec<Line>, tables: &mut Vec<Grid>) -> Vec<Line> {
+fn find_tables(d: &PdfDoc, page: usize, ticks: &[[f64; 4]], taken: &[[f64; 4]], lines: Vec<Line>, tables: &mut Vec<Grid>) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::with_capacity(lines.len());
     let n = lines.len();
     let mut k = 0;
@@ -515,7 +744,11 @@ fn find_tables(d: &PdfDoc, page: usize, taken: &[[f64; 4]], lines: Vec<Line>, ta
                         _ => whole.push(Line { cell: false, ..l }),
                     }
                 }
-                out.extend(whole);
+                // (choices in a row stay apart, each beside its box)
+                out.extend(whole.into_iter().flat_map(|l| {
+                    let here: Vec<(f64, bool)> = ticks.iter().filter(|t| beside(&l, t)).map(|t| ((t[0] + t[2]) / 2.0, true)).collect();
+                    if here.is_empty() { vec![l] } else { come_apart(l, &here, &[], &[]) }
+                }));
             }
         }
         k = end + 1;
@@ -524,8 +757,9 @@ fn find_tables(d: &PdfDoc, page: usize, taken: &[[f64; 4]], lines: Vec<Line>, ta
 }
 
 /// A page's lists, among its lines in reading order (see `lists::find`): each item's bullet or
-/// number becomes a line of its own, and `list` says which list and item a line is in.
-fn find_lists(d: &PdfDoc, page: usize, lines: Vec<Line>, carried: &[crate::lists::Marker]) -> (Vec<Line>, Vec<crate::lists::List>, Vec<crate::lists::Marker>) {
+/// number becomes a line of its own, and `list` says which list and item a line is in. On a form an
+/// asterisk marks what has to be filled in, and is no bullet. `body` is the page's body text size.
+fn find_lists(d: &PdfDoc, page: usize, form: bool, body: f64, lines: Vec<Line>, carried: &[crate::lists::Marker]) -> (Vec<Line>, Vec<crate::lists::List>, Vec<crate::lists::Marker>) {
     let ink = |l: &Line| l.pieces.iter().filter(|p| !p.blank).cloned().collect::<Vec<Piece>>();
     let (mut lines, blank): (Vec<Line>, Vec<Line>) = lines.into_iter().partition(|l| l.pieces.iter().any(|p| !p.blank));
     let seen: Vec<crate::lists::Line> = lines.iter().map(|l| {
@@ -535,19 +769,20 @@ fn find_lists(d: &PdfDoc, page: usize, lines: Vec<Line>, carried: &[crate::lists
         // the marker is a piece of its own: `split_marks` cut the text after it
         let label = ps.get(1).and_then(|body| {
             let t = ps[0].text.trim();
-            crate::lists::marker(t).filter(|m| m.len == t.len()).map(|m| (m, ps[0].bbox[2], body.bbox[0]))
+            crate::lists::marker(t).filter(|m| m.len == t.len() && !(form && t == "*")).map(|m| (m, ps[0].bbox[2], body.bbox[0]))
         });
-        let heading = ps.iter().any(|p| matches!(p.hint, Some(Suggest::Role(r)) if r.starts_with('H')));
+        // (the line itself is large: a suggestion is for all of an entry, a brace beside it too)
+        let heading = l.size >= body * 1.15 && ps.iter().any(|p| matches!(p.hint, Some(Suggest::Role(r)) if r.starts_with('H')));
         // a table of contents' lines ("1. Scope ..... 3") are its own kind of list
-        let contents = text.contains("....") || text.contains(". . .");
+        let contents = !form && text.contains("....") || !form && text.contains(". . .");
         crate::lists::Line {
             column: l.col,
             top: l.top,
             bottom: l.bottom,
             x0: ps[0].bbox[0],
             x1: ps[ps.len() - 1].bbox[2],
+            never: l.cell || heading || contents || text.contains("__") || (label.is_none() && l.pieces.iter().any(|p| p.filler())),
             label,
-            never: l.cell || heading || contents || text.contains("__") || l.pieces.iter().any(|p| p.filler()),
             bold: ps.iter().all(|p| d.content[page].items[p.item].bold),
             lower_start: text.starts_with(char::is_lowercase),
             starred: text.split_whitespace().skip(1).any(|w| w.starts_with('*')),
@@ -650,7 +885,7 @@ fn table_cells(d: &PdfDoc, page: usize, taken: &[[f64; 4]], head: Option<&Line>,
     // a table's first row is nearly always its headers: unless it holds numbers itself (and
     // isn't bold), as a table whose headers run down its first column does
     let header = bold(&cells[0]) || !numbers(&cells[0]);
-    let row_lines: Vec<(f64, f64, f64, u8)> = head.iter().map(|h| (h.top, h.bottom, h.size, h.col)).chain(rows.iter().map(|r| (r[0].top, r[0].bottom, r[0].size, r[0].col))).collect();
+    let row_lines: Vec<(f64, f64, f64, u16)> = head.iter().map(|h| (h.top, h.bottom, h.size, h.col)).chain(rows.iter().map(|r| (r[0].top, r[0].bottom, r[0].size, r[0].col))).collect();
     let mut made: Vec<Line> = vec![];
     for (ri, r) in cells.iter().enumerate() {
         for (ci, c) in r.iter().enumerate() {
@@ -700,9 +935,12 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
     crate::tools::unmark_lost_text(d);
     // text one operator draws across a wide gap (a table's columns, as LaTeX writes them) is
     // cut there first, so each side is a piece of its own; what the pages show doesn't change
+    let fields = crate::forms::fields(d);
     for page in 0..d.pages.len() {
         let untagged: std::collections::HashSet<usize> = d.content[page].items.iter().enumerate().filter(|(_, it)| it.mcid.is_none() && !it.in_artifact).map(|(i, _)| i).collect();
-        d.split_wide_text(page, Some(&untagged), 1000.0);
+        // (on a form at smaller gaps, where a box to tick can stand: "ARMY [ ] NAVY")
+        let has_fields = fields.get(page).is_some_and(|f| !f.is_empty());
+        d.split_wide_text(page, Some(&untagged), if has_fields { 500.0 } else { 1000.0 });
         // in a table drawn with lines, where columns can stand closer, at smaller gaps too (a
         // space between words is under 0.4)
         let free = |it: &crate::content::Item| it.kind == Kind::Text && it.mcid.is_none() && !it.in_artifact && it.ops.is_some();
@@ -714,8 +952,8 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
     }
     let list = Listing::new(d, false);
     let taken: Vec<Vec<[f64; 4]>> = (0..d.pages.len()).map(|p| filled_in(&list, p)).collect();
-    let all: Vec<(Vec<Line>, Vec<Grid>)> = (0..d.pages.len()).map(|p| lines_of(d, p, &list)).collect();
-    if all.iter().flat_map(|(l, _)| l).all(|l| l.pieces.iter().all(|p| p.blank)) {
+    let all: Vec<(Vec<Line>, Vec<Grid>, Form)> = (0..d.pages.len()).map(|p| lines_of(d, p, &list)).collect();
+    if all.iter().flat_map(|(l, ..)| l).all(|l| l.pieces.iter().all(|p| p.blank)) {
         return "There is no untagged text to tag.".into();
     }
     // the container for the new tags: the document's top tag, made when there is none
@@ -732,12 +970,12 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
     let mut made_lists = 0;
     // the lists the page before ended in: their last markers, and their tags
     let mut carried: (Vec<crate::lists::Marker>, Vec<lopdf::ObjectId>) = Default::default();
-    for (page, (lines, mut tables)) in all.into_iter().enumerate() {
+    for (page, (lines, mut tables, Form { form, beside, ticks })) in all.into_iter().enumerate() {
         if lines.is_empty() {
             continue;
         }
-        let lines = find_tables(d, page, &taken[page], lines, &mut tables);
-        let (lines, lists, markers) = find_lists(d, page, lines, &carried.0);
+        let lines = find_tables(d, page, &ticks, &taken[page], lines, &mut tables);
+        let (lines, lists, markers) = find_lists(d, page, form, list.hints.body_of(page), lines, &carried.0);
         let page_id = d.pages[page];
         let Ok(mut ops) = Content::decode(&d.doc.get_page_content(page_id)).map(|c| c.operations) else { continue };
         let mut next = d.content[page].declared.iter().filter(|(s, _)| s.is_none()).map(|(_, m)| *m).max().map(|m| m + 1).unwrap_or(0);
@@ -758,38 +996,89 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
             let back = next.is_some_and(|n| n.col == l.col && (edges(n).0 - margin).abs() < 2.0);
             back && start - margin > 0.5 * h && start - margin < 4.0 * h && p.text().trim_end().ends_with(['.', ':', '?', '!', ')', '\u{201d}'])
         };
+        // in a list's item on a form, the words beside a box to tick and the labels in a row are
+        // paragraphs of their own; the question they answer is the item's text
+        let own = |l: &Line| form && match l.apart {
+            Some(false) if !l.text().trim_start().starts_with(char::is_lowercase) => {
+                let row: Vec<&&Line> = written.iter().filter(|o| o.col == l.col && o.apart.is_some() && (o.top - l.top).abs() < 0.5).collect();
+                row.iter().any(|o| edges(o).0 < edges(l).0) || row.len() > 1 && row.iter().all(|o| o.apart == Some(false)) && l.text().trim_start().starts_with(char::is_uppercase)
+            }
+            // (a line that goes on under the item's text is not a box's words, though one is near)
+            Some(true) => !(l.text().trim_start().starts_with(char::is_lowercase)
+                && written.iter().any(|o| o.list == l.list && o.top > l.top && o.top - l.top < 1.6 * l.size && (-3.0..2.5 * l.size).contains(&(edges(o).0 - edges(l).0)))),
+            _ => false,
+        };
         // paragraphs: neighbouring lines of the same role and size, close together
         let mut paras: Vec<(&'static str, Vec<&Line>)> = vec![];
-        let mut prev: Option<&Line> = None;
+        let mut prev: Option<(&Line, usize)> = None;
         for (k, l) in written.iter().copied().enumerate() {
             // the line itself has to be large: a suggestion is for all of an entry, which can hold
             // small text set beside a heading
-            let large = l.size >= list.hints.body * 1.15;
+            let words = l.pieces.iter().filter(|p| p.text.chars().any(char::is_alphabetic)).map(|p| p.size).fold(0.0, f64::max);
+            let large = words >= list.hints.body_of(page) * 1.15;
             let heading = l.pieces.iter().find_map(|p| match p.hint {
                 Some(Suggest::Role(r)) if large && r.starts_with('H') => Some(r),
                 _ => None,
             });
             let role = if l.form_field() || l.text().trim().chars().count() > 120 { "P" } else { heading.unwrap_or("P") };
             let h = (l.top - l.bottom).max(1.0);
-            let joins = match (prev, paras.last()) {
-                // an item's text is one piece, however its lines are set
-                (Some(p), Some(_)) if l.list.is_some() || p.list.is_some() => l.list == p.list,
-                (Some(p), Some((r, _))) => *r == role && role == "P" && p.col == l.col && !p.cell && !l.cell && !l.field_line() && !p.field_line() && (p.bottom - l.top) < 0.8 * h && (p.bottom - l.top) > -0.5 * h && (p.size - l.size).abs() < 0.6 && !parted(p, l) && !set_in(p, l, written.get(k + 1)),
-                _ => false,
+            let near = |p: &Line| p.col == l.col && !p.cell && !l.cell && (p.bottom - l.top) < 0.8 * h && (p.bottom - l.top) > -0.5 * h && (p.size - l.size).abs() < 0.6 && !parted(p, l);
+            // a form's lines are set as close as its rows, so what goes on is looked at closer
+            let numbered = form && l.numbered_row();
+            // the words after a larger start ("Section 2. Employer Review: Employers must ...")
+            let goes_on = |p: &Line| form && p.col == l.col && !p.cell && !l.cell && (p.size - l.size).abs() < 1.6 && l.text().trim_start().starts_with(char::is_lowercase)
+                && p.bottom - l.bottom > 0.3 * l.size && !p.text().trim_end().ends_with('.') && !parted(p, l);
+            let close = |p: &Line| !form || p.bottom - l.bottom < 1.6 * l.size.max(1.0);
+            // (a full line of a sentence can end in a colon too: "for the rest of the year if you: / are ...")
+            let sentence = |p: &Line| form && p.text().trim().chars().count() > 60 && l.text().trim_start().starts_with(char::is_lowercase);
+            let label = |p: &Line| if form { p.field_line() && !sentence(p) || (l.field_line() && !l.ends(p)) } else { l.field_line() || p.field_line() };
+            // text that stands apart in its line goes on under its own start
+            let under = if l.list.is_some() || role != "P" || numbered || l.apart == Some(true) { None } else {
+                paras.iter().enumerate().rev().take(12).find(|(_, (r, ls))| {
+                    let q = ls[ls.len() - 1];
+                    *r == "P" && q.list.is_none() && (l.apart.is_some() || q.apart.is_some() || form && !q.text().trim_end().ends_with(['.', ';'])) && near(q) && close(q) && !q.text().trim_end().ends_with(':') && {
+                        // straight under it, or under the first line of a paragraph, which is set in
+                        let out = edges(q).0 - edges(l).0;
+                        out.abs() < 3.0 || ls.len() == 1 && out > 0.0 && out < 2.5 * l.size && l.text().trim_start().starts_with(char::is_lowercase)
+                    }
+                }).map(|(k, _)| k)
             };
-            if joins {
-                paras.last_mut().unwrap().1.push(l);
-            } else {
-                paras.push((match l.list {
-                    Some((_, _, true)) => "Lbl",
-                    Some(_) => "LBody",
-                    None => role,
-                }, vec![l]));
-            }
-            prev = Some(l);
+            let joins = match prev {
+                // an item's text is one piece, however its lines are set
+                Some((p, _)) if (l.list.is_some() || p.list.is_some()) && (l.list != p.list || own(l)) => None,
+                Some((p, at)) if l.list.is_some() => {
+                    let text = paras.iter().rposition(|(_, ls)| ls[0].list == l.list && !own(ls[0])).or_else(|| paras.iter().position(|(_, ls)| ls[0].list == l.list));
+                    let under = own(p) && (edges(l).0 - edges(p).0).abs() < 3.0 && text.is_some_and(|t| edges(l).0 - edges(paras[t].1[0]).0 > 3.0);
+                    if under { Some(at) } else { text }
+                }
+                _ if under.is_some() => under,
+                Some((p, at)) if form && role != "P" && paras[at].0 == role && (edges(l).0 - edges(p).0).abs() < 3.0 && near(p) && close(p) => Some(at),
+                // (a line set in under the words beside a box goes on with them)
+                Some((p, _)) if l.apart.is_some() || p.apart.is_some() && !(edges(l).0 > edges(p).0 - 3.0 && edges(l).0 < edges(p).0 + 4.0 * l.size) => None,
+                Some((p, at)) if paras[at].0 == role && role == "P" => ((near(p) || goes_on(p)) && close(p) && !label(p) && !numbered && !(set_in(p, l, written.get(k + 1)) && !(form && p.numbered_row()))).then_some(at),
+                // a heading in a form's box runs over as many lines as the box is narrow
+                Some((p, at)) if paras[at].0 == role && beside.contains(&l.col) => (near(p) && close(p)).then_some(at),
+                _ => None,
+            };
+            let at = match joins {
+                Some(at) => {
+                    paras[at].1.push(l);
+                    at
+                }
+                None => {
+                    paras.push((match l.list {
+                        Some((_, _, true)) => "Lbl",
+                        Some(_) => "LBody",
+                        None => role,
+                    }, vec![l]));
+                    paras.len() - 1
+                }
+            };
+            prev = Some((l, at));
         }
         // each paragraph's table cell, if it is one
         let item_of: Vec<Option<(usize, usize, bool)>> = paras.iter().map(|(_, ls)| ls[0].list).collect();
+        let own_of: Vec<bool> = paras.iter().map(|(_, ls)| own(ls[0])).collect();
         let cell_of: Vec<Option<(usize, usize, usize)>> = paras.iter().map(|(_, ls)| if ls.len() == 1 { ls[0].table } else { None }).collect();
         for (k, c) in cell_of.iter().enumerate() {
             if let Some((t, r, c)) = c {
@@ -825,6 +1114,12 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
             for l in ls {
                 let mut pieces: Vec<&Piece> = l.pieces.iter().collect();
                 pieces.sort_by_key(|p| p.op);
+                // as they are drawn, unless that goes back over the line ("Ste. Number Flr. Apt.")
+                let back = pieces.iter().filter(|p| !p.blank).collect::<Vec<_>>().windows(2).any(|w| w[1].bbox[2] < w[0].bbox[0] + 0.5);
+                let back = form && back && !pieces.iter().any(|p| p.text.chars().any(|c| ('\u{590}'..='\u{8ff}').contains(&c) || ('\u{fb1d}'..='\u{fefc}').contains(&c)));
+                if back {
+                    pieces.sort_by(|a, b| a.bbox[0].total_cmp(&b.bbox[0]));
+                }
                 let mut run: Option<(usize, usize)> = None;
                 let mut link = None;
                 let mut close = |run: &mut Option<(usize, usize)>, marks: &mut Vec<(usize, usize, Option<i64>)>, mcids: &mut Vec<i64>| {
@@ -835,7 +1130,7 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                     }
                 };
                 for p in pieces {
-                    let (s0, e0) = span_of(p.op);
+                    let (s0, e0) = if back { (p.op, p.op) } else { span_of(p.op) };
                     if p.filler() {
                         close(&mut run, &mut marks, &mut mcids);
                         marks.push((s0, e0, None));
@@ -994,10 +1289,11 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 };
                 let item = *items.entry((t, i)).or_insert_with(|| d.insert_inner(Some(list), InsertPos::Inside, "LI"));
                 let id = match bodies.get(&(t, i)).filter(|_| !label) {
+                    Some(b) if own_of[k] => d.insert_inner(Some(*b), InsertPos::Inside, "P"),
                     Some(b) => *b,
                     None => d.insert_inner(Some(item), InsertPos::Inside, role),
                 };
-                if !label {
+                if !label && !bodies.contains_key(&(t, i)) {
                     bodies.insert((t, i), id);
                 }
                 let mut kids = d.k_items(id);
@@ -1190,6 +1486,81 @@ mod tests {
             let text = if leaf { d.full_text(*i).split_whitespace().collect::<Vec<_>>().join(" ") } else { String::new() };
             format!("{}{} {text}", " ".repeat(n.depth.saturating_sub(1)), n.role()).trim_end().to_string()
         }).collect()
+    }
+
+    #[test]
+    fn a_forms_boxes_are_read_one_after_another() {
+        // a statement beside a question, line by line at different heights, in a box each; under
+        // them two labels in a row
+        let text = |x: i32, y: i32, t: &str| format!("BT /F1 10 Tf {x} {y} Td ({t}) Tj ET ");
+        let c = [
+            text(50, 700, "I am aware that the law"), text(50, 688, "provides for a fine for"), text(50, 676, "false statements."),
+            text(230, 698, "Check one of these to say who you are:"), text(230, 680, "I am a citizen of the country"),
+            "40 670 m 560 670 l S 40 640 m 560 640 l S 220 640 m 220 715 l S ".into(),
+            text(50, 655, "First name"), text(230, 655, "Last name"),
+        ].concat();
+        let t: Vec<(String, String)> = tagged(&c).into_iter().map(|(r, t)| (r, t.split_whitespace().collect::<Vec<_>>().join(" "))).collect();
+        let t: Vec<&str> = t.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(t, ["I am aware that the law provides for a fine for false statements.", "Check one of these to say who you are:", "I am a citizen of the country", "First name", "Last name"]);
+    }
+
+    /// A line of words at the places given, 10 points high.
+    fn words_at(words: &[(f64, &str)]) -> Line {
+        let pieces: Vec<Piece> = words.iter().enumerate().map(|(k, (x, t))| Piece { op: k, item: k, hint: None, col: 0, bbox: [*x, 100.0, x + 5.0 * t.len() as f64, 110.0], size: 10.0, blank: false, link: None, text: t.to_string() }).collect();
+        Line::new(0, 110.0, 100.0, 10.0, pieces)
+    }
+    fn apart(l: Line, ticks: &[(f64, bool)], fields: &[[f64; 4]]) -> Vec<String> {
+        come_apart(l, ticks, &[], fields).iter().map(|l| l.pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" ")).collect()
+    }
+
+    #[test]
+    fn the_words_beside_each_box_to_tick_stand_apart() {
+        let row = words_at(&[(50.0, "3c"), (70.0, "Check if"), (125.0, "1"), (145.0, "Line 3a"), (200.0, "2"), (220.0, "Line 3b")]);
+        assert_eq!(apart(row, &[(138.0, true), (213.0, true)], &[]), ["3c Check if", "1 Line 3a", "2 Line 3b"]);
+        // the row's number again after its box is no answer
+        let row = words_at(&[(50.0, "35a"), (75.0, "Check here"), (160.0, "35a")]);
+        assert_eq!(apart(row, &[(145.0, true)], &[]), ["35a Check here 35a"]);
+    }
+
+    #[test]
+    fn labels_over_their_own_fields_stand_apart() {
+        let labels = [(50.0, "City"), (74.0, "State")];
+        let fields = [[50.0, 80.0, 72.0, 98.0], [74.0, 80.0, 120.0, 98.0]];
+        assert_eq!(apart(words_at(&labels), &[], &fields), ["City", "State"]);
+        assert_eq!(apart(words_at(&labels), &[], &fields[..1]), ["City State"]);
+    }
+
+    #[test]
+    fn a_numbered_row_starts_with_its_number_and_a_gap() {
+        assert!(words_at(&[(50.0, "1"), (56.0, "a"), (80.0, "Total amount")]).numbered_row());
+        assert!(!words_at(&[(50.0, "20"), (62.0, "days")]).numbered_row());
+    }
+
+    #[test]
+    fn labels_with_their_boxes_under_them_stand_apart() {
+        let boxes = [[50.0, 84.0, 60.0, 94.0], [71.0, 84.0, 81.0, 94.0]];
+        assert_eq!(apart(words_at(&[(50.0, "Apt."), (71.0, "Ste.")]), &[], &boxes), ["Apt.", "Ste."]);
+        assert_eq!(apart(words_at(&[(50.0, "Apt."), (71.0, "Ste.")]), &[], &[]), ["Apt. Ste."]);
+    }
+
+    #[test]
+    fn an_items_answers_are_paragraphs_of_their_own() {
+        // "1. Are you working? / If No, go on.  [ ] Yes  [ ] No", then a second question like it
+        let text = |x: i32, y: i32, t: &str| format!("BT /F1 10 Tf {x} {y} Td ({t}) Tj ET ");
+        let mut c = String::new();
+        for (n, y) in [(1, 700), (2, 660)] {
+            c += &text(50, y, &format!("{n}. Are you working at the moment?"));
+            c += &text(61, y - 12, "If No, go on with the next.");
+            for (x, t) in [(400, "Yes"), (450, "No")] {
+                c += &format!("{} {} 10 10 re S ", x - 14, y - 14);
+                c += &text(x, y - 12, t);
+            }
+        }
+        let t: Vec<(String, String)> = tagged(&c).into_iter().filter(|(r, _)| !matches!(r.as_str(), "L" | "LI")).map(|(r, t)| (r, t.trim().to_string())).collect();
+        let t: Vec<(&str, &str)> = t.iter().map(|(r, t)| (r.as_str(), t.as_str())).collect();
+        // (the item's text holds its answers)
+        let body = "Are you working at the moment? If No, go on with the next. Yes No";
+        assert_eq!(t, [("Lbl", "1."), ("LBody", body), ("P", "Yes"), ("P", "No"), ("Lbl", "2."), ("LBody", body), ("P", "Yes"), ("P", "No")]);
     }
 
     #[test]

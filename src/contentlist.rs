@@ -688,7 +688,7 @@ pub fn state_words(d: &PdfDoc, st: State) -> String {
 /// What a screen reader says for an entry: its text first (that's what is looked for), then
 /// whether and how it's tagged, then how it looks and where it is.
 pub fn label(d: &PdfDoc, e: &Entry, hints: &Hints, page_box: &[f64; 4]) -> String {
-    let base = base_label(d, e, hints.body, page_box);
+    let base = base_label(d, e, hints.body_of(e.page), page_box);
     if e.blank.is_some() {
         return base;
     }
@@ -815,6 +815,9 @@ pub enum Suggest {
 /// (each such entry, by page and first item, to all its copies).
 pub struct Hints {
     pub body: f64,
+    /// The body size of each page whose own text is larger than the document's (a form set larger
+    /// than the pages of instructions after it).
+    larger: HashMap<usize, f64>,
     heads: Vec<f64>,
     repeats: HashMap<(usize, usize), Vec<(usize, usize)>>,
 }
@@ -849,8 +852,20 @@ fn vertical(e: &Entry) -> bool {
 }
 
 pub fn hints(pages: &[Vec<Entry>], boxes: &[[f64; 4]], body: f64) -> Hints {
+    let mut larger = HashMap::new();
+    for (p, es) in pages.iter().enumerate() {
+        let mut counts: HashMap<i64, usize> = HashMap::new();
+        for e in es.iter().filter(|e| e.what == What::Text && !vertical(e)) {
+            *counts.entry((e.size * 2.0).round() as i64).or_default() += e.text.chars().filter(|c| !c.is_whitespace()).count();
+        }
+        // a page with little text (a title page) says nothing
+        if let Some((s, _)) = counts.into_iter().max_by_key(|(s, n)| (*n, -*s)).filter(|(s, n)| *n >= 600 && *s as f64 / 2.0 > body) {
+            larger.insert(p, s as f64 / 2.0);
+        }
+    }
+    let body_of = |p: usize| larger.get(&p).copied().unwrap_or(body);
     // heading sizes: clearly above the body text (what the list calls "large")
-    let mut heads: Vec<f64> = pages.iter().flatten().filter(|e| e.what == What::Text && !vertical(e) && e.size >= body * 1.15).map(|e| (e.size * 2.0).round() / 2.0).collect();
+    let mut heads: Vec<f64> = pages.iter().flatten().filter(|e| e.what == What::Text && !vertical(e) && e.size >= body_of(e.page) * 1.15).map(|e| (e.size * 2.0).round() / 2.0).collect();
     heads.sort_by(|a, b| b.total_cmp(a));
     heads.dedup();
     // text near the top or bottom of a page, by its shape and place, to the pages it is on
@@ -879,10 +894,15 @@ pub fn hints(pages: &[Vec<Entry>], boxes: &[[f64; 4]], body: f64) -> Hints {
             }
         }
     }
-    Hints { body, heads, repeats }
+    Hints { body, larger, heads, repeats }
 }
 
 impl Hints {
+    /// The size of a page's body text.
+    pub fn body_of(&self, page: usize) -> f64 {
+        self.larger.get(&page).copied().unwrap_or(self.body)
+    }
+
     /// The copies of a repeated header or footer, this one included (none when it isn't one).
     pub fn repeats_of(&self, e: &Entry) -> &[(usize, usize)] {
         self.repeats.get(&(e.page, e.items[0])).map(|v| v.as_slice()).unwrap_or(&[])
@@ -908,7 +928,7 @@ impl Hints {
                     (Suggest::Artifact, "text set sideways in the margin".into())
                 } else if edge && page_number_like(&e.text) {
                     (Suggest::Artifact, "a page number".into())
-                } else if e.size >= self.body * 1.15 && has_word(&e.text) {
+                } else if e.size >= self.body_of(e.page) * 1.15 && has_word(&e.text) {
                     // as Tag Text Automatically: the largest size H1, the next H2, the rest H3
                     // (a numbered heading, "1. Introduction", is a heading, not a list item)
                     let rounded = (e.size * 2.0).round() / 2.0;
@@ -1083,10 +1103,31 @@ pub fn columns(boxes: &[[f64; 4]], rules: &[[f64; 4]], page_box: &[f64; 4]) -> C
 /// A page's entries top to bottom, column by column: a gap running down the middle part of
 /// the page, crossed by no narrower entry, splits it into columns (see `columns`); entries wider
 /// than a column (a title, a wide figure) start a new band, and inside a band the columns are read
-/// from left to right. Drawn lines and shapes stay at the end. Returns indices into `es`.
-pub fn visual_order(es: &[Entry], rules: &[[f64; 4]], page_box: &[f64; 4]) -> Vec<usize> {
+/// from left to right. A form's boxes are read one after another (see `boxes`), each as a page of
+/// its own. Drawn lines and shapes stay at the end. Returns indices into `es`.
+pub fn visual_order(es: &[Entry], rules: &[[f64; 4]], page_box: &[f64; 4], parts: &crate::boxes::Boxes) -> Vec<usize> {
     let (content, rest): (Vec<usize>, Vec<usize>) = (0..es.len()).partition(|i| !matches!(es[*i].what, What::Shapes(_)));
-    let columns = columns(&content.iter().map(|i| es[*i].bbox).collect::<Vec<_>>(), rules, page_box);
+    let mut out: Vec<usize> = vec![];
+    for k in 0..parts.parts.len() {
+        let here: Vec<usize> = content.iter().copied().filter(|i| parts.of(&es[*i].bbox) == k).collect();
+        out.extend(part_order(es, here, rules, page_box, parts.parts[k].beside));
+    }
+    out.extend(rest);
+    out
+}
+
+/// A page's boxes, when it is a form (see `boxes`).
+pub fn page_boxes(d: &PdfDoc, page: usize, es: &[Entry], page_box: &[f64; 4]) -> crate::boxes::Boxes {
+    let pc = &d.content[page];
+    let filled: Vec<[f64; 4]> = es.iter().filter(|e| e.field.is_some() || e.blank.is_some()).map(|e| e.bbox).collect();
+    let drawn: HashSet<usize> = drawings(pc, page_box).into_iter().flatten().collect();
+    let whole: Vec<[f64; 4]> = crate::ruled::tables(pc, |i, it| it.kind == Kind::Text && !drawn.contains(&i)).into_iter().map(|t| t.bbox)
+        .filter(|t| !filled.iter().any(|b| b[0] < t[2] && t[0] < b[2] && b[1] < t[3] && t[1] < b[3])).collect();
+    crate::boxes::boxes(pc, &whole, &drawn, es.iter().any(|e| e.field.is_some()))
+}
+
+fn part_order(es: &[Entry], content: Vec<usize>, rules: &[[f64; 4]], page_box: &[f64; 4], beside: bool) -> Vec<usize> {
+    let columns = if beside { Columns::default() } else { columns(&content.iter().map(|i| es[*i].bbox).collect::<Vec<_>>(), rules, page_box) };
     let top = |i: &usize| -es[*i].bbox[3];
     let by_top = |v: &mut Vec<usize>| v.sort_by(|a, b| top(a).total_cmp(&top(b)).then(es[*a].bbox[0].total_cmp(&es[*b].bbox[0])));
     // lines top to bottom (entries side by side form a line), left to right in a line; sorted in
@@ -1133,15 +1174,13 @@ pub fn visual_order(es: &[Entry], rules: &[[f64; 4]], page_box: &[f64; 4]) -> Ve
             out.extend(content.iter().copied().filter(|i| !placed[*i]));
         }
     }
-    out.extend(rest);
     out
 }
 
 /// How far the file's order is from the order on the page: the share of neighbouring entries
 /// (in the file's order) that go backwards in `visual_order`. Above a quarter, the page is
 /// drawn out of reading order.
-pub fn out_of_order(es: &[Entry], rules: &[[f64; 4]], page_box: &[f64; 4]) -> f64 {
-    let v = visual_order(es, rules, page_box);
+pub fn out_of_order(es: &[Entry], v: &[usize]) -> f64 {
     let mut rank = vec![0usize; es.len()];
     for (r, i) in v.iter().enumerate() {
         rank[*i] = r;
@@ -1238,8 +1277,8 @@ impl Listing {
         let pages = all_entries(d, &owners(d), shapes);
         let boxes: Vec<[f64; 4]> = (0..d.pages.len()).map(|p| page_box(d, p)).collect();
         let hints = hints(&pages, &boxes, body_size(d));
-        let visual = pages.iter().zip(&boxes).enumerate().map(|(p, (es, b))| visual_order(es, &d.content[p].rules, b)).collect();
-        let scrambled = pages.iter().zip(&boxes).enumerate().map(|(p, (es, b))| out_of_order(es, &d.content[p].rules, b) > 0.25).collect();
+        let visual: Vec<Vec<usize>> = pages.iter().zip(&boxes).enumerate().map(|(p, (es, b))| visual_order(es, &d.content[p].rules, b, &page_boxes(d, p, es, b))).collect();
+        let scrambled = pages.iter().zip(&visual).map(|(es, v)| out_of_order(es, v) > 0.25).collect();
         Listing { shapes, hints, pages, visual, scrambled, boxes }
     }
 
@@ -1506,7 +1545,7 @@ pub fn text(d: &PdfDoc) -> String {
     let l = Listing::new(d, false);
     let mut s = String::new();
     for (p, es) in l.pages.iter().enumerate() {
-        let off = out_of_order(es, &d.content[p].rules, &l.boxes[p]);
+        let off = out_of_order(es, &l.visual[p]);
         s.push_str(&format!("== page {}{}\n", p + 1, if off > 0.25 { format!(" (drawn out of reading order: {:.0}% of steps go backwards)", off * 100.0) } else { String::new() }));
         for e in es {
             s.push_str(&format!("  {}\n", label(d, e, &l.hints, &l.boxes[p])));
@@ -1624,9 +1663,9 @@ mod tests {
         let o = owners(&d);
         let es = page_entries(&d, 0, &o, false);
         let pb = page_box(&d, 0);
-        let order: Vec<String> = visual_order(&es, &[], &pb).into_iter().map(|i| es[i].text.clone()).collect();
+        let order: Vec<String> = visual_order(&es, &[], &pb, &page_boxes(&d, 0, &es, &pb)).into_iter().map(|i| es[i].text.clone()).collect();
         assert_eq!(order, vec!["A Title Across the Page", "Left 0", "Left 1", "Left 2", "Left 3", "Right 0", "Right 1", "Right 2", "Right 3"]);
-        assert!(out_of_order(&es, &[], &pb) > 0.25);
+        assert!(out_of_order(&es, &visual_order(&es, &[], &pb, &page_boxes(&d, 0, &es, &pb))) > 0.25);
     }
 
     #[test]
