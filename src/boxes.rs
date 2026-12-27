@@ -406,8 +406,8 @@ mod tests {
         let texts = [t(40.0, 150.0, "I declare that I am the person named on this form"), t(40.0, 74.0, "Sign"), t(40.0, 62.0, "Here"),
             t(70.0, 84.0, "Signature"), t(350.0, 84.0, "Date"), t(70.0, 58.0, "Title"), t(70.0, 37.0, "Spouse"), t(40.0, 20.0, "For the notice, see the next page of this form")];
         let rules = [[65.0, 95.0, 576.0, 95.5], [65.0, 69.0, 576.0, 69.5], [65.0, 48.0, 576.0, 48.5], [36.0, 32.0, 576.0, 32.5]];
-        let read: Vec<String> = read(&texts, &rules, true).concat();
-        assert_eq!(read, ["I declare that I am the person named on this form", "Sign", "Here", "Signature", "Date", "Title", "Spouse", "For the notice, see the next page of this form"]);
+        assert_eq!(read(&texts, &rules, true), [vec!["I declare that I am the person named on this form"], vec!["Sign", "Here"], vec!["Signature", "Date"], vec!["Title"], vec!["Spouse"],
+            vec!["For the notice, see the next page of this form"]]);
     }
 
     #[test]
