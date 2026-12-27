@@ -632,7 +632,8 @@ Automatically** (also on the Content tab) gives every untagged text a tag:
   sentence that goes on at the top of the next column stays in its paragraph;
 - text larger than the body text becomes a heading. A heading set on two or three lines is one
   heading; a whole sentence in larger letters stays a paragraph, and so does a form's name at the
-  foot of a page. The first heading is **H1**,
+  foot of a page. Where no text on the first page is larger, its first words are the title when
+  they are bold. The first heading is **H1**,
   and a smaller heading goes one level below the larger one it comes after, so no level is skipped. Page
   numbers, running headers and footers, and text set sideways in the margin become artifacts;
 - each field line of a form (a label ending in a colon, or a line of underscores) becomes a

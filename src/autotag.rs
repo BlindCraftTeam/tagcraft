@@ -1153,6 +1153,17 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 *role = "P";
             }
         }
+        // a first page with no larger text: its first words, when they are bold and not all of the page is,
+        // are the title
+        if page == 0 && !paras.iter().any(|(r, _)| r.starts_with('H')) && written.iter().any(|l| l.pieces.iter().any(|q| !q.blank && !q.bold && q.text.chars().any(char::is_alphabetic))) {
+            if let Some((role, ls)) = paras.first_mut().filter(|(r, ls)| *r == "P" && ls[0].list.is_none() && ls[0].table.is_none()) {
+                let text: String = ls.iter().map(|l| l.text()).collect::<Vec<_>>().join(" ");
+                let top = ls[0].top >= written.iter().map(|l| l.top).fold(f64::MIN, f64::max) - 3.0 * ls[0].size.max(1.0);
+                if top && ls.iter().all(|l| !l.form_field() && l.pieces.iter().filter(|q| !q.blank).all(|q| q.bold)) && text.split_whitespace().count() >= 2 && text.trim().chars().count() <= 120 {
+                    *role = "H1";
+                }
+            }
+        }
         // each paragraph's table cell, if it is one
         let item_of: Vec<Option<(usize, usize, bool)>> = paras.iter().map(|(_, ls)| ls[0].list).collect();
         let own_of: Vec<bool> = paras.iter().map(|(_, ls)| own(ls[0])).collect();
@@ -1563,6 +1574,15 @@ mod tests {
         assert_eq!(t.len(), 2, "{t:?}");
         assert!(t[1].1.starts_with("Line 3.") && t[1].1.ends_with("give its number."), "{t:?}");
         assert_eq!(tagged(&rows("F1")).len(), 1);
+    }
+
+    #[test]
+    fn bold_first_words_are_the_title_where_no_text_is_larger() {
+        let page = |font: &str| format!("BT /{font} 10 Tf 150 740 Td (Request for a Copy of a Paper) Tj ET \
+            BT /F1 10 Tf 50 700 Td (Fill in each line of this form and send it to the office.) Tj ET BT /F1 10 Tf 50 660 Td (Thank you for your request.) Tj ET ");
+        let roles = |c: &str| tagged(c).into_iter().map(|t| t.0).collect::<Vec<_>>();
+        assert_eq!(roles(&page("F2")), ["H1", "P", "P"]);
+        assert_eq!(roles(&page("F1")), ["P", "P", "P"]);
     }
 
     #[test]
