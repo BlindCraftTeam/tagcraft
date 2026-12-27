@@ -820,6 +820,9 @@ pub struct Hints {
     larger: HashMap<usize, f64>,
     heads: Vec<f64>,
     repeats: HashMap<(usize, usize), Vec<(usize, usize)>>,
+    /// The numbers at the ends of a form's rows: on a page with fields, level with words on
+    /// their left.
+    row_numbers: HashSet<(usize, usize)>,
 }
 
 const HEADS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
@@ -894,7 +897,13 @@ pub fn hints(pages: &[Vec<Entry>], boxes: &[[f64; 4]], body: f64) -> Hints {
             }
         }
     }
-    Hints { body, larger, heads, repeats }
+    let row_numbers = pages.iter().filter(|page| page.iter().any(|o| o.field.is_some())).flat_map(|page| {
+        page.iter().filter(|e| e.what == What::Text && page_number_like(&e.text) && e.text.chars().filter(|c| c.is_alphabetic()).count() <= 1).filter(|e| {
+            let y = (e.bbox[1] + e.bbox[3]) / 2.0;
+            page.iter().any(|o| o.what == What::Text && o.bbox[2] <= e.bbox[0] && o.bbox[1] < y && o.bbox[3] > y && o.text.chars().filter(|c| c.is_alphabetic()).count() > 3)
+        }).map(|e| (e.page, e.items[0]))
+    }).collect();
+    Hints { body, larger, heads, repeats, row_numbers }
 }
 
 impl Hints {
@@ -906,6 +915,12 @@ impl Hints {
     /// The copies of a repeated header or footer, this one included (none when it isn't one).
     pub fn repeats_of(&self, e: &Entry) -> &[(usize, usize)] {
         self.repeats.get(&(e.page, e.items[0])).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
+    /// A number at the end of a form's row ("8" after the row's words and dots), low or high on
+    /// the page.
+    fn row_number(&self, e: &Entry) -> bool {
+        self.row_numbers.contains(&(e.page, e.items[0]))
     }
 
     /// What an untagged entry looks like, and why: as Tag Text Automatically would see it.
@@ -926,7 +941,7 @@ impl Hints {
                     (Suggest::Artifact, format!("it repeats on {} pages", pages.len()))
                 } else if vertical(e) {
                     (Suggest::Artifact, "text set sideways in the margin".into())
-                } else if edge && page_number_like(&e.text) {
+                } else if edge && page_number_like(&e.text) && !self.row_number(e) {
                     (Suggest::Artifact, "a page number".into())
                 } else if e.size >= self.body_of(e.page) * 1.15 && has_word(&e.text) {
                     // as Tag Text Automatically: the largest size H1, the next H2, the rest H3
