@@ -140,14 +140,19 @@ pub fn tables(pc: &PageContent, usable: impl Fn(usize, &Item) -> bool) -> Vec<Ta
     for g in groups.iter().filter(|g| g.len() >= 2) {
         // stretches of the group where every gap between two lines holds a table's rows
         let mut run: Vec<Rule> = vec![g[0]];
+        // whether the rows before had a line down each side
+        let mut framed = false;
         for r in &g[1..] {
             let last = run[run.len() - 1];
             let band = Region::new(pc, &down, &[last, *r]);
-            if band.is_table_part(last.at - r.at) {
+            // what stands between two grids, with no line down its sides, is no row of either
+            if band.is_table_part(last.at - r.at) && (band.framed() || !framed) {
+                framed = band.framed();
                 run.push(*r);
             } else {
                 make(&run, &mut out);
                 run = vec![*r];
+                framed = false;
             }
         }
         make(&run, &mut out);
@@ -316,6 +321,27 @@ impl Region {
         Region { bbox, rules: rules.to_vec(), down, lines, atoms, items }
     }
 
+    /// A line down each of its sides, from its top to its bottom.
+    fn framed(&self) -> bool {
+        let side = |x: f64| self.down.iter().any(|v| (v.at - x).abs() < LITTLE && v.from <= self.bbox[1] + 1.0 && v.to >= self.bbox[3] - 1.0);
+        side(self.bbox[0]) && side(self.bbox[2])
+    }
+
+    /// Whether the lines down divide it into boxes that each have their own lines across, at
+    /// heights of their own: lists set side by side in one frame, not a table's rows.
+    fn lists_side_by_side(&self, part: &[Rule]) -> bool {
+        let high = self.bbox[3] - self.bbox[1];
+        let mut walls: Vec<f64> = self.down.iter().filter(|v| v.at > self.bbox[0] + 8.0 && v.at < self.bbox[2] - 8.0 && v.to.min(self.bbox[3]) - v.from.max(self.bbox[1]) > 0.85 * high).map(|v| v.at).collect();
+        walls.sort_by(f64::total_cmp);
+        let room = |r: &Rule| walls.iter().filter(|w| **w < (r.from + r.to) / 2.0).count();
+        let inside: Vec<Vec<f64>> = (0..=walls.len()).map(|k| part.iter().filter(|r| room(r) == k && walls.iter().all(|w| r.from > *w - LITTLE || r.to < *w + LITTLE)).map(|r| r.at).collect()).collect();
+        let full: Vec<&Vec<f64>> = inside.iter().filter(|v| v.len() >= 3).collect();
+        full.iter().enumerate().any(|(k, a)| full[k + 1..].iter().any(|b| {
+            let level = a.iter().filter(|y| b.iter().any(|o| (**y - *o).abs() < 2.0)).count();
+            level * 2 < a.len().min(b.len())
+        }))
+    }
+
     /// Lines down inside it, not only at its sides.
     fn walled(&self) -> bool {
         self.down.iter().any(|v| v.at > self.bbox[0] + 8.0 && v.at < self.bbox[2] - 8.0)
@@ -357,6 +383,9 @@ impl Region {
         }
         // lines across part of it (under a header that stands over several columns)
         let part: Vec<Rule> = across.iter().filter(|r| r.at < self.bbox[3] - 1.0 && r.at > self.bbox[1] + 1.0 && r.from > self.bbox[0] - LITTLE && r.to < self.bbox[2] + LITTLE && !self.rules.iter().any(|f| (f.at - r.at).abs() < 1.2)).copied().collect();
+        if self.lists_side_by_side(&part) {
+            return None;
+        }
         self.reach(&columns, &part);
         let (row_of, bands) = self.rows(&part, &columns);
         let rows = row_of.iter().max()? + 1;
@@ -387,6 +416,15 @@ impl Region {
         }
         for c in &mut cells {
             c.items.sort_unstable();
+        }
+        // numbers or bullets in a column of their own, each before its words, are a list with a
+        // line drawn after every item
+        let marks = |c: &Cell| {
+            let t: String = c.items.iter().map(|i| pc.items[*i].text.as_str()).collect();
+            crate::lists::marker(t.trim()).is_some_and(|m| m.len >= t.trim().len())
+        };
+        if columns.len() == 2 && cells.iter().filter(|c| c.column == 0).all(marks) && cells.iter().any(|c| c.column == 0) {
+            return None;
         }
         let filled = |r: usize| cells.iter().filter(|c| c.row == r).count();
         let long = self.atoms.iter().any(|a| words(&a.text) > 12);
@@ -615,7 +653,19 @@ impl Region {
             }).count();
             // (a line drawn under more than half of it has rows above and below)
             let halved = part.iter().any(|r| r.to - r.from > 0.5 * (self.bbox[2] - self.bbox[0]) && lines.iter().any(|l| self.lines[*l].bottom > r.at) && lines.iter().any(|l| self.lines[*l].top < r.at));
-            if apart >= 3 && !halved {
+            // a cell's one line set halfway down the lines of the cell beside it, level with none
+            // of them, is no row of its own
+            let middle = |l: usize| (self.lines[l].top + self.lines[l].bottom) / 2.0;
+            let in_column = |c: usize| lines.iter().copied().filter(|l| at(*l, c).is_some()).collect::<Vec<usize>>();
+            let halfway = lines.len() >= 3 && !halved && lines.iter().all(|l| self.atoms.iter().filter(|a| a.line == *l).all(|a| a.columns.0 == a.columns.1)) && (0..columns.len()).any(|c| {
+                let block = in_column(c);
+                block.len() >= 2 && block.len() + 1 == lines.len() && lines.iter().filter(|l| !block.contains(l)).all(|l| {
+                    let size = self.lines[*l].size.max(1.0);
+                    let centre = (self.lines[block[0]].top + self.lines[block[block.len() - 1]].bottom) / 2.0;
+                    (middle(*l) - centre).abs() < 0.6 * size && block.iter().all(|o| (middle(*o) - middle(*l)).abs() > 0.25 * size)
+                })
+            });
+            if apart >= 3 && !halved || halfway {
                 out.insert(*b);
             }
         }
@@ -785,6 +835,50 @@ mod tests {
         assert_eq!(found(&prose), Vec::<Vec<String>>::new());
         let sign = across(700) + &at("F2", 50, 688, "Sign") + &at("F1", 120, 688, "Signature of") + &at("F2", 50, 676, "Here") + &at("F1", 120, 676, "U.S. person") + &at("F1", 330, 676, "Date") + &across(670);
         assert_eq!(found(&sign), Vec::<Vec<String>>::new());
+    }
+
+    fn down(x: i32, from: i32, to: i32) -> String {
+        format!("{x} {from} m {x} {to} l S ")
+    }
+
+    #[test]
+    fn two_grids_with_a_title_between_them_are_two_tables() {
+        // a grid of two rows whose second cell has four lines beside one line set halfway down
+        // them; a title with no line down its sides; a second grid
+        let c = [
+            across(700), at("F2", 60, 688, "Mail to"), at("F2", 260, 688, "Online"), across(684),
+            at("F1", 60, 672, "Department"), at("F1", 60, 660, "Intake Center"), at("F1", 60, 648, "PO Box 4444"), at("F1", 60, 636, "Janesville"), at("F1", 260, 654, "www.example.org"), across(630),
+            down(50, 630, 700), down(240, 630, 700), down(400, 630, 700),
+            at("F2", 50, 612, "Common forms:"),
+            across(600), at("F2", 60, 588, "If you claim"), at("F2", 160, 588, "See the form"), across(584),
+            at("F1", 60, 572, "Housing"), at("F1", 160, 572, "Form 26"), across(568),
+            at("F1", 60, 556, "Dependents"), at("F1", 160, 556, "Form 21"), across(552),
+            down(50, 552, 600), down(150, 552, 600), down(400, 552, 600),
+        ].concat();
+        assert_eq!(found(&c), [
+            vec!["*Mail to; *Online", "Department Intake Center PO Box 4444 Janesville; www.example.org"],
+            vec!["*If you claim; *See the form", "Housing; Form 26", "Dependents; Form 21"],
+        ]);
+    }
+
+    #[test]
+    fn a_numbered_list_with_a_line_after_every_item_is_no_table() {
+        let c = [across(700), at("F1", 56, 688, "3."), at("F1", 70, 688, "School card with a photograph"), across(684),
+            at("F1", 56, 672, "4."), at("F1", 70, 672, "Voter's registration card"), across(668),
+            at("F1", 56, 656, "5."), at("F1", 70, 656, "Military card or draft record"), across(652), down(50, 652, 700), down(400, 652, 700)].concat();
+        assert!(found(&c).is_empty(), "{:?}", found(&c));
+    }
+
+    #[test]
+    fn lists_side_by_side_in_one_frame_are_no_table() {
+        // two boxes with a line down between them, each with its own lines across at its own heights
+        let left = |y: i32| format!("50 {y} m 220 {y} l S ");
+        let right = |y: i32| format!("220 {y} m 400 {y} l S ");
+        let c = [across(700), at("F2", 60, 688, "List A"), at("F2", 230, 688, "List B"), across(684),
+            at("F1", 60, 672, "Passport"), left(668), at("F1", 60, 656, "Resident card"), left(652), at("F1", 60, 640, "Foreign passport"), left(636), at("F1", 60, 624, "Work document"),
+            at("F1", 230, 668, "Driver's license"), at("F1", 230, 656, "from a state"), right(650), at("F1", 230, 638, "School card"), right(632), at("F1", 230, 620, "Voter's card"), right(614), at("F1", 230, 602, "Military card"),
+            across(596), down(50, 596, 700), down(220, 596, 700), down(400, 596, 700)].concat();
+        assert!(found(&c).is_empty(), "{:?}", found(&c));
     }
 
     #[test]
