@@ -162,6 +162,22 @@ fn part(ts: &[&Text], across: &[Rule], down: &[Rule], fill: bool, me: Part, dept
             return;
         }
     }
+    // headings over boxes: a line down that ends at this part's foot divides the part under it,
+    // and the headings stand over its two sides (a joining word, "AND", can stand on the line)
+    if at.is_empty() {
+        let joins = |t: &&Text| t.text.chars().filter(|c| c.is_alphabetic()).count() <= 3;
+        at.extend(down.iter().filter(|r| r.at > area[0] && r.at < area[2] && (r.to - rect[1]).abs() < 2.0 && r.to - r.from > 50.0).find(|r| {
+            let (left, right): (Vec<&Text>, Vec<&Text>) = ts.iter().partition(|t| middle(t) < r.at);
+            ts.iter().filter(|t| t.bbox[0] < r.at - 1.5 && t.bbox[2] > r.at + 1.5).all(|t| joins(&t))
+                && left.iter().any(|t| !joins(t)) && right.iter().any(|t| !joins(t))
+                // (with a gap between them in every line: no sentence runs on over the line)
+                && rows(ts).iter().all(|row| {
+                    let end = row.iter().filter(|t| middle(t) < r.at).map(|t| t.bbox[2]).fold(f64::MIN, f64::max);
+                    let start = row.iter().filter(|t| middle(t) >= r.at).map(|t| t.bbox[0]).fold(f64::MAX, f64::min);
+                    end == f64::MIN || start == f64::MAX || start - end > row[0].bbox[3] - row[0].bbox[1]
+                })
+        }).map(|r| r.at));
+    }
     if at.is_empty() {
         out.push(me);
         return;
@@ -345,6 +361,18 @@ mod tests {
             t(40.0, 652.0, "Complete the steps that follow on only one of these forms, for the job that pays most.")];
         let parts = read(&texts, &[], true);
         assert_eq!((parts.len(), parts[0].len(), parts[1].len(), parts[2].len()), (3, 3, 3, 1));
+    }
+
+    #[test]
+    fn headings_stand_over_the_boxes_under_them() {
+        // a line across under two headings, and a line down from it between two lists
+        let texts = [t(60.0, 700.0, "List B"), t(60.0, 688.0, "Papers of identity"), t(160.0, 688.0, "AND"), t(200.0, 700.0, "List C"), t(200.0, 688.0, "Papers for work"),
+            t(60.0, 660.0, "A driver's license"), t(60.0, 640.0, "A school card"), t(190.0, 660.0, "A birth certificate"), t(190.0, 640.0, "A tribal paper")];
+        let rules = [[40.0, 680.0, 400.0, 680.5], [180.0, 620.0, 180.5, 680.0]];
+        assert_eq!(read(&texts, &rules, false), [vec!["List B", "Papers of identity", "AND"], vec!["List C", "Papers for work"], vec!["A driver's license", "A school card"], vec!["A birth certificate", "A tribal paper"]]);
+        // a sentence that runs on over where the line would be is left whole
+        let texts = [t(60.0, 700.0, "At the time you file your"), t(186.0, 700.0, "return, are you a citizen?"), t(60.0, 660.0, "Yes, I am"), t(190.0, 660.0, "No, I am not")];
+        assert_eq!(read(&texts, &rules, false).len(), 3);
     }
 
     #[test]
