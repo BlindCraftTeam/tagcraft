@@ -34,6 +34,8 @@ struct Piece {
     bbox: [f64; 4],
     size: f64,
     blank: bool,
+    /// Set in a bold font.
+    bold: bool,
     /// The link over it: its place among the page's links.
     link: Option<usize>,
     text: String,
@@ -226,7 +228,7 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> (Vec<Line>, Vec<Grid>, F
         .iter()
         .enumerate()
         .filter(|(i, it)| ours(*i, it))
-        .map(|(i, it)| Piece { link: link_at(&links, (it.bbox[0] + it.bbox[2]) / 2.0, (it.bbox[1] + it.bbox[3]) / 2.0), op: it.ops.unwrap().0, item: i, hint: hints.get(&i).copied(), col: col_of(&it.bbox), bbox: it.bbox, size: it.font_size, blank: it.text.chars().all(|c| c.is_whitespace() || c == '\u{a0}'), text: it.text.clone() })
+        .map(|(i, it)| Piece { link: link_at(&links, (it.bbox[0] + it.bbox[2]) / 2.0, (it.bbox[1] + it.bbox[3]) / 2.0), op: it.ops.unwrap().0, item: i, hint: hints.get(&i).copied(), col: col_of(&it.bbox), bbox: it.bbox, size: it.font_size, blank: it.text.chars().all(|c| c.is_whitespace() || c == '\u{a0}'), bold: it.bold, text: it.text.clone() })
         .collect();
     // the ruled tables' cells, each a line of its own
     let mut grids: Vec<Grid> = vec![];
@@ -1061,7 +1063,10 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
             // (a line can change its size after its first words: "... WAS / SUBMITTED (If known)")
             let sized = |p: &Line| (p.size - l.size).abs() < 0.6
                 || form && l.pieces.iter().find(|q| !q.blank).zip(p.pieces.iter().rfind(|q| !q.blank)).is_some_and(|(a, b)| (a.size - b.size).abs() < 0.6 && (p.size - l.size).abs() < 1.6);
-            let near = |p: &Line| p.col == l.col && !p.cell && !l.cell && (p.bottom - l.top) < 0.8 * h && (p.bottom - l.top) > -0.5 * h && sized(p) && !parted(p, l);
+            // (a large sign makes the line it starts taller: its words of this line's size, right over it)
+            let signed = |p: &Line| p.size > l.size + 1.6 && p.pieces.iter().any(|q| !q.blank && q.text.chars().filter(|c| c.is_alphabetic()).count() > 3 && (q.size - l.size).abs() < 0.6
+                && (q.bbox[1] - l.top) < 0.8 * h && (q.bbox[1] - l.top) > -0.5 * h && q.bbox[2] > edges(l).0);
+            let near = |p: &Line| p.col == l.col && !p.cell && !l.cell && ((p.bottom - l.top) < 0.8 * h && (p.bottom - l.top) > -0.5 * h && sized(p) || signed(p)) && !parted(p, l);
             // under the line before it: from the same edge, or both set in the middle
             let lined_up = |p: &Line| (edges(l).0 - edges(p).0).abs() < 3.0 || ((edges(l).0 + edges(l).1) - (edges(p).0 + edges(p).1)).abs() < 6.0;
             // the line before it has not ended its sentence, and this one goes on in small letters
@@ -1092,6 +1097,17 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
             // a sentence that goes on at the top of the next column
             let over = |p: &Line| p.col != l.col && !p.cell && !l.cell && sized(p) && l.top > p.top + 4.0 * l.size && edges(l).0 > edges(p).0 + 4.0 * l.size
                 && l.text().trim_start().starts_with(char::is_lowercase) && !p.text().trim_end().ends_with(['.', ':', '?', '!', ';']) && p.text().trim().chars().count() > 30;
+            // a paragraph's start in bold after the end of a sentence ("... of your return. Line 1b. Enter your ...")
+            let run_in = |p: &Line| {
+                let mut head = String::new();
+                let mut rest = false;
+                for q in l.pieces.iter().filter(|q| !q.blank) {
+                    if q.bold && !rest { head += &q.text } else { rest = true }
+                }
+                let head = head.trim();
+                rest && head.ends_with(['.', ':', '?']) && head.chars().filter(|c| c.is_alphabetic()).count() > 2 && head.starts_with(|c: char| c.is_uppercase())
+                    && p.pieces.iter().rfind(|q| !q.blank).is_some_and(|q| !q.bold) && p.text().trim_end().ends_with(['.', '?', '!', ')'])
+            };
             let joins = match prev {
                 Some((p, at)) if l.list.is_none() && l.apart.is_none() && p.apart.is_none() && role == "P" && matches!(paras[at].0, "P" | "LBody") && over(p) => Some(at),
                 // an item's text is one piece, however its lines are set
@@ -1106,6 +1122,7 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 Some((p, at)) if role != "P" && paras[at].0 == role && lined_up(p) && near(p) && close(p) && (form && (edges(l).0 - edges(p).0).abs() < 3.0 || !p.text().trim_end().ends_with(['.', ')', ':', '?', '!'])) => Some(at),
                 // (a line set in under the words beside a box goes on with them)
                 Some((p, _)) if l.apart.is_some() || p.apart.is_some() && !(edges(l).0 > edges(p).0 - 3.0 && edges(l).0 < edges(p).0 + 4.0 * l.size) => None,
+                Some((p, _)) if role == "P" && l.list.is_none() && run_in(p) => None,
                 Some((p, at)) if (paras[at].0 == role || paras[at].0 == "LBody" && p.list.is_none()) && role == "P" => ((near(p) || goes_on(p)) && close(p) && !label(p) && !numbered && !(set_in(p, l, written.get(k + 1)) && !(form && p.numbered_row()))).then_some(at),
                 // a heading in a form's box runs over as many lines as the box is narrow
                 Some((p, at)) if paras[at].0 == role && beside.contains(&l.col) => (near(p) && close(p)).then_some(at),
@@ -1538,6 +1555,17 @@ mod tests {
     }
 
     #[test]
+    fn a_bold_start_after_a_sentence_starts_a_paragraph() {
+        let rows = |font: &str| format!("BT /F1 10 Tf 50 700 Td (The first paragraph ends its sentence on this line.) Tj ET \
+            BT /{font} 10 Tf 50 688 Td (Line 3.) Tj ET BT /F1 10 Tf 90 688 Td (Enter the address that you have now.) Tj ET \
+            BT /F1 10 Tf 50 676 Td (If you use a box at the post office, give its number.) Tj ET ");
+        let t = tagged(&rows("F2"));
+        assert_eq!(t.len(), 2, "{t:?}");
+        assert!(t[1].1.starts_with("Line 3.") && t[1].1.ends_with("give its number."), "{t:?}");
+        assert_eq!(tagged(&rows("F1")).len(), 1);
+    }
+
+    #[test]
     fn a_line_set_in_after_a_sentence_starts_a_paragraph() {
         let rows = |x: [i32; 4]| ["The first paragraph has a line of words that runs on", "and it ends here.", "The second one starts set in from the margin and has", "a second line."].iter().zip(x).enumerate()
             .map(|(k, (t, x))| format!("BT /F1 10 Tf {x} {} Td ({t}) Tj ET ", 700 - 12 * k)).collect::<String>();
@@ -1616,7 +1644,7 @@ mod tests {
 
     /// A line of words at the places given, 10 points high.
     fn words_at(words: &[(f64, &str)]) -> Line {
-        let pieces: Vec<Piece> = words.iter().enumerate().map(|(k, (x, t))| Piece { op: k, item: k, hint: None, col: 0, bbox: [*x, 100.0, x + 5.0 * t.len() as f64, 110.0], size: 10.0, blank: false, link: None, text: t.to_string() }).collect();
+        let pieces: Vec<Piece> = words.iter().enumerate().map(|(k, (x, t))| Piece { op: k, item: k, hint: None, col: 0, bbox: [*x, 100.0, x + 5.0 * t.len() as f64, 110.0], size: 10.0, blank: false, bold: false, link: None, text: t.to_string() }).collect();
         Line::new(0, 110.0, 100.0, 10.0, pieces)
     }
     fn apart(l: Line, ticks: &[(f64, bool)], fields: &[[f64; 4]]) -> Vec<String> {
@@ -1650,7 +1678,7 @@ mod tests {
     fn a_cells_lines_are_read_from_the_top() {
         // drawn in this order: both bullets, the second item, then the first
         let at = [(204.0, 306.0, "•"), (204.0, 281.0, "•"), (214.0, 281.0, "INCREASE:"), (209.0, 273.0, "for this issue"), (214.0, 306.0, "NEW:"), (210.0, 298.0, "issue before."), (240.0, 306.0, "never claimed")];
-        let pieces: Vec<Piece> = at.iter().enumerate().map(|(k, (x, y, t))| Piece { op: k, item: k, hint: None, col: 0, bbox: [*x, *y, x + 5.0 * t.len() as f64, y + 9.5], size: 9.0, blank: false, link: None, text: t.to_string() }).collect();
+        let pieces: Vec<Piece> = at.iter().enumerate().map(|(k, (x, y, t))| Piece { op: k, item: k, hint: None, col: 0, bbox: [*x, *y, x + 5.0 * t.len() as f64, y + 9.5], size: 9.0, blank: false, bold: false, link: None, text: t.to_string() }).collect();
         let read: Vec<String> = rows_of(&pieces.iter().collect::<Vec<_>>()).iter().map(|r| r.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" ")).collect();
         assert_eq!(read, ["• NEW: never claimed", "issue before.", "• INCREASE:", "for this issue"]);
     }
