@@ -410,6 +410,17 @@ fn come_apart(l: Line, ticks: &[(f64, bool)], stacked: &[f64], fields: &[[f64; 4
         }
         parts.last_mut().unwrap().2.push(p);
     }
+    // the number before the last box, with nothing after the box ("2 [ ] QCD  3 [ ] ____"), is its own too
+    if let Some(q) = last.as_ref().filter(|q| number(&q.text) && ticks.iter().any(|(x, _)| *x > q.bbox[2] - 1.0)) {
+        let several = parts.len() > 1;
+        let now = &mut parts.last_mut().unwrap().2;
+        let k = now.iter().rposition(|n| !n.blank).unwrap_or(0);
+        let before = now[..k].iter().rev().find(|n| !n.blank);
+        if before.is_some_and(|b| !number(&b.text) && q.bbox[0] - b.bbox[2] > 0.6 * q.size.max(1.0)) && several {
+            let moved = now.split_off(k);
+            parts.push((true, true, moved));
+        }
+    }
     // the first part is at the height of the others, unless one of those has a height of its own
     parts[0].1 = parts.iter().skip(1).all(|p| p.1);
     if parts.len() == 1 {
@@ -1752,6 +1763,9 @@ mod tests {
     fn the_words_beside_each_box_to_tick_stand_apart() {
         let row = words_at(&[(50.0, "3c"), (70.0, "Check if"), (125.0, "1"), (145.0, "Line 3a"), (200.0, "2"), (220.0, "Line 3b")]);
         assert_eq!(apart(row, &[(138.0, true), (213.0, true)], &[]), ["3c Check if", "1 Line 3a", "2 Line 3b"]);
+        // the number of the last box, with only a line to write on after the box
+        let row = words_at(&[(50.0, "4c"), (70.0, "Check if"), (125.0, "1"), (145.0, "Rollover"), (200.0, "2"), (220.0, "QCD"), (260.0, "3")]);
+        assert_eq!(apart(row, &[(138.0, true), (213.0, true), (273.0, true)], &[]), ["4c Check if", "1 Rollover", "2 QCD", "3"]);
         // the row's number again after its box is no answer
         let row = words_at(&[(50.0, "35a"), (75.0, "Check here"), (160.0, "35a")]);
         assert_eq!(apart(row, &[(145.0, true)], &[]), ["35a Check here 35a"]);
