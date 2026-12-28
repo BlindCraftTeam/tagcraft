@@ -809,7 +809,7 @@ fn find_tables(d: &PdfDoc, page: usize, ticks: &[[f64; 4]], taken: &[[f64; 4]], 
 /// A page's lists, among its lines in reading order (see `lists::find`): each item's bullet or
 /// number becomes a line of its own, and `list` says which list and item a line is in. On a form an
 /// asterisk marks what has to be filled in, and is no bullet. `body` is the page's body text size.
-fn find_lists(d: &PdfDoc, page: usize, form: bool, body: f64, lines: Vec<Line>, carried: &[crate::lists::Marker]) -> (Vec<Line>, Vec<crate::lists::List>, Vec<crate::lists::Marker>) {
+fn find_lists(d: &PdfDoc, page: usize, form: bool, body: f64, lines: Vec<Line>, carried: &[crate::lists::Marker], next: Option<&crate::lists::Marker>) -> (Vec<Line>, Vec<crate::lists::List>, Vec<crate::lists::Marker>) {
     let ink = |l: &Line| l.pieces.iter().filter(|p| !p.blank).cloned().collect::<Vec<Piece>>();
     let (mut lines, blank): (Vec<Line>, Vec<Line>) = lines.into_iter().partition(|l| l.pieces.iter().any(|p| !p.blank));
     let seen: Vec<crate::lists::Line> = lines.iter().map(|l| {
@@ -839,7 +839,7 @@ fn find_lists(d: &PdfDoc, page: usize, form: bool, body: f64, lines: Vec<Line>, 
             ends_sentence: text.ends_with(['.', ':', ';', '?', '!']),
         }
     }).collect();
-    let (lists, of) = crate::lists::find(&seen, carried);
+    let (lists, of) = crate::lists::find(&seen, carried, next);
     // the lists the page ends in, for the next page to go on with
     let mut last = vec![];
     let mut at = of.last().copied().flatten();
@@ -1026,8 +1026,31 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
         if lines.is_empty() {
             continue;
         }
+        // a part's name at the start of a line, bold where the words after it are not (or larger
+        // than them), is a line of its own, and the part's heading ("Section 1. Employee Information and Attestation: Employees must ...")
+        let lines: Vec<Line> = lines.into_iter().flat_map(|mut l| {
+            let ink: Vec<usize> = (0..l.pieces.len()).filter(|k| !l.pieces[*k].blank).collect();
+            let big = ink.first().map_or(0.0, |k| l.pieces[*k].size);
+            let n = ink.iter().take_while(|k| l.pieces[**k].bold && (l.pieces[**k].size - big).abs() < 0.6).count();
+            if l.table.is_some() || l.cell || n == 0 || n == ink.len() {
+                return vec![l];
+            }
+            let small = ink[n..].iter().map(|k| l.pieces[*k].size).fold(0.0, f64::max);
+            let name = ink[..n].iter().map(|k| l.pieces[*k].text.trim()).collect::<Vec<_>>().join(" ");
+            if big < small - 0.6 || !crate::contentlist::names_a_part(&name) || !name.ends_with(':') {
+                return vec![l];
+            }
+            let rest = l.pieces.split_off(ink[n]);
+            let (top, bottom) = rest.iter().filter(|p| !p.blank).fold((f64::MIN, f64::MAX), |(t, b), p| (t.max(p.bbox[3]), b.min(p.bbox[1])));
+            let rest = Line { apart: l.apart, ..Line::new(l.col, top, bottom, small, rest) };
+            l.size = big;
+            vec![l, rest]
+        }).collect();
         let lines = find_tables(d, page, &ticks, &taken[page], lines, &mut tables);
-        let (lines, lists, markers) = find_lists(d, page, form, list.hints.body_of(page), lines, &carried.0);
+        // the marker the next page starts with: a list's first item can stand alone at the foot of this one
+        let next_marker = list.pages.get(page + 1).and_then(|es| es.iter().find(|e| e.what == crate::contentlist::What::Text && e.state.untagged() && list.suggest(e).0 != Suggest::Artifact))
+            .and_then(|e| crate::lists::marker(e.text.trim_start()));
+        let (lines, lists, markers) = find_lists(d, page, form, list.hints.body_of(page), lines, &carried.0, next_marker.as_ref());
         let page_id = d.pages[page];
         let Ok(mut ops) = Content::decode(&d.doc.get_page_content(page_id)).map(|c| c.operations) else { continue };
         let mut next = d.content[page].declared.iter().filter(|(s, _)| s.is_none()).map(|(_, m)| *m).max().map(|m| m + 1).unwrap_or(0);
@@ -1099,7 +1122,9 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
             let runs_on = |p: &Line| l.text().trim_start().starts_with(char::is_lowercase) && !p.text().trim_end().ends_with(['.', ':', '?', '!', ';']) && lined_up(p) && near(p);
             // (a label that only ends the heading over it is part of the heading: "... a document / listed above:")
             let ends_heading = heading.is_some() && prev.is_some_and(|(p, at): (&Line, usize)| paras[at].0 == heading.unwrap_or("P") && runs_on(p));
-            let role = if l.form_field() && !ends_heading || l.text().trim().chars().count() > 120 { "P" } else { heading.unwrap_or("P") };
+            // (a part's name that ends in a colon is no label of a field)
+            let part = l.pieces.iter().filter(|q| !q.blank).all(|q| q.bold) && crate::contentlist::names_a_part(&l.pieces.iter().filter(|q| !q.blank).map(|q| q.text.trim()).collect::<Vec<_>>().join(" "));
+            let role = if l.form_field() && !ends_heading && !part || l.text().trim().chars().count() > 120 { "P" } else { heading.unwrap_or("P") };
             // a form's lines are set as close as its rows, so what goes on is looked at closer
             let numbered = form && l.numbered_row();
             // the words after a larger start ("Section 2. Employer Review: Employers must ...")
@@ -1161,6 +1186,17 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 l.pieces.iter().filter(|q| !q.blank).all(|q| q.bold) && text.trim().chars().count() <= 60 && text.trim_start().starts_with(char::is_uppercase)
                     && p.pieces.iter().rfind(|q| !q.blank).is_some_and(|q| !q.bold) && p.text().trim_end().ends_with(['.', '?', '!'])
             };
+            // a note under a table or at a page's foot: a small raised number, then its sentence ("1 See Form 1099. / 2 However, ...")
+            let note = |p: &Line| {
+                let mut ps = l.pieces.iter().filter(|q| !q.blank);
+                let (mark, text) = (ps.next(), ps.next());
+                mark.zip(text).is_some_and(|(m, t)| {
+                    let n = m.text.trim();
+                    // (or its star: "* Note: The grantor must also ...")
+                    let raised = n.len() <= 2 && n.chars().all(|c| c.is_ascii_digit()) && m.size < 0.85 * t.size;
+                    !n.is_empty() && (raised || n == "*" || n == "**") && t.text.trim_start().starts_with(char::is_uppercase)
+                }) && p.text().trim_end().ends_with(['.', '?', '!', ')'])
+            };
             let caption = |first: &Line| {
                 let t = first.text();
                 let mut w = t.split_whitespace();
@@ -1192,6 +1228,7 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 Some((p, _)) if l.apart.is_some() || p.apart.is_some() && !(edges(l).0 > edges(p).0 - 3.0 && edges(l).0 < edges(p).0 + 4.0 * l.size) => None,
                 // (a figure's or table's caption stays one paragraph: "Figure 3. ... Left: ... / Right: ...")
                 Some((p, at)) if role == "P" && l.list.is_none() && (run_in(p) || bold_line(p)) && !caption(paras[at].1[0]) => None,
+                Some((p, _)) if role == "P" && l.list.is_none() && note(p) => None,
                 // a row that ended in its number after its dots is over ("26 ... payments . . . 26 / If you made ...")
                 Some((p, _)) if form && l.text().trim_start().starts_with(char::is_uppercase) && p.pieces.iter().any(|q| q.leader())
                     && p.pieces.iter().rfind(|q| !q.blank).is_some_and(|q| q.text.trim().chars().count() <= 4 && q.text.chars().any(|c| c.is_ascii_digit())) => None,
@@ -1371,7 +1408,9 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
         let foot = list.boxes[page][1] + 0.08 * (list.boxes[page][3] - list.boxes[page][1]);
         let tail = paras.iter().rposition(|(_, ls)| ls.iter().any(|l| l.top >= foot)).filter(|k| {
             let text = words(&paras[*k].1);
-            plain(&paras[*k]) && text.trim().chars().count() > 30 && !text.trim_end().ends_with(['.', ':', '?', '!', ';', ')'])
+            // (a list item's text can go on over the page break too)
+            let item = paras[*k].0 == "LBody" && paras[*k].1.iter().all(|l| !l.cell && l.table.is_none());
+            (plain(&paras[*k]) || item) && text.trim().chars().count() > 30 && !text.trim_end().ends_with(['.', ':', '?', '!', ';', ')'])
         }).map(|k| (k, paras[k].1[0].size));
         open = None;
         // (start, end, mcid or artifact)
@@ -1586,6 +1625,9 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 d.set_k(id, kids);
                 if let Ok(e) = d.doc.get_dictionary_mut(id) {
                     e.set("Pg", Object::Reference(page_id));
+                }
+                if let Some((_, size)) = tail.filter(|t| t.0 == k && !label) {
+                    open = Some((page, id, size));
                 }
                 continue;
             }
@@ -1865,6 +1907,28 @@ mod tests {
         // a caption with bold words at the start of its second line stays one paragraph
         let c = row("F1", 700, "Figure 3. Two networks side by side. Left: the plain one with its layers.") + &row("F2", 688, "Right:") + &row("F1", 688, "         the one with shortcuts over its layers.");
         assert_eq!(tagged(&c).len(), 1, "{:?}", tagged(&c));
+    }
+
+    #[test]
+    fn a_parts_bold_name_before_plain_words_is_its_heading() {
+        let c = "BT /F1 10 Tf 50 720 Td (Some words stand over the first part of this page of the form.) Tj ET \
+            BT /F2 10 Tf 50 700 Td (Section 1. Who You Are:) Tj ET BT /F1 10 Tf 170 700 Td (You must fill in and sign this part on your first day.) Tj ET \
+            BT /F2 10 Tf 50 680 Td (Note:) Tj ET BT /F1 10 Tf 80 680 Td (You may be asked to show a document with your name on it.) Tj ET ";
+        let t = tagged(c);
+        // (the page's only heading: its first level)
+        assert_eq!(t[1..], [("H1".to_string(), "Section 1. Who You Are:".to_string()), ("P".to_string(), "You must fill in and sign this part on your first day.".to_string()), ("P".to_string(), "Note: You may be asked to show a document with your name on it.".to_string())], "{t:?}");
+    }
+
+    #[test]
+    fn a_notes_raised_number_or_star_starts_a_paragraph() {
+        let note = |y: i32, mark: &str, size: i32, t: &str| format!("BT /F1 {size} Tf 50 {y} Td ({mark}) Tj ET BT /F1 8 Tf 60 {} Td ({t}) Tj ET ", y - if size < 8 { 3 } else { 0 });
+        let c = "BT /F1 10 Tf 50 700 Td (The text of the page stands over the notes, and they are set smaller than it.) Tj ET ".to_string()
+            + &note(660, "1", 5, "See the other form and what it says about this.") + &note(651, "2", 5, "However, these payments are not exempt.") + &note(642, "*", 8, "Note: The one who grants it must give a form too.");
+        let t = tagged(&c);
+        assert_eq!(t.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>()[1..], ["1 See the other form and what it says about this.", "2 However, these payments are not exempt.", "* Note: The one who grants it must give a form too."], "{t:?}");
+        // a number in the text's own size at a line's start goes on
+        let c = "BT /F1 8 Tf 50 700 Td (The office counted the forms that came in over the year.) Tj ET BT /F1 8 Tf 50 691 Td (12) Tj ET BT /F1 8 Tf 62 691 Td (Thousand of them were late.) Tj ET ";
+        assert_eq!(tagged(c).len(), 1, "{:?}", tagged(c));
     }
 
     #[test]

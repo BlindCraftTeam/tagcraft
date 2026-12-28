@@ -66,7 +66,6 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 ## Known limitations
 
 - **Very large text:** below 600 by 420 points of room (for example at 300 percent in a window 1360 pixels wide) the window scrolls sideways as well as down.
-- **VoiceOver after a mouse click:** keyboard focus goes to what was clicked, but VoiceOver's own box stays where it was until a key is pressed, as it does in other Mac programs.
 - **The page view** shows the PDF as it prints: its own colours don't follow high contrast or dark mode.
 
 ## How we check it

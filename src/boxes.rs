@@ -145,10 +145,32 @@ fn part(ts: &[&Text], across: &[Rule], down: &[Rule], fill: bool, me: Part, dept
     }
     if !at.is_empty() {
         let mut top = rect[3];
-        for y in at.iter().rev().copied().chain([rect[1]]) {
+        let ys: Vec<f64> = at.iter().rev().copied().chain([rect[1]]).collect();
+        let mut k = 0;
+        while k < ys.len() {
+            let y = ys[k];
             let here: Vec<&Text> = ts.iter().filter(|t| mid(t) >= y && mid(t) < top).copied().collect();
+            // a row of headings over columns of text that the same lines down divide ("LIST A |
+            // LIST B | LIST C", each over its own list): every heading is read with its column
+            let under: Vec<&Text> = ys.get(k + 1).map(|low| ts.iter().filter(|t| mid(t) >= *low && mid(t) < y).copied().collect()).unwrap_or_default();
+            if let Some(xs) = headed_columns(&here, &under, down) {
+                let low = ys[k + 1];
+                let mut from = rect[0];
+                for x in xs.into_iter().chain([rect[2]]) {
+                    let inside = |t: &&&Text| middle(t) >= from && middle(t) < x;
+                    let head: Vec<&Text> = here.iter().filter(inside).copied().collect();
+                    let body: Vec<&Text> = under.iter().filter(inside).copied().collect();
+                    part(&head, across, down, fill, Part { rect: [from, y, x, top], beside: true }, depth + 1, out);
+                    part(&body, across, down, fill, Part { rect: [from, low, x, y], beside: true }, depth + 1, out);
+                    from = x;
+                }
+                top = low;
+                k += 2;
+                continue;
+            }
             part(&here, across, down, fill, Part { rect: [rect[0], y, rect[2], top], ..me }, depth + 1, out);
             top = y;
+            k += 1;
         }
         return;
     }
@@ -213,6 +235,38 @@ fn part(ts: &[&Text], across: &[Rule], down: &[Rule], fill: bool, me: Part, dept
         part(&here, across, down, fill, Part { rect: [from, rect[1], x, rect[3]], beside: true }, depth + 1, out);
         from = x;
     }
+}
+
+/// Where the lines down divide a row of headings and the row of text under it into columns: two
+/// columns or more with a short heading over at least four lines of text.
+fn headed_columns(heads: &[&Text], under: &[&Text], down: &[Rule]) -> Option<Vec<f64>> {
+    if heads.is_empty() || under.is_empty() {
+        return None;
+    }
+    let both: Vec<&Text> = heads.iter().chain(under).copied().collect();
+    let area = around(&both);
+    let mut xs: Vec<f64> = vec![];
+    // (a joining word, "AND", can stand on a line between two headings)
+    let joins = |t: &&&Text| t.text.chars().filter(|c| c.is_alphabetic()).count() <= 3 && t.bbox[0] < area[2] && heads.iter().any(|h| std::ptr::eq(*h, **t));
+    let plain: Vec<&Text> = both.iter().filter(|t| !joins(t)).copied().collect();
+    for r in down.iter().filter(|r| r.at > area[0] && r.at < area[2] && divides_boxes(&plain, r, &area)) {
+        if xs.last().is_none_or(|l| r.at - l > 1.5) {
+            xs.push(r.at);
+        }
+    }
+    let mut headed = 0;
+    let mut from = f64::MIN;
+    for x in xs.iter().copied().chain([f64::MAX]) {
+        let inside = |t: &&&Text| middle(t) >= from && middle(t) < x;
+        let head: Vec<&Text> = heads.iter().filter(inside).copied().collect();
+        let body: Vec<&Text> = under.iter().filter(inside).copied().collect();
+        if rows(&head).len() > 3 {
+            return None;
+        }
+        headed += usize::from(!head.is_empty() && rows(&body).len() >= 4);
+        from = x;
+    }
+    (headed >= 2).then_some(xs)
 }
 
 fn mid(t: &Text) -> f64 {
@@ -394,6 +448,25 @@ mod tests {
         assert_eq!(read(&texts, &[], true).len(), 1);
         let texts = [t(36.0, 455.0, "Amount"), t(36.0, 434.0, "You Owe"), t(202.0, 446.0, "Subtract line 33 from line 24"), t(202.0, 434.0, "Estimated tax penalty")];
         assert_eq!(read(&texts, &[], true).len(), 2);
+    }
+
+    #[test]
+    fn a_heading_is_read_with_the_column_under_it() {
+        // a box with a row of headings and a line under it, and two columns of four lines each
+        let mut texts = vec![t(40.0, 690.0, "LIST A"), t(230.0, 690.0, "AND"), t(260.0, 690.0, "LIST B")];
+        for (k, y) in [660.0, 640.0, 620.0, 600.0].into_iter().enumerate() {
+            texts.push(t(40.0, y, &format!("{}. A passport or a card", k + 1)));
+            texts.push(t(260.0, y, &format!("{}. A licence or a record", k + 1)));
+        }
+        let rules = [[30.0, 710.0, 500.0, 710.0], [30.0, 680.0, 500.0, 680.0], [30.0, 590.0, 500.0, 590.0], [240.0, 590.0, 240.0, 710.0]];
+        let parts: Vec<Vec<String>> = read(&texts, &rules, true).into_iter().filter(|p| !p.is_empty()).collect();
+        assert_eq!(parts.iter().map(|p| p[0].as_str()).collect::<Vec<_>>(), ["LIST A", "1. A passport or a card", "LIST B", "1. A licence or a record"], "{parts:?}");
+        // (the joining word on the line stays with the heading it is nearer to)
+        assert_eq!(parts[0], ["LIST A", "AND"]);
+        // two rows of a form's boxes, one line of text in each, stay rows
+        let texts = [t(40.0, 690.0, "First name"), t(260.0, 690.0, "Last name"), t(40.0, 660.0, "Street"), t(260.0, 660.0, "Town")];
+        let rows: Vec<Vec<String>> = read(&texts, &rules, true).into_iter().filter(|p| !p.is_empty()).collect();
+        assert_eq!(rows.iter().map(|p| p[0].as_str()).collect::<Vec<_>>(), ["First name", "Last name", "Street", "Town"]);
     }
 
     #[test]

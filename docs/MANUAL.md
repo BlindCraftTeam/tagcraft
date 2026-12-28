@@ -657,7 +657,8 @@ Automatically** (also on the Content tab) gives every untagged text a tag:
   large letters) are one paragraph. A bold line in the text's own size that names a numbered part and says what
   it is ("SECTION II: CLAIM INFORMATION", "Part 2. What you ask for") is a heading too, and so is a bold line that
   starts with a section's number of two parts or more ("3.1 Encoder and Decoder Stacks"; "3.2.1 ..." goes one level
-  further down). Fonts named Medi, Demi or CMBX (TeX's bold) count as bold. Larger lines right under the title that stand over no text of their own (the
+  further down). Where such a part's bold name ends in a colon and plain words follow it on the same line
+  ("Section 1. Employee Information: Employees must ..."), the name is the heading and the words after it a paragraph. Fonts named Medi, Demi or CMBX (TeX's bold) count as bold. Larger lines right under the title that stand over no text of their own (the
   names of those who wrote it, the office a form comes from) stay paragraphs. The first heading is **H1**,
   and a smaller heading goes one level below the larger one it comes after, so no level is skipped. Page
   numbers, running headers and footers, and text set sideways in the margin become artifacts. In a
@@ -670,13 +671,18 @@ Automatically** (also on the Content tab) gives every untagged text a tag:
   and the words beside each box to tick become a paragraph of their own, as does each label that
   stands over its own field. Choices between two braces are read after the line they belong to,
   and the braces become artifacts, as do rows of dashes, the slashes printed in a box for a date and the dash between the boxes of a number.
-  Lists set side by side in one frame are read one after another, each under its own heading. In a
+  Lists set side by side in one frame are read one after another, each under its own heading: where a
+  row of headings stands over columns divided by the same lines down, each heading is read with the column under it. In a
   form's head, the lines in the middle (its name) are read before the lines at the right (its
   number and date);
 - words a program wrote in pieces are kept whole;
 - a **list** becomes an L tag with its items (LI), each with its bullet or number (Lbl) and its
-  text (LBody). Bullets, and numbers or letters that follow on from each other, start an item;
-  a list inside an item goes in that item;
+  text (LBody). Bullets, and numbers or letters that follow on from each other, start an item
+  ("1.", "(a)", and a number or capital letter before a long dash: "2—", "B—");
+  a list inside an item goes in that item. A list goes on over a page break, also when only its first
+  item stands at the foot of the page, and an item's sentence that goes on at the top of the next page stays in the item;
+- a note under a table or at a page's foot that starts with a small raised number or a star
+  ("1 See ...", "* Note: ...") is a paragraph of its own;
 - a **table** becomes a Table with its rows, its header cells (TH) and cells that span several
   rows or columns. TagCraft finds tables drawn with lines, and tables without lines whose cells
   line up in columns down three rows or more. A form's boxes aren't made into a table. In a

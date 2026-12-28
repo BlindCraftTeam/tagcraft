@@ -49,7 +49,8 @@ fn roman(t: &str) -> Option<u32> {
 }
 
 /// The bullet or number `text` starts with, when a space or nothing comes after it: "•", "1.",
-/// "2)", "(iv)", "[3]", "b.".
+/// "2)", "(iv)", "[3]", "b."; or a number or capital letter with a long dash right before its
+/// text ("2—The United States", "B—A state").
 pub fn marker(text: &str) -> Option<Marker> {
     let first = text.chars().next()?;
     let ends = |len: usize| text[len..].chars().next().is_none_or(char::is_whitespace);
@@ -65,9 +66,14 @@ pub fn marker(text: &str) -> Option<Marker> {
     let paired = match open {
         Some('(') => close == ')',
         Some(_) => close == ']',
-        None => matches!(close, '.' | ')'),
+        None => matches!(close, '.' | ')' | '—'),
     };
-    if !paired || !ends(to + 1) || inner.is_empty() || inner.len() > 5 {
+    let dash = close == '—';
+    let to = to + close.len_utf8() - 1;
+    if !paired || !(ends(to + 1) || dash) || inner.is_empty() || inner.len() > 5 {
+        return None;
+    }
+    if dash && !(inner.len() <= 2 && (inner.chars().all(|c| c.is_ascii_digit()) || inner.len() == 1 && inner.chars().all(|c| c.is_ascii_uppercase()))) {
         return None;
     }
     let mut values = vec![];
@@ -167,11 +173,12 @@ struct Open {
 
 /// The lists among a page's lines (in reading order), and for each line the list and item it
 /// belongs to. `carried`: the last markers of the lists the page before ended in, outermost
-/// first.
-pub fn find(lines: &[Line], carried: &[Marker]) -> (Vec<List>, Vec<Option<(usize, usize)>>) {
+/// first. `next`: the marker the next page starts with, if it starts with one (a list's first
+/// item can stand alone at the foot of a page).
+pub fn find(lines: &[Line], carried: &[Marker], next: Option<&Marker>) -> (Vec<List>, Vec<Option<(usize, usize)>>) {
     let mut lines = lines.to_vec();
     loop {
-        let (lists, of, not) = look(&lines, carried);
+        let (lists, of, not) = look(&lines, carried, next);
         if not.is_empty() {
             return (lists, of);
         }
@@ -185,12 +192,20 @@ pub fn find(lines: &[Line], carried: &[Marker]) -> (Vec<List>, Vec<Option<(usize
 
 /// `find`'s one look at the lines: also returns the lines whose markers turned out to start no
 /// list.
-fn look(lines: &[Line], carried: &[Marker]) -> (Vec<List>, Vec<Option<(usize, usize)>>, Vec<usize>) {
+fn look(lines: &[Line], carried: &[Marker], next: Option<&Marker>) -> (Vec<List>, Vec<Option<(usize, usize)>>, Vec<usize>) {
     let mut lists: Vec<List> = vec![];
     let mut of: Vec<Option<(usize, usize)>> = vec![None; lines.len()];
     let mut open: Vec<Open> = vec![];
     let mut moved = 0.0; // how far the lists open now moved across, from one column to the next
+    // lines right under an item that didn't look like its text (a new sentence at the margin),
+    // and the lists that were open then: the item's text after all, if its list's next marker
+    // comes right after them ("1. Accounts opened before 1984. / You must give your number. / 2. ...")
+    let (mut loose, mut held): (Vec<usize>, Vec<Open>) = (vec![], vec![]);
     for (k, l) in lines.iter().enumerate() {
+        if loose.last().is_some_and(|j| j + 1 != k) || l.never {
+            loose.clear();
+            held.clear();
+        }
         if l.never {
             open.clear();
             continue;
@@ -200,6 +215,14 @@ fn look(lines: &[Line], carried: &[Marker]) -> (Vec<List>, Vec<Option<(usize, us
         let new_column = before.is_some_and(|p| p.column != l.column || l.top > p.top + 0.5 * height);
         let gap = before.map_or(0.0, |p| if new_column { 0.0 } else { p.bottom - l.top });
         if let Some((m, end, body)) = &l.label {
+            if let Some(o) = held.last().filter(|o| !new_column && o.marker.then(m) && (o.x0 + moved - l.x0).abs() < 3.0 && gap < 3.0 * height) {
+                for j in loose.drain(..) {
+                    of[j] = Some((o.list, o.item));
+                }
+                open = std::mem::take(&mut held);
+            }
+            loose.clear();
+            held.clear();
             // the next item of a list that is open, the innermost first
             let next = open.iter().rposition(|o| {
                 let near = |a: f64, b: f64| (a + moved - b).abs() < 3.0;
@@ -233,20 +256,22 @@ fn look(lines: &[Line], carried: &[Marker]) -> (Vec<List>, Vec<Option<(usize, us
         let Some(p) = before else { continue };
         let x = l.x0 - moved;
         let at = if new_column {
-            // the end of a sentence begun in the column before
-            (l.lower_start && !p.ends_sentence).then(|| open.len().wrapping_sub(1))
+            // the end of a sentence begun in the column before (a line can end in "U.S." there)
+            l.lower_start.then(|| open.len().wrapping_sub(1))
         } else {
             // set in as an item's text is, or straight under it as the text runs on
             let close = gap < 1.8 * height;
             let runs_on = gap < 0.8 * height;
             // a line that starts nearer the marker's place than the text's is not set in
-            let set_in = |o: &Open| x >= o.body - 3.0 && (x - o.body).abs() <= (x - o.x0).abs() && !(o.hangs && p.ends_sentence);
+            // (a line that starts with a small letter goes on, whatever the line before ends in: "... for U.S. / federal tax ...")
+            let ended = p.ends_sentence && !l.lower_start;
+            let set_in = |o: &Open| x >= o.body - 3.0 && (x - o.body).abs() <= (x - o.x0).abs() && !(o.hangs && ended);
             // an item set in like a paragraph, whose next lines go back to the margin
             let right = lines.iter().filter(|o| o.column == l.column).map(|o| o.x1).fold(f64::MIN, f64::max);
-            let from_margin = |o: &Open| x < o.x0 - 3.0 && x > o.x0 - 4.0 * height && p.x1 > right - 6.0 * height && of[k - 1].is_some() && !p.ends_sentence;
-            open.iter().rposition(|o| (close && set_in(o)) || (runs_on && x > o.x0 + 3.0 && !(o.hangs && p.ends_sentence)))
+            let from_margin = |o: &Open| x < o.x0 - 3.0 && x > o.x0 - 4.0 * height && p.x1 > right - 6.0 * height && of[k - 1].is_some() && !ended;
+            open.iter().rposition(|o| (close && set_in(o)) || (runs_on && x > o.x0 + 3.0 && !(o.hangs && ended)))
                 .or_else(|| open.iter().rposition(|o| runs_on && from_margin(o)))
-                .or_else(|| open.iter().rposition(|o| runs_on && (x - o.x0).abs() < 3.0 && !p.ends_sentence && p.x1 >= l.x1 - 3.0 * height && of[k - 1].is_some()))
+                .or_else(|| open.iter().rposition(|o| runs_on && (x - o.x0).abs() < 3.0 && (l.lower_start || !ended && p.x1 >= l.x1 - 3.0 * height) && of[k - 1].is_some()))
         };
         match at.filter(|n| *n < open.len()) {
             Some(n) => {
@@ -257,15 +282,26 @@ fn look(lines: &[Line], carried: &[Marker]) -> (Vec<List>, Vec<Option<(usize, us
                 open[n].hangs |= !new_column && (x - open[n].x0).abs() < 3.0 && open[n].body > open[n].x0 + 3.0;
                 of[k] = Some((open[n].list, open[n].item));
             }
-            None => open.clear(),
+            None => {
+                let under = !new_column && gap < 0.8 * height && (l.x0 - p.x0).abs() < 3.0;
+                if under && (loose.is_empty() && !open.is_empty() && of[k - 1].is_some() || !loose.is_empty()) {
+                    if loose.is_empty() {
+                        held = std::mem::take(&mut open);
+                    }
+                    loose.push(k);
+                }
+                open.clear();
+            }
         }
     }
     // a star before a form's labels says they must be filled in, and an arrow points at a field
     let sign = |k: usize, c: char| lines[k].label.as_ref().is_some_and(|l| l.0.kind == Kind::Bullet(c));
     // a list has two items or a real bullet; a run of numbered titles (bold, over text that
     // isn't) is none
-    let real: Vec<bool> = lists.iter().map(|t| {
-        let enough = t.items.len() >= 2 || t.goes_on.is_some() || t.items.iter().any(|k| lines[*k].label.as_ref().is_some_and(|l| l.0.bullet()));
+    let real: Vec<bool> = lists.iter().enumerate().map(|(n, t)| {
+        // (the page ends in its first item, and the next page starts with its second)
+        let first_of_more = of.last().is_some_and(|o| o.is_some_and(|(o, _)| o == n)) && lines[t.items[0]].label.as_ref().zip(next).is_some_and(|(l, m)| l.0.then(m));
+        let enough = t.items.len() >= 2 || t.goes_on.is_some() || first_of_more || t.items.iter().any(|k| lines[*k].label.as_ref().is_some_and(|l| l.0.bullet()));
         let titles = t.items.iter().all(|k| lines[*k].bold && lines.get(k + 1).is_none_or(|n| !n.bold));
         let alone = t.items.len() == 1 && sign(t.items[0], '►');
         let starred = sign(t.items[0], '*') && (0..lines.len()).any(|k| lines[k].starred && of[k].is_some_and(|(o, _)| lists[o].items == t.items));
@@ -324,28 +360,56 @@ mod tests {
             line(60.0, 5.0, "2. Second"),
             line(50.0, 7.5, "After it."),
         ];
-        let (lists, of) = find(&l, &[]);
+        let (lists, of) = find(&l, &[], None);
         assert_eq!(lists, [List { inside: None, items: vec![1, 5], goes_on: None }, List { inside: Some((0, 0)), items: vec![3, 4], goes_on: None }]);
         assert_eq!(of, [None, Some((0, 0)), Some((0, 0)), Some((1, 0)), Some((1, 1)), Some((0, 1)), None]);
     }
 
     #[test]
     fn no_list_of_one_number_or_of_titles() {
-        let (lists, of) = find(&[line(50.0, 0.0, "3. Alone"), line(50.0, 2.0, "Text")], &[]);
+        let (lists, of) = find(&[line(50.0, 0.0, "3. Alone"), line(50.0, 2.0, "Text")], &[], None);
         assert!(lists.is_empty() && of.iter().all(Option::is_none));
         let mut l = [line(50.0, 0.0, "1. Scope"), line(50.0, 1.0, "this text"), line(50.0, 2.0, "2. Terms"), line(50.0, 3.0, "that text")];
         l[0].bold = true;
         l[2].bold = true;
-        assert!(find(&l, &[]).0.is_empty());
+        assert!(find(&l, &[], None).0.is_empty());
         // one bullet is a list
-        assert_eq!(find(&[line(50.0, 0.0, "• Alone")], &[]).0.len(), 1);
+        assert_eq!(find(&[line(50.0, 0.0, "• Alone")], &[], None).0.len(), 1);
+        // a first item alone at the foot of a page whose next page starts with the second
+        let foot = [line(50.0, 0.0, "Some text."), line(50.0, 2.0, "1. First")];
+        assert_eq!(find(&foot, &[], Some(&m("2."))).0.len(), 1);
+        assert_eq!(find(&foot, &[], Some(&m("5."))).0.len(), 0);
+        assert_eq!(find(&foot, &[], None).0.len(), 0);
+        assert!(marker("2—The United States").is_some_and(|a| a.len == "2—".len() && marker("3—A state").is_some_and(|b| a.then(&b))));
+        assert!(marker("B—A state").is_some() && marker("word—and more").is_none() && marker("123—x").is_none());
     }
 
     #[test]
     fn an_item_set_in_like_a_paragraph_goes_on_at_the_margin() {
         let mut l = [line(50.0, 0.0, "1. The treaty country, under"), line(42.0, 1.0, "which you claimed exemption."), line(50.0, 2.0, "2. The article."), line(50.0, 3.0, "Use this form only")];
         (l[0].x1, l[1].x1, l[2].x1, l[3].x1) = (300.0, 200.0, 120.0, 300.0);
-        assert_eq!(find(&l, &[]).1, [Some((0, 0)), Some((0, 0)), Some((0, 1)), None]);
+        assert_eq!(find(&l, &[], None).1, [Some((0, 0)), Some((0, 0)), Some((0, 1)), None]);
+    }
+
+    #[test]
+    fn an_items_line_that_starts_with_a_small_letter_goes_on() {
+        // a short line, then a longer one at the margin; and a line after one that ends in "U.S."
+        let mut l = [line(50.0, 0.0, "• An entity. It should check the"), line(50.0, 1.0, "right box for its owner, as a foreign company treated so for U.S."), line(50.0, 2.0, "federal tax has an owner."), line(50.0, 3.0, "• Another one."),
+            line(50.0, 4.0, "A new sentence at the margin that is long and ends the list here.")];
+        (l[0].x1, l[1].x1, l[2].x1, l[3].x1) = (200.0, 300.0, 180.0, 120.0);
+        for k in [0, 3] {
+            let (m, ..) = l[k].label.clone().unwrap();
+            l[k].label = Some((m, 54.0, 56.0));
+        }
+        assert_eq!(find(&l, &[], None).1, [Some((0, 0)), Some((0, 0)), Some((0, 0)), Some((0, 1)), None]);
+    }
+
+    #[test]
+    fn a_new_sentence_under_an_item_is_its_text_when_the_next_item_follows() {
+        let mut l = [line(50.0, 0.0, "1. Accounts opened before 1984 and those"), line(42.0, 1.0, "active in 1983."), line(42.0, 2.0, "You must give your number."), line(50.0, 3.2, "2. Accounts opened later."),
+            line(42.0, 4.2, "You must sign."), line(42.0, 5.2, "Then this text goes on and ends the list.")];
+        (l[0].x1, l[1].x1, l[2].x1, l[3].x1, l[4].x1, l[5].x1) = (300.0, 120.0, 180.0, 200.0, 120.0, 300.0);
+        assert_eq!(find(&l, &[], None).1, [Some((0, 0)), Some((0, 0)), Some((0, 0)), Some((0, 1)), None, None]);
     }
 
     #[test]
@@ -355,20 +419,20 @@ mod tests {
             let (m, ..) = l[k].label.clone().unwrap();
             l[k].label = Some((m, 54.0, 56.0));
         }
-        assert_eq!(find(&l, &[]).1, [Some((0, 0)), Some((0, 0)), Some((0, 1)), None, None]);
+        assert_eq!(find(&l, &[], None).1, [Some((0, 0)), Some((0, 0)), Some((0, 1)), None, None]);
     }
 
     #[test]
     fn stars_and_arrows_of_a_form_are_no_bullets() {
         let mut l = [line(50.0, 0.0, "* Family Name *Given Name"), line(50.0, 1.0, "* Date of Birth"), line(50.0, 5.0, "► A-")];
         l[0].starred = true;
-        assert_eq!(find(&l, &[]).0, []);
+        assert_eq!(find(&l, &[], None).0, []);
     }
 
     #[test]
     fn an_initial_at_the_start_of_a_line_is_text() {
         let l = [line(50.0, 0.0, "[1] I. Goodfellow and"), line(68.0, 1.0, "Y. Bengio."), line(50.0, 2.0, "[2] K. He")];
-        assert_eq!(find(&l, &[]).1, [Some((0, 0)), Some((0, 0)), Some((0, 1))]);
+        assert_eq!(find(&l, &[], None).1, [Some((0, 0)), Some((0, 0)), Some((0, 1))]);
     }
 
     #[test]
@@ -376,9 +440,9 @@ mod tests {
         let mut l = [line(50.0, 40.0, "1. First"), line(300.0, 0.0, "2. Second"), line(318.0, 1.0, "goes on")];
         l[1].column = 2;
         l[2].column = 2;
-        let (lists, of) = find(&l, &[]);
+        let (lists, of) = find(&l, &[], None);
         assert_eq!((lists.len(), of[2]), (1, Some((0, 1))));
-        let (lists, _) = find(&[line(50.0, 0.0, "3. Third"), line(50.0, 3.0, "Text.")], &[m("2.")]);
+        let (lists, _) = find(&[line(50.0, 0.0, "3. Third"), line(50.0, 3.0, "Text.")], &[m("2.")], None);
         assert_eq!(lists, [List { inside: None, items: vec![0], goes_on: Some(0) }]);
     }
 }
