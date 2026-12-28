@@ -3375,7 +3375,7 @@ impl App {
             if ui.add_enabled(count > 0, egui::Button::new("Mark as artifact")).tip("For decoration, page numbers, running headers and footers (A)").clicked() {
                 acts.push(Act::Quick(targets(focus_key), QuickTag::Artifact));
             }
-            if has_fields && ui.button("Name every field").tip("Name every form field that has no name, from what the form offers or the text beside it, and put each in a Form tag").clicked() {
+            if has_fields && ui.button("Name every field").tip("Name every form field that has no name, from what the form offers or the text beside it, and put every field that is in no Form tag in one").clicked() {
                 acts.push(Act::NameAll);
             }
             if has_blanks && ui.button("Make fields from every blank").tip("Lines to write on and boxes to tick that aren't form fields: make them fields (fillable, or of a printed form)").clicked() {
@@ -3613,19 +3613,19 @@ impl App {
     }
 
     /// N: names the chosen fields (or, for Name every field, all fields without a name) from
-    /// what the form offers, else the text beside them, and puts each in a Form tag. One undo
-    /// step.
+    /// what the form offers, else the text beside them, and puts each in a Form tag, with the
+    /// fields that had a name and no Form tag. One undo step.
     fn clist_name_fields(&mut self, keys: Vec<(usize, usize)>, all: bool) {
         let (Some(d), Some(c)) = (self.doc.as_mut(), &self.clist.cache) else { return };
         let r = c.name_fields(d, &keys, all, self.clist.by_columns);
         if r.no_fields {
             return self.set_status("N names form fields; this entry isn't one.");
         }
-        if r.named.is_empty() {
+        if r.named.is_empty() && r.placed == 0 {
             return self.set_status(if r.nothing > 0 { "No name was found for this field: Enter types one." } else { "Every field here has a name already." });
         }
-        let last = r.named.last().map(|(e, _)| (e.page, e.items[0])).unwrap();
-        let mut msg = if r.named.len() == 1 { with_stop(&format!("Named: {}", r.named[0].1)) } else { format!("{} fields named.", r.named.len()) };
+        let last = r.named.last().map(|(e, _)| (e.page, e.items[0])).unwrap_or(keys[0]);
+        let mut msg = if r.named.is_empty() { "Every field here has a name already.".to_string() } else if r.named.len() == 1 { with_stop(&format!("Named: {}", r.named[0].1)) } else { format!("{} fields named.", r.named.len()) };
         if r.tagged > 0 {
             msg.push_str(&if r.tagged == 1 { " It is in a Form tag now.".to_string() } else { format!(" {} of them put in Form tags.", r.tagged) });
         }
@@ -3634,6 +3634,9 @@ impl App {
         }
         if r.nothing > 0 {
             msg.push_str(&format!(" {} had nothing to name them from: Enter types a name.", r.nothing));
+        }
+        if r.placed > 0 {
+            msg.push_str(&if r.placed == 1 { " 1 that had a name was in no Form tag and is in one now.".to_string() } else { format!(" {} that had a name were in no Form tag and are in one now.", r.placed) });
         }
         if all {
             if r.kept > 0 {

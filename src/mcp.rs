@@ -216,7 +216,7 @@ fn tool_list() -> Value {
         json!({"name": "list_content", "description": "The page content as a screen reader user moves through it in TagCraft's Content list: every line of text, picture, drawing (a chart or diagram, with its words), form field and blank to fill in, each with an id like \"3:12\" (page 3, item 12), its tag or 'untagged', how it looks and where it is, and for untagged content what it looks like it should be. Untagged text comes a line at a time; tagged text one entry per tag. Use the ids with tag_content, name_field and make_fields. Ids stay the same after tagging; list again after make_fields.", "inputSchema": {"type": "object", "properties": {"page": {"type": "integer", "description": "Only this page (1 = first); default every page"}, "filter": {"type": "string", "enum": ["all", "untagged", "artifacts", "fields"], "description": "fields: form fields and blanks to fill in (default all)"}, "order": {"type": "string", "enum": ["file", "columns"], "description": "file: the order the file draws the page, the reading order most programs write (default); columns: top to bottom, column by column, for pages the file draws out of order. tag_content places new tags by the order listed last."}, "shapes": {"type": "boolean", "description": "List drawn lines and shapes where they come instead of one summary entry per page (default false)"}, "offset": {"type": "integer"}, "limit": {"type": "integer", "description": "Most entries (default 300)"}}}}),
         json!({"name": "tag_content", "description": "Tag content from list_content as one new tag, placed in reading order: after the tag holding the content just before it. Several ids become one tag (the lines of one paragraph, a paragraph running onto the next page). Content already tagged moves into the new tag; artifacts become content again. One undo step. Says what is left untagged on the page and the next untagged entry.", "inputSchema": {"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "string"}, "description": "Content ids from list_content, e.g. [\"1:4\", \"1:7\"]"}, "as": {"type": "string", "description": "A tag type (P, H1 to H6, Figure, Caption, Quote, Code, Formula…); \"list\": an L with one LI per line, a bullet or number set apart becoming the Lbl; \"table\": a Table with a TR for each line and a cell for each column (columns are found from the gaps running down through every row), the first row TH column headers (set_table_cell changes a cell); \"artifact\": not read (page numbers, running headers and footers, decoration); \"suggested\": what list_content says the first id looks like"}, "alt": {"type": "string", "description": "Alternative text for the new tag (a Figure needs it)"}, "all_copies": {"type": "boolean", "description": "With as \"artifact\": also every copy of a running header or footer on the other pages"}, "order": {"type": "string", "enum": ["file", "columns"], "description": "The order that decides where the tag goes (default: the order list_content used last)"}}, "required": ["ids", "as"]}}),
         json!({"name": "name_field", "description": "Give a form field the name screen readers read (TU), and put it in a Form tag after its label in reading order if it isn't in one. For a radio button this names its group, with the question. One undo step.", "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "description": "The field's id from list_content"}, "name": {"type": "string", "description": "The name; default the name it has, else the one list_content offers (the form's own name for it, else the text beside it). An empty name takes it off."}, "required": {"type": "boolean", "description": "Mark the field required or not"}}, "required": ["id"]}}),
-        json!({"name": "name_all_fields", "description": "Name every form field that has no name, from what the form offers or the text beside it; put each in a Form tag; and name radio buttons whose choices say nothing (\"Choice1\") after the text beside them. Lists each name given, to check. One undo step.", "inputSchema": {"type": "object", "properties": {}}}),
+        json!({"name": "name_all_fields", "description": "Name every form field that has no name, from what the form offers or the text beside it; put every field that is in no Form tag in one, named here or before; and name radio buttons whose choices say nothing (\"Choice1\") after the text beside them. Lists each name given, to check. One undo step.", "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "make_fields", "description": "Make form fields from blanks list_content shows (underscores, drawn lines, box characters, drawn boxes): a text field or check box in the blank's place, named from the text beside it, in a Form tag after its label. One undo step. Ids of fields and blanks change: list again afterwards.", "inputSchema": {"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "string"}, "description": "Blank ids from list_content with filter fields. Check each first: lines and boxes in charts and figures can look like blanks."}, "fillable": {"type": "boolean", "description": "true: fields that can be filled in (default); false: keep it a printed form, tagging each blank as a field of a printed form (PrintField)"}, "name": {"type": "string", "description": "For one blank: its name instead of the text beside it"}, "check_box": {"type": "boolean", "description": "For one blank: make a check box (true) or a text field (false) instead of what it looks like"}}, "required": ["ids"]}}),
         json!({"name": "run_tool", "description": "Run one of TagCraft's repair tools that need no options.", "inputSchema": {"type": "object", "properties": {"tool": {"type": "string", "enum": SIMPLE_TOOLS.iter().map(|t| t.0).collect::<Vec<_>>(), "description": SIMPLE_TOOLS.iter().map(|t| format!("{}: {}", t.0, t.2)).collect::<Vec<_>>().join("; ")}}, "required": ["tool"]}}),
         json!({"name": "delete_empty_tags", "description": "Delete tags that hold no content (Figure, Formula, Form, Link, Annot and Document are kept; tags with alternative or actual text are kept).", "inputSchema": {"type": "object", "properties": {}}}),
@@ -497,7 +497,6 @@ impl Server {
         }
         let keys: Vec<(usize, usize)> = fields.iter().map(|e| (e.page, e.items[0])).collect();
         let no_name: Vec<String> = fields.iter().filter(|e| e.field.as_ref().is_some_and(|f| f.tu.is_none() && crate::forms::offer(f, e.label.as_deref()).is_none())).map(|e| entry_line(d, l, e)).collect();
-        let untagged_named: Vec<String> = fields.iter().filter(|e| e.field.as_ref().is_some_and(|f| f.tu.is_some() && f.owner.is_none())).map(|e| show_key((e.page, e.items[0]))).collect();
         let r = l.name_fields(d, &keys, true, by_columns);
         self.listing = None;
         let mut out = match r.named.len() {
@@ -514,8 +513,8 @@ impl Server {
         if r.kept > 0 {
             out.push_str(&format!(" {} already had a name and kept it.", r.kept));
         }
-        if !untagged_named.is_empty() {
-            out.push_str(&format!(" These have a name but no Form tag: {} (name_field with each id puts it in one and keeps its name).", untagged_named.join(", ")));
+        if r.placed > 0 {
+            out.push_str(&format!(" {} of those were in no Form tag and are in one now.", r.placed));
         }
         if !r.named.is_empty() {
             out.push_str("\nNames given (check each; name_field corrects one):\n");
@@ -1132,6 +1131,20 @@ mod tests {
         assert_eq!(form_issues(&mut s), 0);
         let (t, err) = call(&mut s, 5, "tag_content", json!({"ids": [id_of(&list, "First name")], "as": "P"}));
         assert!(err && t.contains("name_field"), "{t}");
+        // fields that have names and no Form tag are put in one, and keep their names
+        let mut d = crate::tests::made_form();
+        let o = crate::contentlist::owners(&d);
+        let fields: Vec<lopdf::ObjectId> = crate::contentlist::all_entries(&d, &o, false)[0].iter().filter_map(|e| e.field.as_ref().map(|f| f.field)).collect();
+        for (i, f) in fields.iter().enumerate() {
+            crate::forms::name_field(&mut d, *f, &format!("Its own name {i}"), None);
+        }
+        let mut s = Server { doc: Some(d), ..Default::default() };
+        assert!(form_issues(&mut s) > 0);
+        let (t, err) = call(&mut s, 20, "name_all_fields", json!({}));
+        assert!(!err && t == "No field was named. 3 already had a name and kept it. 3 of those were in no Form tag and are in one now.", "{t}");
+        assert_eq!(form_issues(&mut s), 0);
+        let (list, _) = call(&mut s, 21, "list_content", json!({"filter": "fields"}));
+        assert!(list.contains("Its own name 0") && list.contains("Its own name 2"), "{list}");
         // a page that only looks like a form
         let mut s = Server { doc: Some(crate::tests::paper_form()), ..Default::default() };
         let (list, _) = call(&mut s, 6, "list_content", json!({"filter": "fields"}));

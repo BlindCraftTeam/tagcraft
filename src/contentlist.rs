@@ -1259,7 +1259,7 @@ pub struct Tagged {
 
 /// What naming fields did: each field named (its entry and name), how many were put in a Form
 /// tag, radio choices renamed, fields with nothing to name them from, fields that kept the name
-/// they had, and whether the entries held any field at all.
+/// they had, how many of those were put in a Form tag, and whether the entries held any field at all.
 #[derive(Default)]
 pub struct Named {
     pub named: Vec<(Entry, String)>,
@@ -1267,6 +1267,7 @@ pub struct Named {
     pub renamed: usize,
     pub nothing: usize,
     pub kept: usize,
+    pub placed: usize,
     pub no_fields: bool,
 }
 
@@ -1431,17 +1432,22 @@ impl Listing {
     }
 
     /// Names fields from what the form offers, else the text beside them, and puts each in a
-    /// Form tag. With `all` (or several keys), fields that have a name keep it. Radio buttons
+    /// Form tag. With `all` (or several keys), fields that have a name keep it, and those in no
+    /// Form tag are put in one. Radio buttons
     /// whose choices say nothing ("Choice1") are named after the text beside them, when every
     /// button in the group has one and they differ. One undo step.
     pub fn name_fields(&self, d: &mut PdfDoc, keys: &[(usize, usize)], all: bool, by_columns: bool) -> Named {
         let es = self.entries(keys);
         let mut out = Named { no_fields: es.iter().all(|e| e.field.is_none()), ..Default::default() };
         let mut jobs: Vec<(Entry, String, (Option<ObjectId>, crate::model::InsertPos))> = vec![];
+        let mut place: Vec<(Entry, (Option<ObjectId>, crate::model::InsertPos))> = vec![];
         for e in es.iter().filter(|e| e.field.is_some()) {
             let f = e.field.as_ref().unwrap();
             if f.tu.is_some() && (all || keys.len() > 1) {
                 out.kept += 1;
+                if f.owner.is_none() {
+                    place.push((e.clone(), self.field_place(d, e, by_columns)));
+                }
                 continue;
             }
             match crate::forms::offer(f, e.label.as_deref()) {
@@ -1449,9 +1455,10 @@ impl Listing {
                 None => out.nothing += 1,
             }
         }
-        if jobs.is_empty() {
+        if jobs.is_empty() && place.is_empty() {
             return out;
         }
+        out.placed = place.len();
         // the radio groups named here: each button's widget, its choice and the text beside it
         let mut groups: Vec<(ObjectId, Vec<(ObjectId, String, String)>)> = vec![];
         for (e, _, _) in &jobs {
@@ -1475,6 +1482,10 @@ impl Listing {
                     crate::forms::tag_field(d, f.annot, f.page, *target, *pos);
                     out.tagged += 1;
                 }
+            }
+            for (e, (target, pos)) in &place {
+                let f = e.field.as_ref().unwrap();
+                crate::forms::tag_field(d, f.annot, f.page, *target, *pos);
             }
             for (group, members) in &groups {
                 let mut names: Vec<&str> = members.iter().map(|(_, _, l)| l.as_str()).collect();

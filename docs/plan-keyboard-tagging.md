@@ -94,7 +94,7 @@ A new **Content** tab on the right, next to Properties *(my call: the tag tree a
 
 - **Fields in the Content list**, in their place on the page: "Text field, no name, next to: First name:". Field types: text box, checkbox, radio buttons, drop-down, list, button, signature.
 - **Name from the label.** One key gives the field the name of the text beside it: on its left, above it, or for checkboxes on its right. This sets the name screen readers read (TU).
-- **Name every field at once.** A tool names every field from its label, then opens the list filtered to form fields so each name can be checked and corrected.
+- **Name every field at once.** A tool names every field from its label, puts every field that is in no Form tag in one (also the fields that had a name already), then opens the list filtered to form fields so each name can be checked and corrected.
 - **Tag it.** Each field gets its Form tag right after its label in reading order. This is what the checker asks for.
 - **Tab order:** set every page so Tab moves through the fields in tag order (the existing fix).
 - **Radio groups and checkboxes:** the group is named with the question, and each button with its answer.

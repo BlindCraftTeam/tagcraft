@@ -446,7 +446,8 @@ is required are all read. **Show: Form fields** lists only the fields.
 - **Enter** opens **Form Field**, to type the name (with any help it needs, such as *"Date
   of birth (month, day, year)"*) and mark the field **Required**.
 - **Name every field** (under the list) names every field that has none and puts each in a
-  Form tag, then shows the form fields so you can check each name.
+  Form tag. A field that has a name keeps it, and is put in a Form tag if it is in none. Then
+  the list shows the form fields so you can check each name.
 - A group of **radio buttons** is named with the question it asks. Buttons whose choices
   say nothing ("Choice1") get the text beside them as their choice, so a screen reader says
   "Yes" or "No".
