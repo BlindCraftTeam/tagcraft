@@ -10,8 +10,11 @@ pub fn show(ctx: &egui::Context, title: &str, content: impl FnOnce(&mut Ui)) -> 
     // the first one's name
     let id = Id::unique(("tagcraft-dialog", title));
     Modal::new(id).area(Modal::default_area(id).accessible_name(title)).show(ctx, |ui| {
-        ui.set_min_width(360.0);
-        ui.set_max_width((screen.width() - 40.0).clamp(360.0, 640.0));
+        // (in a window narrower than a dialog likes to be, as narrow as the window: its lines
+        // wrap, and nothing is past the window's edge)
+        let least = 360.0f32.min(screen.width() - 40.0);
+        ui.set_min_width(least);
+        ui.set_max_width((screen.width() - 40.0).clamp(least, 640.0));
         // egui offers a window no more than its last size, from before it had more to show
         ui.set_max_height(screen.height());
         crate::app::dialog_heading(ui, title);

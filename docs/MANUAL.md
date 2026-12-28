@@ -175,6 +175,14 @@ drag a PDF file from your file manager onto the window.
 The title bar shows the document's name. A dot after it (for example
 *Sample document •*) means there are unsaved changes.
 
+**In a narrow window, or with very large text** (under 600 points of width, for example
+at 300 percent in a window 1360 pixels wide), the parts are stacked at the window's
+width instead: the ribbon with its groups under each other, the tag tree, the panel's
+tabs in rows, the panel, the page view and the Preview. The window then scrolls down
+only and follows the control that has focus; dialogs, menus and this manual's window
+are as narrow as the window. Tables in dialogs and a page wider than the window scroll
+sideways inside their own area.
+
 **File menu:** Open, Close, Save, Save as..., Undo, Product Information, License
 Information, Quit. **License Information** shows TagCraft's licence (see
 [16. Licence](#16-licence)) and the open-source parts it is built from.

@@ -170,6 +170,10 @@ fn main() -> eframe::Result {
         .with_drag_and_drop(true)
         .with_icon(egui::IconData { rgba: icon::rgba(256), width: 256, height: 256 });
     if screenshot.is_some() {
+        // TAGCRAFT_WINDOW=WIDTHxHEIGHT: another first size, for pictures of a small window
+        if let Some((w, h)) = std::env::var("TAGCRAFT_WINDOW").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)))) {
+            viewport = viewport.with_inner_size([w, h]).with_min_inner_size([200.0, 200.0]);
+        }
         viewport = viewport.with_active(false);
         #[cfg(target_os = "windows")]
         {

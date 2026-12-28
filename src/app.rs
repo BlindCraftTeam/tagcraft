@@ -188,6 +188,17 @@ pub struct App {
     requested: Option<(u64, usize, f32)>,
     /// The page view in the window's colours (Viewer tab), not its own.
     page_colours: bool,
+    /// The window is narrower than MIN_LAYOUT (very large text, or a small window): its parts are
+    /// stacked one under the other at the window's width, and the window scrolls down only.
+    narrow: bool,
+    /// The height of everything above and below the page view when the parts are stacked.
+    stack_h: f32,
+    /// The widths the side panels were given (at first, or by their dividers): they are taken
+    /// again, as far as there is room, when the room changes.
+    side_w: [Option<f32>; 2],
+    /// The room changed in this frame (another text size or window size, or the parts are side
+    /// by side again): the side panels take those widths.
+    unstacked: bool,
     page_error: Option<String>,
     page: usize,
     page_box: String,
@@ -349,6 +360,21 @@ fn reserve(ui: &mut egui::Ui, panel: egui::Panel) -> Rect {
     panel.show(ui, |ui| ui.max_rect()).inner
 }
 
+/// A side panel: at the window's side, as wide as it was dragged; or, with the window's parts
+/// stacked, across the window at a set height. Both have one name, so what is in the panel keeps
+/// its identity (and focus) when the window goes from one to the other; `back` is the width the
+/// side panel was given, taken again (as far as `range` lets it) in a frame in which the room
+/// changed: a panel made narrower by large text is as wide as before when the text is small again.
+fn side_panel(side: egui::Panel, across: egui::Panel, stacked: bool, back: Option<f32>, height: f32, default: f32, range: std::ops::RangeInclusive<f32>) -> egui::Panel {
+    if stacked {
+        return across.resizable(false).exact_size(height);
+    }
+    match back {
+        Some(w) => side.resizable(true).exact_size(w.clamp(*range.start(), *range.end())),
+        None => side.resizable(true).default_size(default).size_range(range),
+    }
+}
+
 /// Fills a rect kept by `reserve`; returns the content's height.
 fn fill(ui: &mut egui::Ui, rect: Rect, salt: &str, add: impl FnOnce(&mut egui::Ui)) -> f32 {
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(salt).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -443,6 +469,10 @@ const MIN_ZOOM: f32 = 0.5;
 /// The least room the window's contents are laid out in, in points. With large text a window holds
 /// fewer points than this, and then all of it scrolls, to the control that has focus too.
 const MIN_LAYOUT: Vec2 = Vec2::new(600.0, 420.0);
+/// With the window's parts stacked: the heights of the tag tree, the panel and the page view.
+const STACKED_TREE: f32 = 320.0;
+const STACKED_PANEL: f32 = 420.0;
+const STACKED_PAGE: f32 = 420.0;
 const MAX_ZOOM: f32 = 3.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -477,6 +507,10 @@ impl App {
             textures: HashMap::new(),
             requested: None,
             page_colours: screenshot.is_none() && crate::settings::page_colours(),
+            narrow: false,
+            stack_h: 1200.0,
+            side_w: [None, None],
+            unstacked: false,
             page_error: None,
             page: 0,
             page_box: "1".into(),
@@ -664,6 +698,39 @@ impl App {
                 }
                 "fixroles" => self.open_fix_roles(),
                 "removelang" => self.dialog = Some(Dialog::RemoveProp { key: "Lang", title: "Remove Language Assignments", opt: RemoveIn { structure: true, tagged_content: true, untagged_content: true } }),
+                // the other dialogs, to see each in a narrow window
+                "enclose" => self.dialog = Some(Dialog::Enclose { s: "Sect".into(), selection_order: false }),
+                "rename" => {
+                    if let Some(d) = &self.doc {
+                        let names: Vec<String> = d.tree.nodes.values().map(|n| n.s.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+                        self.dialog = Some(Dialog::Rename { rows: names.into_iter().map(|n| (n.clone(), n)).collect() });
+                    }
+                }
+                "destsdialog" => self.dialog = Some(Dialog::Destinations { kinds: DestKinds { headings: true, ..Default::default() } }),
+                "confirm" => self.dialog = Some(Dialog::Confirm { title: "Tag Text Automatically".into(), text: TAG_TEXT_ASK.into(), action: ConfirmAction::TagText }),
+                "notsaved" => self.dialog = Some(Dialog::NotSaved { then: After::Close }),
+                "license" => self.dialog = Some(Dialog::Message { title: "License Information".into(), text: LICENSE_INFO.into() }),
+                "about" => self.dialog = Some(Dialog::About),
+                "alttext" => {
+                    if let Some(id) = self.primary() {
+                        self.dialog = Some(Dialog::AltText { id, text: String::new() });
+                    }
+                }
+                "field" => self.dialog = Some(Dialog::Field { key: (0, 0), name: "Your first name and middle initial".into(), required: false }),
+                "blanks" => self.dialog = Some(Dialog::Blanks { keys: vec![(0, 0)], name: "Date of birth".into(), check: false, fillable: true }),
+                "changetype" => {
+                    if let Some(id) = self.primary() {
+                        self.dialog = Some(Dialog::ChangeType { id, s: "P".into() });
+                    }
+                }
+                // (the dialog's rows made from the headings, for a document with no table of contents)
+                "linktoc" => {
+                    if let Some(d) = &self.doc {
+                        let heads: Vec<(ObjectId, String)> = d.tree.order.iter().filter(|i| d.tree.nodes[i].role().starts_with('H')).map(|i| (*i, d.full_text(*i))).collect();
+                        let rows = heads.iter().map(|(i, t)| (*i, format!("{t} . . . . 1"), Some(*i), false, true)).collect();
+                        self.dialog = Some(Dialog::LinkToc { rows, heads });
+                    }
+                }
                 "alt" => {
                     if let Some(id) = self.primary() {
                         if let Some(d) = self.doc.as_mut() {
@@ -894,6 +961,10 @@ impl App {
                 }
             });
         }
+        // (stacked, the side panels have no dividers)
+        if self.narrow {
+            list.clear();
+        }
         self.dividers = list.into_iter().map(|(id, grow, shrink, _, _)| (id, grow, shrink)).collect();
         if self.preview_open {
             self.dividers.push((preview_divider_id(), Key::ArrowUp, Key::ArrowDown));
@@ -1044,7 +1115,7 @@ impl App {
 
     fn header(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("header").frame(egui::Frame::NONE.fill(pal().accent).inner_margin(egui::Margin::symmetric(10, 6))).show(ui, |ui| {
-            ui.horizontal(|ui| {
+            row(ui, self.narrow, |ui| {
                 caption(ui, RichText::new("TagCraft").color(pal().on_accent).strong().size(16.0));
                 caption(ui, RichText::new("PDF accessibility editor").color(pal().on_accent_soft));
                 if let Some(d) = &self.doc {
@@ -1069,7 +1140,7 @@ impl App {
     fn ribbon(&mut self, ui: &mut egui::Ui) {
         use crate::icons::{self as ic, icon, with, Badge};
         egui::Panel::top("ribbon").frame(egui::Frame::NONE.fill(pal().ribbon).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 2 })).show(ui, |ui| {
-            ui.horizontal(|ui| {
+            row(ui, self.narrow, |ui| {
                 // File opens a menu; the other tabs switch the ribbon
                 let file = ui.add(egui::Button::new(RichText::new("File").color(pal().on_accent)).fill(pal().accent).min_size(Vec2::new(54.0, 22.0)));
                 menu_button_info(ui, &file, self.file_menu);
@@ -1138,7 +1209,7 @@ impl App {
                 let current = tabs.iter().position(|(t, _)| *t == self.ribbon).unwrap_or(0);
                 let group = crate::keys::Roving::new(egui::Id::unique("ribbon-tabs"), tabs.len(), current);
                 ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::TabList).accessibility_label("Ribbon"), |ui| {
-                    ui.horizontal(|ui| {
+                    row(ui, self.narrow, |ui| {
                         for (i, (t, label)) in tabs.iter().enumerate() {
                             let sel = self.ribbon == *t;
                             let txt = if sel { RichText::new(*label).strong().color(pal().on_accent) } else { RichText::new(*label) };
@@ -1201,8 +1272,15 @@ impl App {
             });
             ui.add_space(2.0);
             let has = self.doc.is_some();
+            // side by side, scrolling sideways when they don't fit; stacked, a group under a group,
+            // each with its buttons in as many rows as it needs
+            let room = ui.available_width();
+            let narrow = self.narrow;
             egui::ScrollArea::horizontal().id_salt("ribbonscroll").show(ui, |ui| {
-                ui.horizontal(|ui| {
+                if narrow {
+                    ui.set_max_width(room);
+                }
+                let groups = |ui: &mut egui::Ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     match self.ribbon {
                         RibbonTab::Structure => {
@@ -1453,7 +1531,12 @@ impl App {
                             });
                         }
                     }
-                });
+                };
+                if narrow {
+                    ui.vertical(groups);
+                } else {
+                    ui.horizontal(groups);
+                }
             });
         });
     }
@@ -1636,25 +1719,34 @@ impl App {
         let h = fill(ui, rect, "status-fill", |ui| {
             // the verdict on the right first, then the message in the room that is left (cut
             // off with "…", the whole of it on hover and for screen readers)
+            // the whole message (wrapped, not cut off), a live region: every new message
+            // is announced without moving focus
+            let status = self.status.clone();
+            let message = |ui: &mut egui::Ui| {
+                let r = ui.add(egui::Label::new(RichText::new(&status).small()).wrap());
+                ui.ctx().accesskit_node_builder(r.id, |node| {
+                    node.set_role(egui::accesskit::Role::Status);
+                    node.set_live(egui::accesskit::Live::Polite);
+                    node.clear_value();
+                    node.clear_description();
+                    node.set_label(status.clone());
+                });
+            };
+            let verdict = self.report.as_ref().filter(|_| self.doc.is_some()).map(|r| (r.summary.text(), summary_color(r.summary).0));
+            // with the window's parts stacked: the message, and the verdict under it
+            if self.narrow {
+                message(ui);
+                if let Some((text, c)) = verdict {
+                    ui.add(egui::Label::new(RichText::new(text).small().color(c)).wrap());
+                }
+                return;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let (Some(r), Some(_)) = (&self.report, &self.doc) {
-                    let (c, _) = summary_color(r.summary);
-                    ui.label(RichText::new(r.summary.text()).small().color(c));
+                if let Some((text, c)) = verdict {
+                    ui.label(RichText::new(text).small().color(c));
                     ui.add_space(12.0);
                 }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    // the whole message (wrapped, not cut off), a live region: every new message
-                    // is announced without moving focus
-                    let status = self.status.clone();
-                    let r = ui.add(egui::Label::new(RichText::new(&status).small()).wrap());
-                    ui.ctx().accesskit_node_builder(r.id, |node| {
-                        node.set_role(egui::accesskit::Role::Status);
-                        node.set_live(egui::accesskit::Live::Polite);
-                        node.clear_value();
-                        node.clear_description();
-                        node.set_label(status.clone());
-                    });
-                });
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), message);
             });
         });
         keep_height(ui.ctx(), &mut self.status_h, h);
@@ -1662,11 +1754,26 @@ impl App {
 
     // ---------- tree ----------
 
+    /// Notes the width a side panel was given: its first width, or one from its divider. A width
+    /// it only has because there is less room (large text) is not noted, so it gets the width it
+    /// was given back when there is room again.
+    fn keep_side_width(&mut self, which: usize, now: f32, range: std::ops::RangeInclusive<f32>) {
+        if self.narrow || self.unstacked {
+            return;
+        }
+        let given = self.side_w[which].map(|w| w.clamp(*range.start(), *range.end()));
+        if given.is_none_or(|g| (g - now).abs() > 0.5) {
+            self.side_w[which] = Some(now);
+        }
+    }
+
     fn tree_panel(&mut self, ui: &mut egui::Ui) {
         // widths in proportion to the window, so large text (where a point is bigger and the
         // window holds fewer of them) still leaves room for the page between the panels
         let w = self.layout.x;
-        egui::Panel::left("tree").resizable(true).default_size(340.0f32.min(w * 0.28)).size_range(220.0f32.min(w * 0.2)..=(w * 0.32).max(120.0)).show(ui, |ui| {
+        let range = 220.0f32.min(w * 0.2)..=(w * 0.32).max(120.0);
+        let side = side_panel(egui::Panel::left("tree"), egui::Panel::top("tree"), self.narrow, self.unstacked.then_some(self.side_w[0]).flatten(), STACKED_TREE, 340.0f32.min(w * 0.28), range.clone());
+        let shown = side.show(ui, |ui| {
             ui.add_space(4.0);
             let h = ui.label(RichText::new("Logical Structure Tree").strong());
             heading_info(ui, &h, "Logical Structure Tree", 2);
@@ -1813,6 +1920,7 @@ impl App {
             self.search = search;
             keep_height(ui.ctx(), &mut self.search_h, h);
         });
+        self.keep_side_width(0, shown.response.rect.width(), range);
     }
 
     /// The page objects (page, item index) a tag's marked-content kid shows.
@@ -2286,19 +2394,29 @@ impl App {
         }).collect();
         let gap = 4.0;
         let lengths: Vec<f32> = words.iter().map(|(g, _)| g.size().x + 16.0).collect();
-        let strips = strips(&lengths, gap, ui.available_height() - 6.0);
+        // down the window's right edge, the words turned; or, with the window's parts stacked, in
+        // rows across it
+        let narrow = self.narrow;
+        let strips = strips(&lengths, gap, if narrow { ui.available_width() } else { ui.available_height() } - 6.0);
         let count = strips.iter().max().map_or(1, |s| s + 1);
-        egui::Panel::right("righttabs").resizable(false).exact_size(28.0 * count as f32).frame(egui::Frame::NONE.fill(pal().ribbon)).show(ui, |ui| {
+        let panel = if narrow { egui::Panel::top("righttabs") } else { egui::Panel::right("righttabs") };
+        panel.resizable(false).exact_size(28.0 * count as f32).frame(egui::Frame::NONE.fill(pal().ribbon)).show(ui, |ui| {
             let area = ui.max_rect();
             ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::TabList).accessibility_label("Panels"), |ui| {
-            let mut y = area.top() + 6.0;
+            // along the strip, from its start
+            let mut y = 6.0;
             for (i, (t, l)) in tabs.into_iter().enumerate() {
                 let sel = i == current;
                 let (galley, color) = words[i].clone();
                 if i > 0 && strips[i] != strips[i - 1] {
-                    y = area.top() + 6.0;
+                    y = 6.0;
                 }
-                let rect = Rect::from_min_size(Pos2::new(area.left() + 2.0 + 28.0 * strips[i] as f32, y), Vec2::new(24.0, lengths[i]));
+                let across = 2.0 + 28.0 * strips[i] as f32;
+                let rect = if narrow {
+                    Rect::from_min_size(Pos2::new(area.left() + y, area.top() + across), Vec2::new(lengths[i], 24.0))
+                } else {
+                    Rect::from_min_size(Pos2::new(area.left() + across, area.top() + y), Vec2::new(24.0, lengths[i]))
+                };
                 y += lengths[i] + gap;
                 let resp = ui.interact(rect, egui::Id::unique(("right-tab", l)), group.sense(ui, i));
                 tab_info(ui, &resp, l, sel);
@@ -2312,9 +2430,13 @@ impl App {
                     let kind = if sel { StrokeKind::Outside } else { StrokeKind::Inside };
                     ui.painter().rect_stroke(rect.shrink(1.0), CornerRadius::same(3), Stroke::new(1.5, pal().focus), kind);
                 }
-                // text turned a quarter clockwise, reading top to bottom
-                let pos = Pos2::new(rect.center().x + galley.size().y / 2.0, rect.min.y + 8.0);
-                ui.painter().add(egui::epaint::TextShape::new(pos, galley, color).with_angle(std::f32::consts::FRAC_PI_2));
+                if narrow {
+                    ui.painter().galley(Pos2::new(rect.min.x + 8.0, rect.center().y - galley.size().y / 2.0), galley, color);
+                } else {
+                    // text turned a quarter clockwise, reading top to bottom
+                    let pos = Pos2::new(rect.center().x + galley.size().y / 2.0, rect.min.y + 8.0);
+                    ui.painter().add(egui::epaint::TextShape::new(pos, galley, color).with_angle(std::f32::consts::FRAC_PI_2));
+                }
                 if resp.clicked() {
                     self.right = t;
                 }
@@ -2326,7 +2448,9 @@ impl App {
     fn right_panel(&mut self, ui: &mut egui::Ui) {
         // see tree_panel: in proportion to the window
         let w = self.layout.x;
-        egui::Panel::right("right").resizable(true).default_size(340.0f32.min(w * 0.3)).size_range(250.0f32.min(w * 0.22)..=(w * 0.36).max(140.0)).show(ui, |ui| {
+        let range = 250.0f32.min(w * 0.22)..=(w * 0.36).max(140.0);
+        let side = side_panel(egui::Panel::right("right"), egui::Panel::top("right"), self.narrow, self.unstacked.then_some(self.side_w[1]).flatten(), STACKED_PANEL, 340.0f32.min(w * 0.3), range.clone());
+        let shown = side.show(ui, |ui| {
             ui.add_space(4.0);
             let title = match self.right {
                 RightTab::Properties => "Properties",
@@ -2359,6 +2483,7 @@ impl App {
                 RightTab::Checker | RightTab::Content => {}
             });
         });
+        self.keep_side_width(1, shown.response.rect.width(), range);
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
@@ -2427,7 +2552,7 @@ impl App {
                 ui.end_row();
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Common languages:").small());
             for l in ["en-US", "en-GB", "de-DE", "fr-FR", "es-ES"] {
                 if ui.small_button(l).clicked() {
@@ -4402,7 +4527,11 @@ impl App {
                 m.move_focus(egui::FocusDirection::Next);
             });
         }
+        // in a narrow window (its parts stacked) a dialog is as wide as the window: what stands
+        // side by side goes on lines of its own, and a drop-down list's words wrap
+        let narrow = self.narrow;
         let modal = crate::dialogs::show(ctx, &title, |ui| {
+            let full = ui.available_width();
             match &mut dlg {
                 Dialog::Insert { target, pos, s } => {
                     ui.label(match pos {
@@ -4448,7 +4577,9 @@ impl App {
                 }
                 Dialog::DeleteEmpty { types, non_standard, keep_alt, keep_actual } => {
                     ui.label("Delete tags of these types that hold no content:");
-                    egui::Grid::new("det").num_columns(6).show(ui, |ui| {
+                    // six in a row, or as many as the dialog has room for
+                    let per_row = ((full / 100.0) as usize).clamp(2, 6);
+                    egui::Grid::new("det").num_columns(per_row).show(ui, |ui| {
                         for (i, t) in STANDARD_TYPES.iter().enumerate() {
                             let mut on = types.contains(*t);
                             if ui.checkbox(&mut on, *t).changed() {
@@ -4458,7 +4589,7 @@ impl App {
                                     types.remove(*t);
                                 }
                             }
-                            if i % 6 == 5 {
+                            if i % per_row == per_row - 1 {
                                 ui.end_row();
                             }
                         }
@@ -4483,7 +4614,7 @@ impl App {
                     }
                 }
                 Dialog::Rename { rows } => {
-                    crate::dialogs::list(ui, egui::ScrollArea::vertical().max_height(360.0), |ui| {
+                    crate::dialogs::list(ui, table_area(narrow, full).max_height(360.0), |ui| {
                         let grid = egui::Grid::new("ren").striped(true);
                         crate::table::Table::show(ui, "Tag names", &["Current Tag Name", "New Tag Name"], grid, |ui, t| {
                             for (a, b) in rows.iter_mut() {
@@ -4575,7 +4706,7 @@ impl App {
                     }
                     ui.label("Each cell of the table. Header cells (TH) need a scope: Column for headers above their column, Row for headers at the start of their row.");
                     let mut ops: Vec<(ObjectId, Option<&'static str>, Option<&'static str>)> = vec![];
-                    ui.horizontal(|ui| {
+                    row(ui, narrow, |ui| {
                         if ui.button("First row is column headers").clicked() {
                             for (c, ..) in rows.first().into_iter().flatten() {
                                 ops.push((*c, Some("TH"), Some("Column")));
@@ -4592,7 +4723,8 @@ impl App {
                     if rows.is_empty() {
                         ui.label(RichText::new("This table has no rows (TR tags) yet.").color(pal().fail));
                     }
-                    crate::dialogs::list(ui, egui::ScrollArea::both().max_height(380.0), |ui| {
+                    let area = if narrow { egui::ScrollArea::both().max_width(full) } else { egui::ScrollArea::both() };
+                    crate::dialogs::list(ui, area.max_height(380.0), |ui| {
                         let widest = rows.iter().map(Vec::len).max().unwrap_or(0);
                         let heads: Vec<String> = std::iter::once("Row".to_string()).chain((1..=widest).map(|c| format!("Cell {c}"))).collect();
                         let heads: Vec<&str> = heads.iter().map(String::as_str).collect();
@@ -4653,7 +4785,7 @@ impl App {
                 }
                 Dialog::InsertSpaces { opt } => {
                     ui.label("Add a space character between pieces of tagged text that are separated only by a gap or a line break, so screen readers and copying see separate words.");
-                    egui::Grid::new("spaceopts").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                    let fields = |ui: &mut egui::Ui| {
                         let rows: [(&str, &mut f64, f64, &str); 4] = [
                             ("Missing space width (% of height)", &mut opt.missing_width, crate::spaces::LIMITS[0], "The width of a space for fonts that have none"),
                             ("Acceptable base line displacement (% of height)", &mut opt.baseline, crate::spaces::LIMITS[1], "Text further above or below than this is on a new line: a space is added"),
@@ -4663,9 +4795,17 @@ impl App {
                         for (label, v, max, tip) in rows {
                             let l = caption(ui, label).tip(tip);
                             ui.add(egui::DragValue::new(v).range(0.0..=max).speed(1.0).suffix("%")).labelled_by(l.id).tip(tip);
-                            ui.end_row();
+                            if !narrow {
+                                ui.end_row();
+                            }
                         }
-                    });
+                    };
+                    // each number beside its name, or under it
+                    if narrow {
+                        ui.vertical(fields);
+                    } else {
+                        egui::Grid::new("spaceopts").num_columns(2).spacing([10.0, 6.0]).show(ui, fields);
+                    }
                     ui.checkbox(&mut opt.force_font, "Force use of built-in space font").tip("Write every space with TagCraft's own invisible space font instead of the text's font");
                     ui.label(RichText::new("Untagged text and artifacts are left as they are.").small());
                     if ok_cancel(ui, &mut keep) {
@@ -4707,7 +4847,7 @@ impl App {
                                 ui.label("No OCR language is installed yet: download one below.");
                             } else {
                                 let shown = format!("{} ({lang})", crate::ocr::language_name(lang));
-                                let r = egui::ComboBox::from_id_salt("ocrlang").selected_text(shown).width(240.0).show_ui(ui, |ui| {
+                                let r = fitted(egui::ComboBox::from_id_salt("ocrlang"), 240.0, full, narrow).selected_text(shown).show_ui(ui, |ui| {
                                     for (c, _) in langs.iter() {
                                         choose(ui, lang, c.clone(), format!("{} ({c})", crate::ocr::language_name(c)));
                                     }
@@ -4723,7 +4863,7 @@ impl App {
                                     *get = missing[0].0.to_string();
                                 }
                                 ui.horizontal(|ui| {
-                                    let r = egui::ComboBox::from_id_salt("ocrget").selected_text(crate::ocr::language_name(get)).width(180.0).show_ui(ui, |ui| {
+                                    let r = fitted(egui::ComboBox::from_id_salt("ocrget"), 180.0, full, narrow).selected_text(crate::ocr::language_name(get)).show_ui(ui, |ui| {
                                         for (c, n) in &missing {
                                             choose(ui, get, c.to_string(), *n);
                                         }
@@ -4769,7 +4909,7 @@ impl App {
                 }
                 Dialog::LinkToc { rows, heads } => {
                     ui.label("Each ticked entry gets a link to the heading chosen for it. Entries were matched to headings by their text.");
-                    crate::dialogs::list(ui, egui::ScrollArea::vertical().max_height(360.0), |ui| {
+                    crate::dialogs::list(ui, table_area(narrow, full).max_height(360.0), |ui| {
                         let grid = egui::Grid::new("toc").striped(true).spacing([10.0, 6.0]);
                         crate::table::Table::show(ui, "Table of contents entries", &["Link", "Table of contents entry", "Goes to heading"], grid, |ui, t| {
                             for (i, (_, text, target, linked, on)) in rows.iter_mut().enumerate() {
@@ -4782,7 +4922,7 @@ impl App {
                                 t.row_header(ui, &entry, |ui| ui.label(&entry));
                                 t.cell(ui, |ui| {
                                     let cur = target.and_then(|t| heads.iter().find(|h| h.0 == t)).map(|h| short(&h.1, 45)).unwrap_or_else(|| "(choose a heading)".into());
-                                    let cb = egui::ComboBox::from_id_salt(("tochead", i)).selected_text(cur).width(260.0).show_ui(ui, |ui| {
+                                    let cb = fitted(egui::ComboBox::from_id_salt(("tochead", i)), 260.0, full, narrow).selected_text(cur).show_ui(ui, |ui| {
                                         for h in heads.iter() {
                                             if option(ui, *target == Some(h.0), short(&h.1, 60), egui::accesskit::Role::ListBoxOption).clicked() {
                                                 chosen(ui);
@@ -4808,11 +4948,11 @@ impl App {
                     }
                 }
                 Dialog::Unicode { fonts, sel, edits, only_unmapped } => {
-                    ui.horizontal(|ui| {
+                    row(ui, narrow, |ui| {
                         caption(ui, "Font:");
                         let names: Vec<String> = fonts.iter().map(|f| format!("{} ({} codes, {} without Unicode)", f.name, f.codes.len(), f.unmapped())).collect();
                         let before = *sel;
-                        let cb = egui::ComboBox::from_id_salt("ufont").selected_text(names.get(*sel).cloned().unwrap_or_default()).width(420.0).show_ui(ui, |ui| {
+                        let cb = fitted(egui::ComboBox::from_id_salt("ufont"), 420.0, full, narrow).selected_text(names.get(*sel).cloned().unwrap_or_default()).show_ui(ui, |ui| {
                             for (i, n) in names.iter().enumerate() {
                                 choose(ui, sel, i, n);
                             }
@@ -4825,7 +4965,8 @@ impl App {
                     ui.checkbox(only_unmapped, "Show only codes without a Unicode mapping");
                     ui.label(RichText::new("Type the text each code should be read as (for example a letter, or \"fi\" for a ligature). Empty fields stay as they are.").small());
                     if let Some(f) = fonts.get(*sel) {
-                        crate::dialogs::list(ui, egui::ScrollArea::vertical().max_height(380.0), |ui| {
+                        // (a table: in a narrow window it scrolls sideways inside the dialog)
+                        crate::dialogs::list(ui, table_area(narrow, full).max_height(380.0), |ui| {
                             let grid = egui::Grid::new("ucodes").striped(true).spacing([10.0, 4.0]);
                             crate::table::Table::show(ui, "Codes", &["Code", "Now reads as", "New text", "Used in"], grid, |ui, t| {
                                 for (code, cur, used) in &f.codes {
@@ -4880,10 +5021,10 @@ impl App {
                         };
                         format!("{}: {what}", n.label())
                     };
-                    ui.horizontal(|ui| {
+                    row(ui, narrow, |ui| {
                         caption(ui, "Font:");
                         let names: Vec<String> = needs.iter().map(|n| line(n, choices.get(&n.id).copied().flatten())).collect();
-                        let cb = egui::ComboBox::from_id_salt("efont").selected_text(names.get(*sel).cloned().unwrap_or_default()).width(520.0).show_ui(ui, |ui| {
+                        let cb = fitted(egui::ComboBox::from_id_salt("efont"), 520.0, full, narrow).selected_text(names.get(*sel).cloned().unwrap_or_default()).show_ui(ui, |ui| {
                             for (i, n) in names.iter().enumerate() {
                                 choose(ui, sel, i, n);
                             }
@@ -4905,9 +5046,9 @@ impl App {
                                 },
                                 None => ui.label(format!("{} isn't on this computer. Install it and open Embed Fonts again, or choose a font to use in its place.", n.plain_name())),
                             };
-                            ui.horizontal(|ui| {
+                            row(ui, narrow, |ui| {
                                 let l = caption(ui, "Search the installed fonts:");
-                                ui.add(egui::TextEdit::singleline(search).desired_width(240.0)).labelled_by(l.id);
+                                ui.add(egui::TextEdit::singleline(search).desired_width(240.0f32.min(full - 8.0))).labelled_by(l.id);
                             });
                             let key = (*sel, search.trim().to_string());
                             if offered_for.as_ref() != Some(&key) {
@@ -4937,9 +5078,9 @@ impl App {
                                 }
                             };
                             let mut v = cur;
-                            ui.horizontal(|ui| {
+                            row(ui, narrow, |ui| {
                                 caption(ui, "Embed with:");
-                                let cb = egui::ComboBox::from_id_salt("eface").selected_text(text(cur)).width(520.0).show_ui(ui, |ui| {
+                                let cb = fitted(egui::ComboBox::from_id_salt("eface"), 520.0, full, narrow).selected_text(text(cur)).show_ui(ui, |ui| {
                                     choose(ui, &mut v, None, "Don't embed it");
                                     if let Some(c) = cur.filter(|c| !offered.iter().any(|o| o.0 == *c)) {
                                         choose(ui, &mut v, Some(c), faces[c].label());
@@ -5695,16 +5836,17 @@ fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     // thin divider before the next group
     // a named group for screen readers ("Tags & Roles, grouping"); the name under it isn't a
     // Tab stop of its own
+    let narrow = ui.data(|d| d.get_temp::<bool>(narrow_key())).unwrap_or(false);
     ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::Group).accessibility_label(title), |ui| {
         ui.vertical(|ui| {
-            let row = ui.horizontal(|ui| add(ui)).response;
+            let row = row(ui, narrow, add).response;
             ui.allocate_ui_with_layout(Vec2::new(row.rect.width(), 16.0), egui::Layout::top_down(egui::Align::Center), |ui| {
                 caption(ui, RichText::new(title).size(11.0).color(pal().soft));
             });
         });
     });
     ui.add_space(4.0);
-    ui.add(egui::Separator::default().vertical().spacing(4.0));
+    ui.add(if narrow { egui::Separator::default().horizontal().spacing(4.0) } else { egui::Separator::default().vertical().spacing(4.0) });
     ui.add_space(4.0);
 }
 
@@ -5744,6 +5886,13 @@ fn choose<V: PartialEq>(ui: &mut egui::Ui, cur: &mut V, v: V, text: impl Into<eg
 /// makes these toggle buttons; screen readers get an option, and whether it is the chosen one.
 /// Focus goes to the chosen one when the list opens.
 fn option(ui: &mut egui::Ui, on: bool, text: impl Into<egui::WidgetText>, role: egui::accesskit::Role) -> egui::Response {
+    // in a narrow window a long choice wraps inside the window (egui lets a list be as wide as
+    // its longest choice)
+    if ui.data(|d| d.get_temp::<bool>(narrow_key())).unwrap_or(false) {
+        let room = ui.ctx().content_rect().width() - 40.0;
+        ui.set_max_width(room.min(ui.max_rect().width().max(120.0)).max(120.0).min(room));
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+    }
     let r = ui.selectable_label(on, text);
     ui.ctx().accesskit_node_builder(r.id, |node| {
         node.set_role(role);
@@ -5935,10 +6084,18 @@ impl eframe::App for App {
         // the status line stays in sight under what scrolls
         let status_rect = reserve(ui, egui::Panel::bottom("status").exact_size(self.status_h + 6.0).frame(egui::Frame::NONE.fill(pal().ribbon).inner_margin(egui::Margin::symmetric(8, 3))));
         let view = ui.available_size();
-        self.layout = view.max(MIN_LAYOUT);
+        // narrower than the parts need side by side: they are stacked at the window's width, and
+        // the window scrolls down only (no line of text has to be scrolled sideways to be read)
+        let narrow = view.x < MIN_LAYOUT.x;
+        let room = if narrow { view } else { view.max(MIN_LAYOUT) };
+        self.unstacked = self.narrow && !narrow || !narrow && (room.x - self.layout.x).abs() > 0.5;
+        self.narrow = narrow;
+        ui.data_mut(|d| d.insert_temp(narrow_key(), narrow));
+        self.layout = if narrow { Vec2::new(view.x, (self.stack_h + STACKED_PAGE).max(view.y)) } else { view.max(MIN_LAYOUT) };
         // always in a scrolling area, so the controls keep their identity (and focus) when the
         // text size changes
-        egui::ScrollArea::both().id_salt("window").auto_shrink([false, false]).show(ui, |ui| {
+        let scroll = if narrow { egui::ScrollArea::vertical() } else { egui::ScrollArea::both() };
+        scroll.id_salt("window").auto_shrink([false, false]).show(ui, |ui| {
             let all = Rect::from_min_size(ui.max_rect().min, self.layout);
             ui.scope_builder(egui::UiBuilder::new().max_rect(all), |ui| self.window(ui));
             if self.layout != view {
@@ -5990,10 +6147,52 @@ impl App {
         self.tree_panel(ui);
         self.right_tabs(ui);
         self.right_panel(ui);
+        if self.narrow {
+            let stack = self.layout.y - ui.available_rect_before_wrap().height();
+            if (stack - self.stack_h).abs() > 0.5 {
+                self.stack_h = stack;
+                ui.ctx().request_repaint();
+            }
+        }
         self.page_view(ui);
         self.bottom_panel(ui, bottom_rect);
         self.name_dividers(ui);
     }
+}
+
+/// Things side by side: in one row, or, where the window's parts are stacked, in as many rows as
+/// they need. (One kind of child either way, so what is in it keeps its identity.)
+fn row<R>(ui: &mut egui::Ui, wrapped: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    if wrapped {
+        ui.horizontal_wrapped(add)
+    } else {
+        ui.horizontal(add)
+    }
+}
+
+/// Where a dialog's table scrolls: up and down; in a narrow window sideways too, inside the
+/// dialog's `full` width (rows and columns keep their places, and the dialog stays in the window).
+fn table_area(narrow: bool, full: f32) -> egui::ScrollArea {
+    if narrow {
+        egui::ScrollArea::both().max_width(full)
+    } else {
+        egui::ScrollArea::vertical()
+    }
+}
+
+/// A drop-down list `want` wide; in a narrow window no wider than the `full` width its dialog
+/// has, with the chosen words wrapped.
+fn fitted(list: egui::ComboBox, want: f32, full: f32, narrow: bool) -> egui::ComboBox {
+    if narrow {
+        list.width(want.min(full - 8.0)).wrap()
+    } else {
+        list.width(want)
+    }
+}
+
+/// Where a frame notes that the window's parts are stacked, for the ribbon's groups.
+fn narrow_key() -> egui::Id {
+    egui::Id::unique("tagcraft-narrow")
 }
 
 #[cfg(test)]

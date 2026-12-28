@@ -42,6 +42,7 @@ fn describe(r: &egui::Response, text: &str) {
 
 fn show(ui: &mut egui::Ui, text: WidgetText) {
     // as egui's own tooltips: text that changes doesn't make them narrower and narrower
-    ui.set_max_width(ui.spacing().tooltip_width);
+    // (and never wider than the window, where that is narrow)
+    ui.set_max_width(ui.spacing().tooltip_width.min(ui.ctx().content_rect().width() - 24.0));
     ui.add(egui::Label::new(text).sense(Sense::hover()));
 }

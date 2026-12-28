@@ -422,6 +422,10 @@ impl Viewer {
             .open(&mut open)
             .default_size([screen.width().min(980.0) - 40.0, screen.height() - 80.0])
             .default_pos(screen.min + egui::vec2(20.0, 40.0))
+            // never wider than TagCraft's window, so no line of it is past the window's edge
+            .min_width(220.0f32.min(screen.width() - 24.0))
+            .max_width(screen.width() - 24.0)
+            .constrain_to(screen)
             .resizable(true)
             .collapsible(false)
             .vscroll(false)

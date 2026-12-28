@@ -53,7 +53,7 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
   - **Text cursor:** as thick as Windows sets it.
 - TagCraft's text reads at 4.5:1 or more against its background (7:1 in high contrast; buttons that can't be used yet are paler), and icons, control edges and the focus ring at 3:1; TagCraft's tests check every colour.
 - The page view zooms from 10 % to 500 %, with Fit Page and Page Width. The page is shown as it prints, or, with **Window Colours** on the Viewer tab, in the window's colours: its text in the text colour on the background colour, as high contrast or dark mode set them. The choice is kept for next time, and the PDF is not changed.
-- The whole window, text and controls together, can be made larger with Ctrl and plus, on top of the system's text size; the size is kept for next time. At twice the size the side panels take a share of the window, so the page stays in view between them, and the panels' contents scroll. When the text is so large that the window's parts no longer fit, the whole window scrolls and follows the control that has focus, and the status line stays in sight.
+- The whole window, text and controls together, can be made larger with Ctrl and plus, on top of the system's text size; the size is kept for next time. At twice the size the side panels take a share of the window, so the page stays in view between them, and the panels' contents scroll. When the text is so large, or the window so small, that the window's parts no longer fit side by side (under 600 points of width, for example at 300 percent in a window 1360 pixels wide), they are stacked at the window's width: the ribbon with its groups under each other, the tag tree, the panel tabs in rows, the panel, the page and the Preview. The window then scrolls down only and follows the control that has focus, the status line stays in sight, and focus stays on its control when the parts are stacked or side by side again. Dialogs, menus, tips and the manual's window are no wider than the window, down to 320 points.
 - On a small screen, or at a large scale, TagCraft starts filling the screen, so no part of it is past the edge.
 - Everything that takes focus shows it with a ring, buttons that can't be used yet included.
 
@@ -65,7 +65,7 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 
 ## Known limitations
 
-- **Very large text:** below 600 by 420 points of room (for example at 300 percent in a window 1360 pixels wide) the window scrolls sideways as well as down.
+- **Tables and the page in a narrow window:** a table in a dialog (the cells of Table, the codes of Edit Unicode Mapping, the rows of Rename Tags, Fix Rolemapping and Add Links to Table of Content) and a page wider than the window scroll sideways inside their own area, so rows and columns keep their places.
 
 ## How we check it
 
@@ -73,7 +73,7 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 - An audit against Section 508 and WCAG 2.2 AA, and what has been fixed since, is in [docs/accessibility-audit-2026-12-18.md](docs/accessibility-audit-2026-12-18.md).
 - TagCraft's tests check the contrast of every colour in light, dark and high contrast.
 - TagCraft's tests check the checker and the repair tools against small PDFs made for each rule, just below and just above each limit, so their findings can be trusted.
-- Windows' contrast themes, "Make text bigger", sticky keys, filter keys and Magnifier are used with TagCraft in Windows, and 200 and 300 percent text on Linux and Windows.
+- Windows' contrast themes, "Make text bigger", sticky keys, filter keys and Magnifier are used with TagCraft in Windows, and 200 and 300 percent text on Linux and Windows. In windows 320, 330 and 590 points wide on Linux, the place of every control of every ribbon tab, panel, dialog and menu is compared with the window's width.
 - The manual's automated tests check that every link in its table of contents leads to a heading and that every screenshot it names exists. Its web page is checked with axe, and for contrast, heading order and empty table cells.
 - Every installer of TagCraft (Flatpak, `.deb`, `.rpm`, Arch package, Windows setup and zip, and macOS disk image) is installed, started and removed on GitHub's test machines, and each installed copy has to read a scanned page with OCR.
 
@@ -83,4 +83,4 @@ We want to hear from you about TagCraft's accessibility: anything that is hard t
 
 Please open an issue at https://github.com/BlindCraftTeam/tagcraft/issues. If you use a screen reader, please tell us which one, its version, and your operating system.
 
-This statement was written on December 18, 2026, and updated on December 27, 2026, for the version after 0.6.2.
+This statement was written on December 18, 2026, and updated on December 28, 2026, for the version after 0.6.2.
