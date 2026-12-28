@@ -3621,7 +3621,7 @@ impl App {
         if r.no_fields {
             return self.set_status("N names form fields; this entry isn't one.");
         }
-        if r.named.is_empty() && r.placed == 0 && r.alike.is_empty() {
+        if r.named.is_empty() && r.placed == 0 && r.alike.is_empty() && r.apart.is_empty() {
             return self.set_status(if r.nothing > 0 { "No name was found for this field: Enter types one." } else { "Every field here has a name already." });
         }
         let last = r.named.last().map(|(e, _)| (e.page, e.items[0])).unwrap_or(keys[0]);
@@ -3637,6 +3637,9 @@ impl App {
         }
         if r.placed > 0 {
             msg.push_str(&if r.placed == 1 { " 1 that had a name was in no Form tag and is in one now.".to_string() } else { format!(" {} that had a name were in no Form tag and are in one now.", r.placed) });
+        }
+        if !r.apart.is_empty() {
+            msg.push_str(&if r.apart.len() == 1 { " 1 field that shared its name with another got a name of its own.".to_string() } else { format!(" {} fields that shared a name with another got names of their own.", r.apart.len()) });
         }
         if !r.alike.is_empty() {
             msg.push_str(&if r.alike.len() == 1 { format!(" More than one field has the name “{}”: give each a name of its own.", r.alike[0].1.trim()) } else { format!(" {} names are each used for more than one field of a page: give each field a name of its own.", r.alike.len()) });

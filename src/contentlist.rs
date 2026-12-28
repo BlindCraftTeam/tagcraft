@@ -1343,8 +1343,10 @@ pub struct Named {
     pub kept: usize,
     pub placed: usize,
     pub no_fields: bool,
-    /// Names given here that more than one field of a page has: the page and the name.
+    /// Names that more than one field of a page has: the page and the name.
     pub alike: Vec<(usize, String)>,
+    /// Fields that had a name another field of their page had too, and the name of its own each got.
+    pub apart: Vec<(Entry, String)>,
 }
 
 /// What making fields from blanks did: each blank and its name, text fields and check boxes
@@ -1554,17 +1556,10 @@ impl Listing {
         let es = self.entries(keys);
         let mut out = Named { no_fields: es.iter().all(|e| e.field.is_none()), ..Default::default() };
         let mut jobs: Vec<(Entry, Option<String>, (Option<ObjectId>, crate::model::InsertPos))> = vec![];
-        // the names of the fields that keep theirs: two alike on a page are told too
-        let mut kept: Vec<(usize, String)> = vec![];
-        let mut groups_kept: std::collections::HashSet<ObjectId> = Default::default();
         for e in es.iter().filter(|e| e.field.is_some()) {
             let f = e.field.as_ref().unwrap();
             if f.tu.is_some() && (all || keys.len() > 1) {
                 out.kept += 1;
-                // (a group of radio buttons has one name: it counts once)
-                if f.kind != crate::forms::FieldKind::Radio || groups_kept.insert(f.field) {
-                    kept.push((e.page, f.tu.clone().unwrap()));
-                }
                 if f.owner.is_none() {
                     out.placed += 1;
                     jobs.push((e.clone(), None, self.field_place(d, e, by_columns)));
@@ -1575,10 +1570,6 @@ impl Listing {
                 Some(n) => jobs.push((e.clone(), Some(n), self.field_place(d, e, by_columns))),
                 None => out.nothing += 1,
             }
-        }
-        if jobs.is_empty() {
-            out.alike = alike(kept.iter().map(|(p, n)| (*p, n.as_str())));
-            return out;
         }
         // Fields of one kind side by side that the page's words gave one name: each takes the
         // words that set it apart, those on the left of each box to tick ("Spouse: Yes"), else
@@ -1685,9 +1676,92 @@ impl Listing {
         for (j, n) in jobs.iter_mut().zip(names) {
             j.1 = n;
         }
+        // Fields of a page that still share a name (as a form can come with them: "Last name"
+        // twice, "Check Yes" for every question) each get a name of their own, when every field
+        // is named: with the words beside each when those differ ("b. Are you separated: Check
+        // Yes"), else after the nearest field before it whose name no other has ("Last name,
+        // after Your first name and middle initial"), else with its number among them. Groups
+        // of radio buttons that share a name take the question each asks.
+        struct One {
+            page: usize,
+            field: ObjectId,
+            radio: bool,
+            name: String,
+            label: Option<String>,
+            question: Option<String>,
+            job: Option<usize>,
+            entry: usize,
+        }
+        let mut ones: Vec<One> = vec![];
+        for (ei, e) in es.iter().enumerate() {
+            let Some(f) = e.field.as_ref() else { continue };
+            let radio = f.kind == crate::forms::FieldKind::Radio;
+            if radio && ones.iter().any(|o| o.field == f.field) {
+                continue;
+            }
+            // (a job with no name only puts a field that has its name in a Form tag)
+            let job = jobs.iter().position(|j| j.1.is_some() && j.0.field.as_ref().is_some_and(|g| g.annot == f.annot));
+            let name = job.and_then(|k| jobs[k].1.clone()).or_else(|| f.tu.clone());
+            if let Some(name) = name {
+                ones.push(One { page: e.page, field: f.field, radio, name: name.trim().to_string(), label: e.label.as_deref().map(crate::forms::clean_label), question: f.question.clone(), job, entry: ei });
+            }
+        }
+        let mut renames: Vec<(ObjectId, String)> = vec![];
+        if all {
+            let bare = |t: &str| t.trim().trim_end_matches(['.', ':']).to_lowercase();
+            let mut sets: Vec<Vec<usize>> = vec![];
+            for k in 0..ones.len() {
+                match sets.iter_mut().find(|s| ones[s[0]].page == ones[k].page && ones[s[0]].radio == ones[k].radio && ones[s[0]].name == ones[k].name) {
+                    Some(s) => s.push(k),
+                    None => sets.push(vec![k]),
+                }
+            }
+            let shared: Vec<bool> = (0..ones.len()).map(|k| sets.iter().any(|s| s.len() > 1 && s.contains(&k))).collect();
+            let mut new: Vec<(usize, String)> = vec![];
+            for ks in sets.iter().filter(|ks| ks.len() > 1) {
+                let name = ones[ks[0]].name.clone();
+                let distinct = |ws: &[Option<String>]| ws.iter().all(|w| w.as_ref().is_some_and(|w| w.chars().filter(|c| c.is_alphabetic()).count() >= 3 && w.chars().count() <= 400 && bare(w) != bare(&name) && ws.iter().filter(|o| o.as_deref().map(bare) == Some(bare(w))).count() == 1));
+                let plain = name.trim_end_matches(['.', ':']);
+                let given: Vec<String> = if ones[ks[0]].radio {
+                    let qs: Vec<Option<String>> = ks.iter().map(|k| ones[*k].question.clone()).collect();
+                    if distinct(&qs) { qs.into_iter().flatten().collect() } else { (1..=ks.len()).map(|n| format!("{plain} ({n} of {})", ks.len())).collect() }
+                } else {
+                    let labels: Vec<Option<String>> = ks.iter().map(|k| ones[*k].label.clone()).collect();
+                    // the nearest field before it on the page with a name no other has
+                    let before: Vec<Option<String>> = ks.iter().map(|k| (0..*k).rev().take_while(|o| ones[*o].page == ones[*k].page).find(|o| !shared[*o]).map(|o| ones[o].name.trim_end_matches(['.', ':']).to_string())).collect();
+                    if distinct(&labels) {
+                        labels.into_iter().flatten().map(|l| if l.ends_with(['?', '!', '.']) { format!("{l} {name}") } else { format!("{l}: {name}") }).collect()
+                    } else if distinct(&before) {
+                        before.into_iter().flatten().map(|b| format!("{plain}, after {b}")).collect()
+                    } else {
+                        (1..=ks.len()).map(|n| format!("{plain} ({n} of {})", ks.len())).collect()
+                    }
+                };
+                new.extend(ks.iter().copied().zip(given));
+            }
+            for (k, n) in new {
+                match ones[k].job {
+                    Some(_) => {
+                        let field = ones[k].field;
+                        jobs.iter_mut().filter(|j| j.1.is_some() && j.0.field.as_ref().is_some_and(|g| g.field == field)).for_each(|j| j.1 = Some(n.clone()));
+                    }
+                    None => {
+                        renames.push((ones[k].field, n.clone()));
+                        out.apart.push((es[ones[k].entry].clone(), n.clone()));
+                    }
+                }
+                ones[k].name = n;
+            }
+        }
+        if jobs.is_empty() && renames.is_empty() {
+            out.alike = alike(ones.iter().map(|o| (o.page, o.name.as_str())));
+            return out;
+        }
         // the radio groups named here: each button's widget, its choice and the text beside it
         let mut groups: Vec<(ObjectId, Vec<(ObjectId, String, String)>)> = vec![];
-        for (e, _, _) in jobs.iter().filter(|j| j.1.is_some()) {
+        // (and the groups that got a name of their own here)
+        let renamed: Vec<&Entry> = ones.iter().filter(|o| o.radio && renames.iter().any(|(f, _)| *f == o.field)).map(|o| &es[o.entry]).collect();
+        for e in jobs.iter().filter(|j| j.1.is_some()).map(|j| &j.0).chain(renamed) {
             let f = e.field.as_ref().unwrap();
             if f.kind != crate::forms::FieldKind::Radio || groups.iter().any(|(g, _)| *g == f.field) {
                 continue;
@@ -1718,6 +1792,9 @@ impl Listing {
                     out.tagged += n.is_some() as usize;
                 }
             }
+            for (field, n) in &renames {
+                crate::forms::name_field(d, *field, n, None);
+            }
             for (group, members) in &groups {
                 let mut names: Vec<&str> = members.iter().map(|(_, _, l)| l.as_str()).collect();
                 names.sort_unstable();
@@ -1736,9 +1813,7 @@ impl Listing {
         });
         out.named = jobs.into_iter().filter_map(|(e, n, _)| Some((e, n?))).collect();
         // names that more than one of these fields on a page still has
-        let mut groups_named: std::collections::HashSet<ObjectId> = Default::default();
-        let named = out.named.iter().filter(|(e, _)| e.field.as_ref().is_some_and(|f| f.kind != crate::forms::FieldKind::Radio || groups_named.insert(f.field))).map(|(e, n)| (e.page, n.as_str()));
-        out.alike = alike(named.chain(kept.iter().map(|(p, n)| (*p, n.as_str()))));
+        out.alike = alike(ones.iter().map(|o| (o.page, o.name.as_str())));
         out
     }
 
