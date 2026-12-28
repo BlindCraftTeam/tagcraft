@@ -674,7 +674,8 @@ Automatically** (also on the Content tab) gives every untagged text a tag:
   they stand at the top or foot of another page too;
 - each field line of a form (a label ending in a colon, or a line of underscores) becomes a
   paragraph of its own, the rows of a form with a line drawn between them are kept apart, and
-  the blank writing lines become artifacts;
+  the blank writing lines become artifacts, and so do the dots that lead from a row's words to
+  its number ("Wages . . . . . 1a" is read "Wages 1a"; three dots or more drawn by themselves);
 - a **form drawn in boxes** is read a box at a time, and in a box each question, each numbered row
   and the words beside each box to tick become a paragraph of their own, as does each label that
   stands over its own field. Choices between two braces are read after the line they belong to,

@@ -1456,6 +1456,19 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 } else {
                     back
                 };
+                // the dots that lead from words to their number ("Wages . . . . . 1a"), three or more: decoration,
+                // an artifact, and then each piece of the line is marked by itself
+                let dot = |p: &Piece| p.text.chars().filter(|c| ".…·".contains(*c)).count();
+                let mut leaders: Vec<usize> = vec![];
+                let mut k = 0;
+                while k < pieces.len() {
+                    let end = (k..pieces.len()).find(|j| !(pieces[*j].leader() || pieces[*j].blank)).unwrap_or(pieces.len());
+                    if pieces[k..end].iter().map(|p| dot(p)).sum::<usize>() >= 3 {
+                        leaders.extend(pieces[k..end].iter().filter(|p| p.leader()).map(|p| p.op));
+                    }
+                    k = end.max(k + 1);
+                }
+                let back = back || !leaders.is_empty();
                 let mut run: Option<(usize, usize)> = None;
                 let mut link = None;
                 let mut close = |run: &mut Option<(usize, usize)>, marks: &mut Vec<(usize, usize, Option<i64>)>, mcids: &mut Vec<i64>| {
@@ -1467,7 +1480,7 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 };
                 for p in pieces {
                     let (s0, e0) = if back { (p.op, p.op) } else { span_of(p.op) };
-                    if p.filler() {
+                    if p.filler() || leaders.contains(&p.op) {
                         close(&mut run, &mut marks, &mut mcids);
                         marks.push((s0, e0, None));
                         continue;
@@ -1929,6 +1942,19 @@ mod tests {
         let t = tagged(c);
         // (the page's only heading: its first level)
         assert_eq!(t[1..], [("H1".to_string(), "Section 1. Who You Are:".to_string()), ("P".to_string(), "You must fill in and sign this part on your first day.".to_string()), ("P".to_string(), "Note: You may be asked to show a document with your name on it.".to_string())], "{t:?}");
+    }
+
+    #[test]
+    fn leader_dots_are_no_text_to_read() {
+        let c = "BT /F1 10 Tf 50 700 Td (Wages from the first form) Tj ET BT /F1 10 Tf 200 700 Td (. . . . . . . .) Tj ET BT /F1 10 Tf 300 700 Td (1a) Tj ET \
+            BT /F1 10 Tf 50 680 Td (It ends here) Tj ET BT /F1 10 Tf 112 680 Td (.) Tj ET ";
+        let mut d = crate::measure::build(&[c], None, Some("en-US"));
+        d.one_step(tag_text);
+        let t: Vec<String> = d.tree.order.iter().skip(1).map(|i| d.full_text(*i).split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+        // (one full stop drawn by itself stays)
+        assert_eq!(t, ["Wages from the first form 1a It ends here ."], "{t:?}");
+        assert!(d.content[0].items.iter().any(|it| it.in_artifact && it.text.contains(". . .")), "the dots are an artifact");
+        assert!(d.content[0].items.iter().filter(|it| !it.text.trim().is_empty()).all(|it| it.in_artifact || it.mcid.is_some()), "nothing is left untagged");
     }
 
     #[test]
