@@ -65,7 +65,7 @@ What was still open is fixed and heard with Orca, NVDA, Narrator and VoiceOver:
 - **Drop-down lists:** their choices were toggle buttons; now they are options, focus starts on the chosen one, and each says whether it is chosen. Heard with Orca, NVDA, Narrator and VoiceOver. The Zoom menu's choices are radio items, heard with Orca and NVDA.
 - **VoiceOver after a menu:** once an item of the File or Help menu had focus, VoiceOver read "divider, dimmed" instead of the button when focus came back to it. Fixed; opening a menu now also says how many items it has.
 
-Left as they are, and listed in [ACCESSIBILITY.md](../ACCESSIBILITY.md#known-limitations): Orca's table commands in the checker's results, sideways scrolling at very large text, VoiceOver's box after a mouse click, and the page view's own colours.
+Left as they are, and listed in [ACCESSIBILITY.md](../ACCESSIBILITY.md#known-limitations): sideways scrolling at very large text, VoiceOver's box after a mouse click, and the page view's own colours.
 
 ---
 

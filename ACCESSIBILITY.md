@@ -29,7 +29,7 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 - The ribbon tabs and the tabs on the right edge are real tabs that say which one is selected ("Checker, tab, selected").
 - The tag tree is a tree: every tag is read with its type, its text, whether it is open, its level and its place among the tags beside it ("H1 tag: Spring at the Garden, collapsed, level 2, 1 of 9"). Each row sits inside its parent row, as in the system's own tree views, so NVDA and Orca both know its level; on macOS the tree is given as the system's outlines are, which is how VoiceOver moves through it.
 - The checker's results are a tree in a table with the columns Issue and Count: each group is read with its number of errors or warnings, whether it is open and its level ("PDF/UA: 38 errors, expanded, level 1"), and each problem by its message.
-- Rolemap, Destinations and the tables in dialogs are real tables with row and column headers, so a screen reader's table commands move through them by cell and say each column's header.
+- Rolemap, Destinations, the checker's results and the tables in dialogs are real tables with row and column headers, so a screen reader's table commands move through them by cell and say each column's header.
 - The Content list is a tree too: each entry is read with its text, whether and how it is tagged, how it looks and where it is on the page ("Annual Report 2026. Untagged. Large, bold, top of page.").
 - Every field and drop-down is named, and a drop-down says its choice ("Structure Type, combo box, Figure"). Its choices are read as a list, starting on the one that is chosen ("H4, 17 of 49, selected"). File and Help say they open a menu.
 - Panel titles are headings (level 2) and the sections inside them level 3, so a screen reader's heading keys move between them.
@@ -65,7 +65,6 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 
 ## Known limitations
 
-- **Orca's table commands in the checker's results:** they work in Rolemap, Destinations and the dialogs, but not in the checker's results, where focus is on a whole row. The arrow keys read each row with its count. NVDA, Narrator and VoiceOver move through its cells.
 - **Very large text:** below 600 by 420 points of room (for example at 300 percent in a window 1360 pixels wide) the window scrolls sideways as well as down.
 - **VoiceOver after a mouse click:** keyboard focus goes to what was clicked, but VoiceOver's own box stays where it was until a key is pressed, as it does in other Mac programs.
 - **The page view** shows the PDF as it prints: its own colours don't follow high contrast or dark mode.

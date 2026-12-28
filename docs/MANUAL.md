@@ -900,9 +900,8 @@ are headings, so a screen reader's heading keys move between them.
 The Rolemap, the Destinations, the checker's results and the tables in dialogs are tables with
 column headers. Your screen reader's table commands move through them by row and column and say
 each column's header: **Alt+Shift** with the arrows in Orca, **Ctrl+Alt** with the arrows in NVDA
-and Narrator, and **Control+Option** with the arrows in VoiceOver. In the checker's results Orca's
-table commands don't work, because focus is on a whole row; there the arrow keys read each row with
-its count (*"Basic requirements: 24 errors"*).
+and Narrator, and **Control+Option** with the arrows in VoiceOver. In the checker's results the arrow keys
+read each row with its count (*"Basic requirements: 24 errors"*; Orca reads the count after the row's level).
 
 TagCraft follows your system's high contrast, dark mode, text size and interface font, and
 changes with them while it runs. The size you choose with Ctrl and plus is kept for next time. When

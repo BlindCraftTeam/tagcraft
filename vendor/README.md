@@ -24,7 +24,9 @@ Remove these patches once an AccessKit release does the same.
 
 - A tree grid's rows are its tree items, one inside the other (`is_row_role` in `src/table_tree.rs`,
   and in `accesskit_windows`'s `src/table.rs`; TagCraft's change). Before, only `Row` nodes were rows,
-  so a tree with columns, like TagCraft's Checker, was a table without cells.
+  so a tree with columns, like TagCraft's Checker, was a table without cells. (On Linux the Checker's
+  rows are now `Row` nodes whose first cell takes focus, because Orca's table commands start from the
+  cell that has focus; Windows and the Mac still use this.)
 
 In `accesskit_windows`, `src/node.rs` also gives a node's own size of set before its containers' (see
 above), for UI Automation's SizeOfSet. A divider that takes a new value (`Role::Splitter` with

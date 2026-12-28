@@ -3846,14 +3846,23 @@ impl App {
         ui.separator();
         let height = (ui.available_height() - controls_h).max(80.0);
         egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]).id_salt("checkscroll").show(ui, |ui| {
+            // On Linux each row is a table row and the control that takes focus is its first cell:
+            // Orca's table commands start from the cell that has focus, and it takes a row's
+            // level from the level it is given (NVDA counts the rows a row sits inside).
+            let in_cell = cfg!(target_os = "linux");
             for (j, sh) in shown.iter().enumerate() {
-                tree_row_under(ui, sh.parent, |ui| {
+                tree_row_under(ui, sh.parent.filter(|_| !in_cell), |ui| {
                     let row = &rows[sh.row];
                     let width = width_of(ui);
                     let h = if sh.finding.is_some() { 20.0 } else { 22.0 };
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
                     let sense = if Some(sh.id) == stop || self.check_focus == Some(sh.id) || crate::keys::just_clicked(ui.ctx(), sh.id) { Sense::click() } else { Sense::CLICK };
-                    let resp = ui.interact(rect, sh.id, sense);
+                    let resp = if in_cell {
+                        let row_ui = ui.new_child(egui::UiBuilder::new().scope_id(sh.id.with("row")).max_rect(rect).accessibility_role(egui::accesskit::Role::Row));
+                        row_ui.interact(rect, sh.id, sense)
+                    } else {
+                        ui.interact(rect, sh.id, sense)
+                    };
                     if self.check_focus == Some(sh.id) {
                         resp.request_focus();
                         resp.scroll_to_me(None);
@@ -3908,7 +3917,7 @@ impl App {
                         activate = enter;
                     }
                     // its cells for a screen reader's table commands, under their column headers
-                    let cells = |ui: &mut egui::Ui, words: &[&str]| crate::table::row_cells(ui, sh.id, rect, j + 1, words);
+                    let cells = |ui: &mut egui::Ui, words: &[&str]| if in_cell { crate::table::row_cells_after(ui, sh.id.with("row"), sh.id, rect, j + 1, words) } else { crate::table::row_cells(ui, sh.id, rect, j + 1, words) };
                     match sh.finding {
                         None => {
                             let (icon, col) = match worst[sh.row] {
@@ -3923,7 +3932,8 @@ impl App {
                                 (_, 1) => "1 warning".to_string(),
                                 (_, n) => format!("{n} warnings"),
                             };
-                            let label = format!("{}: {verdict}", row.caption);
+                            // (where the row's first cell has focus, the screen reader reads the Count cell after it)
+                            let label = if in_cell { row.caption.clone() } else { format!("{}: {verdict}", row.caption) };
                             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TreeItem, true, &label));
                             set_tree_position(ui, sh.id, positions[j]);
                             let (level, expandable, open) = (sh.depth, sh.expandable, sh.open);

@@ -145,6 +145,28 @@ pub fn row_cells(ui: &mut Ui, row: Id, rect: egui::Rect, index: usize, words: &[
     }
 }
 
+/// As `row_cells`, for a row (`row`) whose first cell is the control that takes focus (`first`):
+/// that control is given its place as a cell, and the other columns get cells after it.
+pub fn row_cells_after(ui: &mut Ui, row: Id, first: Id, rect: egui::Rect, index: usize, words: &[&str]) {
+    ui.ctx().accesskit_node_builder(row, |n| n.set_row_index(index));
+    let placed = ui.ctx().accesskit_node_builder(first, |n| {
+        n.set_role(Role::Cell);
+        n.set_row_index(index);
+        n.set_column_index(0);
+    });
+    if placed.is_none() || !ui.is_rect_visible(rect) {
+        return;
+    }
+    for (column, words) in words.iter().enumerate().skip(1) {
+        let at = UiBuilder::new().id_salt((row, column)).max_rect(rect).accessibility_parent(row).accessibility_role(Role::Cell).accessibility_label(*words);
+        let cell = ui.new_child(at).unique_id();
+        ui.ctx().accesskit_node_builder(cell, |n| {
+            n.set_row_index(index);
+            n.set_column_index(column);
+        });
+    }
+}
+
 /// The table's size, for a screen reader's table commands.
 pub fn size(ui: &Ui, table: Id, rows: usize, columns: usize) {
     ui.ctx().accesskit_node_builder(table, |n| {
@@ -225,6 +247,34 @@ mod tests {
             let row = &nodes.iter().find(|(n, _)| *n == id.accesskit_id()).unwrap().1;
             let cells: Vec<&Node> = row.children().iter().map(|c| &nodes.iter().find(|(n, _)| n == c).unwrap().1).filter(|n| n.role() == Role::Cell).collect();
             assert_eq!(cells.iter().map(|c| (c.label(), c.row_index(), c.column_index())).collect::<Vec<_>>(), [(Some("Fonts"), Some(i + 1), Some(0)), (Some("2 errors"), Some(i + 1), Some(1))]);
+        }
+    }
+    /// A row whose first cell is the control that takes focus, as in the Checker on Linux.
+    #[test]
+    fn a_rows_focus_can_be_its_first_cell() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let ids = [Id::unique("first-a"), Id::unique("first-b")];
+        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0)));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen, ..Default::default() }, |ui| {
+            ui.scope_builder(UiBuilder::new().accessibility_role(Role::TreeGrid), |ui| {
+                for i in 0..2 {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(90.0, 20.0), egui::Sense::hover());
+                    let row = ui.new_child(UiBuilder::new().scope_id(ids[i].with("row")).max_rect(rect).accessibility_role(Role::Row));
+                    let r = row.interact(rect, ids[i], egui::Sense::click());
+                    r.widget_info(|| egui::WidgetInfo::labeled(Role::TreeItem, true, "Fonts"));
+                    row_cells_after(ui, ids[i].with("row"), ids[i], rect, i + 1, &["Fonts", "2 errors"]);
+                }
+            });
+        });
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        for (i, id) in ids.iter().enumerate() {
+            let row = &nodes.iter().find(|(n, _)| *n == id.with("row").accesskit_id()).unwrap().1;
+            assert_eq!((row.role(), row.row_index()), (Role::Row, Some(i + 1)));
+            let cells: Vec<&Node> = row.children().iter().map(|c| &nodes.iter().find(|(n, _)| n == c).unwrap().1).collect();
+            assert_eq!(cells.iter().map(|c| (c.role(), c.label(), c.column_index())).collect::<Vec<_>>(), [(Role::Cell, Some("Fonts"), Some(0)), (Role::Cell, Some("2 errors"), Some(1))]);
+            assert_eq!(row.children()[0], id.accesskit_id());
         }
     }
 }
