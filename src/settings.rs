@@ -1,4 +1,5 @@
-//! What TagCraft remembers from one start to the next: the size chosen with Ctrl and plus or minus.
+//! What TagCraft remembers from one start to the next: the size chosen with Ctrl and plus or minus, and whether
+//! the page is shown in the window's colours.
 //! One small JSON file in the person's own settings folder; other keys in it are left alone.
 
 use std::path::{Path, PathBuf};
@@ -17,6 +18,16 @@ pub fn keep_size(size: f32) -> Result<(), String> {
     keep_size_in(&file(), size)
 }
 
+/// Whether the page view is shown in the window's colours.
+pub fn page_colours() -> bool {
+    read(&file()).get("page_in_window_colours").and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+/// Keeps that choice for the next start.
+pub fn keep_page_colours(on: bool) -> Result<(), String> {
+    keep_in(&file(), "page_in_window_colours", on.into())
+}
+
 fn read(path: &Path) -> serde_json::Map<String, serde_json::Value> {
     std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
@@ -26,8 +37,12 @@ fn size_in(path: &Path) -> f32 {
 }
 
 fn keep_size_in(path: &Path, size: f32) -> Result<(), String> {
+    keep_in(path, "size_percent", ((size * 100.0).round() as i64).into())
+}
+
+fn keep_in(path: &Path, key: &str, value: serde_json::Value) -> Result<(), String> {
     let mut all = read(path);
-    all.insert("size_percent".into(), ((size * 100.0).round() as i64).into());
+    all.insert(key.into(), value);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -39,6 +54,17 @@ fn keep_size_in(path: &Path, size: f32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_choice_is_kept_beside_the_size() {
+        let dir = std::env::temp_dir().join(format!("tagcraft-settings-colours-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        keep_size_in(&path, 1.5).unwrap();
+        keep_in(&path, "page_in_window_colours", true.into()).unwrap();
+        assert_eq!(size_in(&path), 1.5);
+        assert_eq!(read(&path).get("page_in_window_colours").and_then(|v| v.as_bool()), Some(true));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_size_is_kept() {

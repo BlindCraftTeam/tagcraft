@@ -52,7 +52,7 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
   - **Font:** the system's interface font.
   - **Text cursor:** as thick as Windows sets it.
 - TagCraft's text reads at 4.5:1 or more against its background (7:1 in high contrast; buttons that can't be used yet are paler), and icons, control edges and the focus ring at 3:1; TagCraft's tests check every colour.
-- The page view zooms from 10 % to 500 %, with Fit Page and Page Width. The page itself stays white, as it prints.
+- The page view zooms from 10 % to 500 %, with Fit Page and Page Width. The page is shown as it prints, or, with **Window Colours** on the Viewer tab, in the window's colours: its text in the text colour on the background colour, as high contrast or dark mode set them. The choice is kept for next time, and the PDF is not changed.
 - The whole window, text and controls together, can be made larger with Ctrl and plus, on top of the system's text size; the size is kept for next time. At twice the size the side panels take a share of the window, so the page stays in view between them, and the panels' contents scroll. When the text is so large that the window's parts no longer fit, the whole window scrolls and follows the control that has focus, and the status line stays in sight.
 - On a small screen, or at a large scale, TagCraft starts filling the screen, so no part of it is past the edge.
 - Everything that takes focus shows it with a ring, buttons that can't be used yet included.
@@ -66,7 +66,6 @@ TagCraft aims to meet the Web Content Accessibility Guidelines (WCAG) 2.2 at lev
 ## Known limitations
 
 - **Very large text:** below 600 by 420 points of room (for example at 300 percent in a window 1360 pixels wide) the window scrolls sideways as well as down.
-- **The page view** shows the PDF as it prints: its own colours don't follow high contrast or dark mode.
 
 ## How we check it
 

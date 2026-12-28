@@ -186,6 +186,8 @@ pub struct App {
     renderer: Renderer,
     textures: HashMap<usize, (egui::TextureHandle, f32)>,
     requested: Option<(u64, usize, f32)>,
+    /// The page view in the window's colours (Viewer tab), not its own.
+    page_colours: bool,
     page_error: Option<String>,
     page: usize,
     page_box: String,
@@ -474,6 +476,7 @@ impl App {
             renderer: Renderer::new(ctx),
             textures: HashMap::new(),
             requested: None,
+            page_colours: screenshot.is_none() && crate::settings::page_colours(),
             page_error: None,
             page: 0,
             page_box: "1".into(),
@@ -927,10 +930,28 @@ impl App {
         ctx.request_repaint_after(LOOK_EVERY);
     }
 
+    /// The page view in the window's colours or its own; kept for the next start.
+    fn set_page_colours(&mut self, on: bool) {
+        self.page_colours = on;
+        self.textures.clear();
+        self.requested = None;
+        let kept = if self.screenshot.is_none() { crate::settings::keep_page_colours(on) } else { Ok(()) };
+        let said = if on { "The page is shown in the window's colours." } else { "The page is shown in its own colours." };
+        match kept {
+            Ok(()) => self.set_status(said),
+            Err(e) => self.set_status(format!("{said} That could not be kept for the next start: {e}")),
+        }
+    }
+
     fn apply_look(&mut self, ctx: &egui::Context, look: crate::look::SystemLook) {
         let old = std::mem::replace(&mut self.look, look);
         if old.high_contrast != self.look.high_contrast || old.caret_width != self.look.caret_width || old.dark != self.look.dark {
             crate::look::install(ctx, &self.look);
+            // the page follows, where it is shown in the window's colours
+            if self.page_colours {
+                self.textures.clear();
+                self.requested = None;
+            }
             if old.high_contrast.is_some() != self.look.high_contrast.is_some() {
                 self.set_status(if self.look.high_contrast.is_some() { "High contrast is on." } else { "High contrast is off." });
             }
@@ -1398,6 +1419,11 @@ impl App {
                                 });
                                 if ic::big_toggle(ui, icon(ic::PAGE_WIDTH), "Page Width", has, self.zoom == Zoom::FitWidth).clicked() {
                                     self.zoom = Zoom::FitWidth;
+                                }
+                            });
+                            group(ui, "Colours", |ui| {
+                                if ic::big_toggle(ui, icon(ic::CIRCLE_HALF), "Window Colours", true, self.page_colours).tip("Show the page in the window's colours, as with high contrast or dark mode: its text in the text colour on the background colour. The PDF is not changed").clicked() {
+                                    self.set_page_colours(!self.page_colours);
                                 }
                             });
                             group(ui, "Tools", |ui| {
@@ -4197,6 +4223,11 @@ impl App {
                 match done.error {
                     Some(e) => self.page_error = Some(e),
                     None => {
+                        let mut done = done;
+                        if self.page_colours {
+                            let p = pal();
+                            crate::render::in_colours(&mut done.rgba, [p.field.r(), p.field.g(), p.field.b()], [p.ink.r(), p.ink.g(), p.ink.b()]);
+                        }
                         let img = egui::ColorImage::from_rgba_premultiplied([done.width, done.height], &done.rgba);
                         let tex = ui.ctx().load_texture(format!("page{}", done.page), img, egui::TextureOptions::LINEAR);
                         self.textures.insert(done.page, (tex, done.scale));
@@ -4244,11 +4275,11 @@ impl App {
                 }
                 let painter = ui.painter_at(outer);
                 painter.rect_filled(rect.translate(Vec2::new(3.0, 3.0)), 0.0, Color32::from_black_alpha(40));
-                painter.rect_filled(rect, 0.0, Color32::WHITE);
+                painter.rect_filled(rect, 0.0, if self.page_colours { pal().field } else { Color32::WHITE });
                 if let Some((tex, _)) = self.textures.get(&page) {
                     painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 } else {
-                    painter.text(rect.center(), Align2::CENTER_CENTER, self.page_error.clone().unwrap_or_else(|| "Drawing page…".into()), FontId::proportional(14.0), Color32::from_gray(0x6a));
+                    painter.text(rect.center(), Align2::CENTER_CENTER, self.page_error.clone().unwrap_or_else(|| "Drawing page…".into()), FontId::proportional(14.0), if self.page_colours { pal().ink } else { Color32::from_gray(0x6a) });
                 }
                 // overlays
                 if self.show_tags {

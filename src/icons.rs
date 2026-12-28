@@ -24,6 +24,7 @@ pub const KEY: &str = "\u{E2D6}";
 pub const BUG: &str = "\u{E5F4}";
 pub const TREE: &str = "\u{E67C}";
 pub const EYE_SLASH: &str = "\u{E224}";
+pub const CIRCLE_HALF: &str = "\u{E18C}";
 pub const BRACKETS: &str = "\u{E860}";
 pub const TEXT_T: &str = "\u{E48A}";
 pub const SPACE: &str = "\u{E534}";

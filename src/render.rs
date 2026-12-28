@@ -86,3 +86,31 @@ impl Renderer {
         let _ = self.tx.send(job);
     }
 }
+
+/// A page's picture in the window's colours: what is dark on the page takes `ink`, what is light
+/// takes `paper`, and what lies between lies between them. So black text on white paper is read
+/// in the colours of high contrast or dark mode; a picture keeps its light and dark, not its hues.
+pub fn in_colours(rgba: &mut [u8], paper: [u8; 3], ink: [u8; 3]) {
+    for px in rgba.chunks_exact_mut(4) {
+        // (premultiplied: what shows through is the white paper)
+        let a = px[3] as u32;
+        let c = |k: usize| px[k] as u32 + (255 - a);
+        let light = (299 * c(0) + 587 * c(1) + 114 * c(2)) / 1000;
+        for k in 0..3 {
+            px[k] = ((paper[k] as u32 * light + ink[k] as u32 * (255 - light)) / 255) as u8;
+        }
+        px[3] = 255;
+    }
+}
+
+#[cfg(test)]
+mod colour_tests {
+    #[test]
+    fn a_page_takes_the_windows_colours() {
+        // black, white, nothing drawn (the paper), and a middle grey
+        let mut px = vec![0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 0, 128, 128, 128, 255];
+        super::in_colours(&mut px, [0, 0, 0], [255, 255, 0]);
+        assert_eq!(px[..12], [255, 255, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]);
+        assert!(px[12] > 120 && px[12] < 135 && px[14] == 0 && px[15] == 255, "{px:?}");
+    }
+}

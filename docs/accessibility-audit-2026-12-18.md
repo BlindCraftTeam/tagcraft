@@ -65,7 +65,7 @@ What was still open is fixed and heard with Orca, NVDA, Narrator and VoiceOver:
 - **Drop-down lists:** their choices were toggle buttons; now they are options, focus starts on the chosen one, and each says whether it is chosen. Heard with Orca, NVDA, Narrator and VoiceOver. The Zoom menu's choices are radio items, heard with Orca and NVDA.
 - **VoiceOver after a menu:** once an item of the File or Help menu had focus, VoiceOver read "divider, dimmed" instead of the button when focus came back to it. Fixed; opening a menu now also says how many items it has.
 
-Left as they are, and listed in [ACCESSIBILITY.md](../ACCESSIBILITY.md#known-limitations): sideways scrolling at very large text, and the page view's own colours. (VoiceOver's box after a mouse click was on that list; heard again on 2026-12-27 on macOS 26, VoiceOver goes to what was clicked and reads it: a tab, a tree row, a text field, a check box, a drop-down list and the page.)
+Left as they are, and listed in [ACCESSIBILITY.md](../ACCESSIBILITY.md#known-limitations): sideways scrolling at very large text. (The page view's own colours were on that list; since 2026-12-27 Window Colours on the Viewer tab shows the page in the window's colours, checked in a dark and a high contrast session. VoiceOver's box after a mouse click was on that list; heard again on 2026-12-27 on macOS 26, VoiceOver goes to what was clicked and reads it: a tab, a tree row, a text field, a check box, a drop-down list and the page.)
 
 ---
 

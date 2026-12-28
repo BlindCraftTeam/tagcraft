@@ -183,11 +183,14 @@ Information, Quit. **License Information** shows TagCraft's licence (see
 
 **Viewer tab:** **Previous** / page number / **Next** (Navigation) · **Zoom Out**,
 **Zoom In**, **Zoom** (a menu of 10 % to 500 %, Fit Page and Fit Page Width) and
-**Page Width** (Zoom) · **Tag Selection**, **Table** and **Show tags on page**, which draws
+**Page Width** (Zoom) · **Window Colours** (Colours), which shows the page in the window's
+colours, as high contrast or dark mode set them: its text in the text colour on the
+background colour, and pictures in shades between the two. The choice is kept for next
+time; the PDF is not changed · **Tag Selection**, **Table** and **Show tags on page**, which draws
 a labelled box around every tagged item (Tools). At 100 % a page is shown with one
 screen pixel for each point of the page.
 
-![The Viewer tab: page number, zoom, Tag Selection, Table and Show tags on page](images/viewer.png)
+![The Viewer tab: page number, zoom, Window Colours, Tag Selection, Table and Show tags on page](images/viewer.png)
 
 ---
 
