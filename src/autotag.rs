@@ -1084,7 +1084,7 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
             let sentence = |p: &Line| form && p.text().trim().chars().count() > 60 && l.text().trim_start().starts_with(char::is_lowercase);
             let label = |p: &Line| if form { p.field_line() && !sentence(p) || (l.field_line() && !l.ends(p)) } else { l.field_line() && !runs_on(p) || p.field_line() };
             // text that stands apart in its line goes on under its own start
-            let under = if l.list.is_some() || role != "P" || numbered || l.apart == Some(true) && !prev.is_some_and(|(p, _)| p.apart.is_some() && runs_on(p)) { None } else {
+            let under = if l.list.is_some() || role != "P" || numbered || l.apart == Some(true) && !prev.is_some_and(|(p, _)| runs_on(p)) { None } else {
                 paras.iter().enumerate().rev().take(12).find(|(_, (r, ls))| {
                     let q = ls[ls.len() - 1];
                     *r == "P" && q.list.is_none() && (l.apart.is_some() || q.apart.is_some() || form && !q.text().trim_end().ends_with(['.', ';'])) && near(q) && close(q) && !q.text().trim_end().ends_with(':') && {

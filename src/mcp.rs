@@ -1160,6 +1160,14 @@ mod tests {
         let order: Vec<&str> = list.lines().filter(|l| l.contains("Text field")).map(|l| l.split("Form tag (tag ").nth(1).unwrap().split(')').next().unwrap()).collect();
         let in_tree: Vec<&str> = tags.lines().filter(|l| l.contains("] Form")).map(|l| l.trim_start().trim_start_matches('[').split(']').next().unwrap()).collect();
         assert_eq!(order, in_tree, "the Form tags stand in the order the fields are read\n{tags}\n{list}");
+        // the words beside a box to tick go on under their first line, where the box stands
+        // beside the second
+        let c = "BT /F1 12 Tf 50 700 Td (Section 2. The employer signs below.) Tj ET BT /F1 7 Tf 469 64 Td (Check here if you used an) Tj ET BT /F1 7 Tf 469 56 Td (alternative procedure authorized) Tj ET BT /F1 7 Tf 469 48 Td (by DHS to examine documents.) Tj ET";
+        let d = crate::tests::form_of(c, &[("alt", "Btn", [456.0, 54.0, 465.0, 63.0])]);
+        let mut s = Server { doc: Some(d), ..Default::default() };
+        call(&mut s, 40, "run_tool", json!({"tool": "tag_text_automatically"}));
+        let (order, _) = call(&mut s, 41, "reading_order", json!({}));
+        assert!(order.contains("P: Check here if you used an alternative procedure authorized by DHS to examine documents."), "{order}");
         // a page that only looks like a form
         let mut s = Server { doc: Some(crate::tests::paper_form()), ..Default::default() };
         let (list, _) = call(&mut s, 6, "list_content", json!({"filter": "fields"}));
