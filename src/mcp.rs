@@ -1190,6 +1190,14 @@ mod tests {
         let (order, _) = call(&mut s, 51, "reading_order", json!({}));
         let read: Vec<&str> = order.lines().map(|l| l.split(": ").nth(1).unwrap_or("")).take(4).collect();
         assert_eq!(read, ["Notice of a Change of Address", "Department of Records", "Office of Papers", "OMB No. 1234-5678 Expires 05/31/2027"], "{order}");
+        // a row that ended in its number is over: the sentence under it is a paragraph of its own
+        let c = "BT /F1 9 Tf 50 700 Td (26) Tj ET BT /F1 9 Tf 80 700 Td (Estimated tax payments made for the year) Tj ET BT /F1 9 Tf 300 700 Td (. . . . . . . .) Tj ET BT /F1 9 Tf 500 700 Td (26) Tj ET BT /F1 9 Tf 80 689 Td (If you made payments with another person, enter their number:) Tj ET";
+        let d = crate::tests::form_of(c, &[("amount", "Tx", [520.0, 696.0, 590.0, 708.0]), ("other", "Tx", [360.0, 685.0, 460.0, 697.0])]);
+        let mut s = Server { doc: Some(d), ..Default::default() };
+        call(&mut s, 60, "run_tool", json!({"tool": "tag_text_automatically"}));
+        let (order, _) = call(&mut s, 61, "reading_order", json!({}));
+        assert_eq!(order.lines().filter(|l| l.starts_with("P: ")).count(), 2, "{order}");
+        assert!(order.contains("\nP: If you made payments with another person, enter their number:"), "{order}");
         // a page that only looks like a form
         let mut s = Server { doc: Some(crate::tests::paper_form()), ..Default::default() };
         let (list, _) = call(&mut s, 6, "list_content", json!({"filter": "fields"}));

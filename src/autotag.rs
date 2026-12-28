@@ -1146,6 +1146,9 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 // (a line set in under the words beside a box goes on with them)
                 Some((p, _)) if l.apart.is_some() || p.apart.is_some() && !(edges(l).0 > edges(p).0 - 3.0 && edges(l).0 < edges(p).0 + 4.0 * l.size) => None,
                 Some((p, _)) if role == "P" && l.list.is_none() && run_in(p) => None,
+                // a row that ended in its number after its dots is over ("26 ... payments . . . 26 / If you made ...")
+                Some((p, _)) if form && l.text().trim_start().starts_with(char::is_uppercase) && p.pieces.iter().any(|q| q.leader())
+                    && p.pieces.iter().rfind(|q| !q.blank).is_some_and(|q| q.text.trim().chars().count() <= 4 && q.text.chars().any(|c| c.is_ascii_digit())) => None,
                 Some((p, at)) if (paras[at].0 == role || paras[at].0 == "LBody" && p.list.is_none()) && role == "P" => ((near(p) || goes_on(p)) && close(p) && !label(p) && !numbered && !(set_in(p, l, written.get(k + 1)) && !(form && p.numbered_row()))).then_some(at),
                 // a heading in a form's box runs over as many lines as the box is narrow
                 Some((p, at)) if paras[at].0 == role && beside.contains(&l.col) => (near(p) && close(p)).then_some(at),
