@@ -189,7 +189,11 @@ pub fn font_info(doc: &Document, fd: &Dictionary) -> FontInfo {
         });
         let weight = desc.as_ref().and_then(|x| get_num(doc, x, b"FontWeight")).unwrap_or(0.0);
         let force = desc.as_ref().and_then(|x| get_int(doc, x, b"Flags")).map(|fl| fl & 0x40000 != 0).unwrap_or(false);
-        f.bold = base.contains("bold") || base.contains("black") || base.contains("heavy") || weight >= 700.0 || force;
+        // (bold fonts whose names don't say so: URW's Nimbus "Medi", "Demi", and TeX's Computer Modern bold, "CMBX10")
+        let name = base.rsplit('+').next().unwrap_or("");
+        let named = name.starts_with("nimbus") && name.contains("-medi") || name.contains("-demi")
+            || ["cmbx", "cmssbx", "sfbx"].iter().any(|p| name.starts_with(p)) || name.strip_prefix("cmb").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
+        f.bold = base.contains("bold") || base.contains("black") || base.contains("heavy") || weight >= 700.0 || force || named;
         f.sign_parts = base.rsplit('+').next().is_some_and(|n| n.starts_with("cmex"));
     }
     if let Some(tu) = get(doc, fd, b"ToUnicode") {
@@ -947,5 +951,26 @@ impl<'a> Interp<'a> {
             }
         }
         let _ = &self.stack.last().map(|m| &m.tag);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bold_fonts_whose_names_do_not_say_bold() {
+        let doc = Document::new();
+        let bold = |name: &str| {
+            let mut fd = Dictionary::new();
+            fd.set("BaseFont", Object::Name(name.as_bytes().to_vec()));
+            font_info(&doc, &fd).bold
+        };
+        for name in ["RCUMTF+NimbusRomNo9L-Medi", "NimbusRomNo9L-MediItal", "CYUPTR+CMBX10", "CMB10", "URWGothicL-Demi", "Helvetica-Bold"] {
+            assert!(bold(name), "{name}");
+        }
+        for name in ["AECCXO+NimbusRomNo9L-Regu", "FUIULY+CMR10", "HelveticaNeue-Medium", "Times-Roman"] {
+            assert!(!bold(name), "{name}");
+        }
     }
 }

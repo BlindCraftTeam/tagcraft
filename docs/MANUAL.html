@@ -595,8 +595,12 @@ Automatically</strong> (also on the Content tab) gives every untagged text a tag
 <li>lines are found from where the text sits, a column at a time on pages set in columns (as the
 Content list reads them; columns can also stand under a form), and neighbouring lines of the
 same size become one paragraph (<strong>P</strong>), until a line set in from the margin starts the
-next, or a bold start after the end of a sentence does ("Line 3. Enter your address"). A
-sentence that goes on at the top of the next column stays in its paragraph, and so does
+next, or a bold start after the end of a sentence does ("Line 3. Enter your address"; a
+short line all in bold too), or a sentence starts under a short line that had room for its
+first word and ended no sentence (the last line of an address, then "Do not send the form
+to this address."). A figure's or table's caption stays one paragraph. A
+sentence that goes on at the top of the next column stays in its paragraph (the caption of
+a figure at the top of that column is read after it), and so does
 one that goes on at the top of the next page (also under a heading there that only says
 the section goes on, as "Instructions (continued)");</li>
 <li>text larger than the body text becomes a heading. A heading set on two or three lines is one
@@ -605,7 +609,9 @@ foot of a page. Where no text on the first page is larger, its first words are t
 they are bold. Larger signs and single letters (a formula on a line of its own) are no
 heading. Three or more larger lines that read on as one sentence (a notice set in
 large letters) are one paragraph. A bold line in the text's own size that names a numbered part and says what
-it is ("SECTION II: CLAIM INFORMATION", "Part 2. What you ask for") is a heading too. Larger lines right under the title that stand over no text of their own (the
+it is ("SECTION II: CLAIM INFORMATION", "Part 2. What you ask for") is a heading too, and so is a bold line that
+starts with a section's number of two parts or more ("3.1 Encoder and Decoder Stacks"; "3.2.1 ..." goes one level
+further down). Fonts named Medi, Demi or CMBX (TeX's bold) count as bold. Larger lines right under the title that stand over no text of their own (the
 names of those who wrote it, the office a form comes from) stay paragraphs. The first heading is <strong>H1</strong>,
 and a smaller heading goes one level below the larger one it comes after, so no level is skipped. Page
 numbers, running headers and footers, and text set sideways in the margin become artifacts. In a

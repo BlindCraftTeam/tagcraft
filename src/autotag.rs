@@ -1076,7 +1076,14 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
             // in the size of the text too
             let heading = heading.or_else(|| {
                 let bold = l.pieces.iter().filter(|q| !q.blank).all(|q| q.bold);
-                (bold && crate::contentlist::names_a_part(&l.text()) && l.list.is_none() && l.table.is_none()).then_some("H2")
+                if !bold || l.table.is_some() {
+                    None
+                } else if crate::contentlist::names_a_part(&l.text()) && l.list.is_none() {
+                    Some("H2")
+                } else {
+                    // (and one that starts with a section's number: "3.1 Encoder and Decoder Stacks")
+                    crate::contentlist::numbered_heading(&l.text())
+                }
             });
             let h = (l.top - l.bottom).max(1.0);
             // (a line can change its size after its first words: "... WAS / SUBMITTED (If known)")
@@ -1136,8 +1143,39 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 head.ends_with(['.', ':', '?']) && head.chars().filter(|c| c.is_alphabetic()).count() > 2 && head.starts_with(|c: char| c.is_uppercase())
                     && p.pieces.iter().rfind(|q| !q.blank).is_some_and(|q| !q.bold) && p.text().trim_end().ends_with(['.', '?', '!', ')'])
             };
+            // a sentence that starts under a short line which had room for its first word and
+            // ended no sentence (the last line of an address, then "Do not send the form ...")
+            let starts_anew = |p: &Line| {
+                let (text, before) = (l.text(), p.text());
+                let (text, before) = (text.trim(), before.trim_end());
+                let first = text.split_whitespace().next().map_or(0, |w| w.chars().count()) as f64;
+                let room = edges(l).1 - edges(p).1 - (edges(l).1 - edges(l).0) * (first + 1.0) / text.chars().count().max(1) as f64;
+                let sentence = text.split_whitespace().count() >= 4 && (text.contains(". ") || text.ends_with(['.', '?', '!'])
+                    || written.get(k + 1).is_some_and(|n| n.col == l.col && n.text().trim_start().starts_with(char::is_lowercase)));
+                p.col == l.col && room > 0.5 * l.size && text.starts_with(char::is_uppercase) && sentence
+                    && before.ends_with(|c: char| c.is_alphanumeric()) && (edges(l).0 - edges(p).0).abs() < 3.0
+            };
+            // a short line all in bold after the end of a sentence in plain letters ("... residual learning. / MS COCO")
+            let bold_line = |p: &Line| {
+                let text = l.text();
+                l.pieces.iter().filter(|q| !q.blank).all(|q| q.bold) && text.trim().chars().count() <= 60 && text.trim_start().starts_with(char::is_uppercase)
+                    && p.pieces.iter().rfind(|q| !q.blank).is_some_and(|q| !q.bold) && p.text().trim_end().ends_with(['.', '?', '!'])
+            };
+            let caption = |first: &Line| {
+                let t = first.text();
+                let mut w = t.split_whitespace();
+                w.next().is_some_and(|k| ["figure", "fig.", "table"].contains(&k.to_lowercase().as_str())) && w.next().is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+            };
+            // (past a figure's or table's caption at the top of that column: the caption is read after the sentence)
+            let past_caption = |at: usize| {
+                let before = (0..at).rev().find(|k| !caption(paras[*k].1[0]))?;
+                let q = paras[before].1[paras[before].1.len() - 1];
+                (caption(paras[at].1[0]) && paras[before].0 == "P" && q.list.is_none() && q.apart.is_none() && over(q)).then_some(before)
+            };
             let joins = match prev {
                 Some((p, at)) if l.list.is_none() && l.apart.is_none() && p.apart.is_none() && role == "P" && matches!(paras[at].0, "P" | "LBody") && over(p) => Some(at),
+                Some((_, at)) if l.list.is_none() && l.apart.is_none() && role == "P" && paras[at].0 == "P" && past_caption(at).is_some() => past_caption(at),
+                Some((p, at)) if role == "P" && paras[at].0 == "P" && l.list.is_none() && p.list.is_none() && l.table.is_none() && !l.cell && starts_anew(p) => None,
                 // an item's text is one piece, however its lines are set
                 Some((p, _)) if (l.list.is_some() || p.list.is_some()) && (l.list != p.list || own(l)) => None,
                 Some((p, at)) if l.list.is_some() => {
@@ -1152,7 +1190,8 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                     || paras[at].1.iter().map(|q| q.text()).collect::<String>().chars().fold(0i32, |n, c| n + (c == '(') as i32 - (c == ')') as i32) > 0) => Some(at),
                 // (a line set in under the words beside a box goes on with them)
                 Some((p, _)) if l.apart.is_some() || p.apart.is_some() && !(edges(l).0 > edges(p).0 - 3.0 && edges(l).0 < edges(p).0 + 4.0 * l.size) => None,
-                Some((p, _)) if role == "P" && l.list.is_none() && run_in(p) => None,
+                // (a figure's or table's caption stays one paragraph: "Figure 3. ... Left: ... / Right: ...")
+                Some((p, at)) if role == "P" && l.list.is_none() && (run_in(p) || bold_line(p)) && !caption(paras[at].1[0]) => None,
                 // a row that ended in its number after its dots is over ("26 ... payments . . . 26 / If you made ...")
                 Some((p, _)) if form && l.text().trim_start().starts_with(char::is_uppercase) && p.pieces.iter().any(|q| q.leader())
                     && p.pieces.iter().rfind(|q| !q.blank).is_some_and(|q| q.text.trim().chars().count() <= 4 && q.text.chars().any(|c| c.is_ascii_digit())) => None,
@@ -1790,6 +1829,53 @@ mod tests {
         let t = tagged(&whole("F2"));
         assert!(t.len() == 2 && t[1].1.starts_with("Step 4."), "{t:?}");
         assert_eq!(tagged(&whole("F1")).len(), 1);
+    }
+
+    #[test]
+    fn a_sentence_under_a_short_line_that_had_room_for_it_starts_a_paragraph() {
+        let row = |y: i32, t: &str| format!("BT /F1 10 Tf 50 {y} Td ({t}) Tj ET ");
+        let c = row(700, "If you have something to say about this form, you can write to:") + &row(680, "Office of Forms") + &row(668, "1111 Long Avenue") + &row(656, "Washington, DC 20224")
+            + &row(644, "Do not send the form to this address. Instead, see where") + &row(632, "to file on this page.");
+        let t = tagged(&c);
+        assert_eq!(t.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>()[1..], ["Office of Forms 1111 Long Avenue Washington, DC 20224", "Do not send the form to this address. Instead, see where to file on this page."], "{t:?}");
+        // a paragraph's lines that are full go on, whatever letter the next starts with
+        let c = row(700, "The office reads each form that it gets and sends an answer to the") + &row(688, "Person who signed it. That takes about four weeks in most of the cases.");
+        assert_eq!(tagged(&c).len(), 1);
+    }
+
+    #[test]
+    fn a_bold_line_that_starts_with_a_sections_number_is_a_heading() {
+        let body = |y: i32| format!("BT /F1 10 Tf 50 {y} Td (The text of the section runs on in the size of the page, line after line.) Tj ET ");
+        let head = |font: &str, y: i32, t: &str| format!("BT /{font} 10 Tf 50 {y} Td ({t}) Tj ET ");
+        let c = body(720) + &head("F2", 700, "3.2 Attention") + &body(688) + &head("F2", 668, "3.2.1 Scaled Attention") + &body(656) + &head("F1", 636, "3.3 Plain Words") + &body(624) + &head("F2", 604, "3.14 is a number that goes on.");
+        let t = tagged(&c);
+        let heads: Vec<(&str, &str)> = t.iter().filter(|(r, _)| r.starts_with('H')).map(|(r, t)| (r.as_str(), t.as_str())).collect();
+        assert_eq!(heads, [("H1", "3.2 Attention"), ("H2", "3.2.1 Scaled Attention")], "{t:?}");
+        assert_eq!(crate::contentlist::numbered_heading("3.2.1Scaled Dot-Product Attention"), Some("H4"));
+        assert_eq!(crate::contentlist::numbered_heading("3 Model Architecture"), None);
+        assert_eq!(crate::contentlist::numbered_heading("2.5 percent of them"), None);
+    }
+
+    #[test]
+    fn a_short_bold_line_after_a_sentence_and_a_caption() {
+        let row = |font: &str, y: i32, t: &str| format!("BT /{font} 10 Tf 50 {y} Td ({t}) Tj ET ");
+        let c = row("F1", 700, "These gains come from the features and so from the learning.") + &row("F2", 688, "Second Set") + &row("F1", 676, "The second set of pictures has eighty kinds of things in it.");
+        let t = tagged(&c);
+        assert_eq!(t.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(), ["These gains come from the features and so from the learning.", "Second Set", "The second set of pictures has eighty kinds of things in it."], "{t:?}");
+        // a caption with bold words at the start of its second line stays one paragraph
+        let c = row("F1", 700, "Figure 3. Two networks side by side. Left: the plain one with its layers.") + &row("F2", 688, "Right:") + &row("F1", 688, "         the one with shortcuts over its layers.");
+        assert_eq!(tagged(&c).len(), 1, "{:?}", tagged(&c));
+    }
+
+    #[test]
+    fn a_sentence_goes_on_past_a_caption_at_the_top_of_the_next_column() {
+        let row = |x: i32, y: i32, t: &str| format!("BT /F1 10 Tf {x} {y} Td ({t}) Tj ET ");
+        let left: String = (0..8).map(|k| row(50, 700 - 12 * k, "The first column has lines of words that run on and on")).collect();
+        let right: String = row(330, 700, "Figure 5. A picture of the two blocks.") + &(0..7).map(|k| row(330, 670 - 12 * k, if k == 0 { "and they go on under the picture in this column." } else { "The second column has lines of its own to read." })).collect::<String>();
+        let t = tagged(&(left + &right));
+        let at = |w: &str| t.iter().position(|(_, t)| t.contains(w)).unwrap();
+        assert!(t.iter().any(|(r, t)| r == "P" && t.contains("run on and on and they go on under")), "{t:?}");
+        assert!(at("Figure 5.") > at("and they go on under"), "{t:?}");
     }
 
     #[test]

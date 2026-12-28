@@ -310,7 +310,11 @@ fn margin(ts: &[&Text], area: &[f64; 4]) -> Option<f64> {
             let (l, r) = (rows(&left), rows(&right));
             let level = l.iter().filter(|a| r.iter().any(|b| (a[0].bbox[1] - b[0].bbox[1]).abs() < 1.0)).count();
             let words = left.iter().filter(|t| t.text.chars().filter(|c| c.is_alphabetic()).count() > 2).count();
-            if l.len() >= 2 && r.len() >= 2 && words >= 2 && (level * 2 <= l.len() || l.len() >= 4 && level * 4 <= 3 * l.len()) {
+            // (two lines, the lower one level with a line on the right, under a line on the right
+            // that stands above them both: a heading over a row's label, after the end of the
+            // block above)
+            let under = l.len() == 2 && r.iter().any(|b| (l[1][0].bbox[1] - b[0].bbox[1]).abs() < 1.5) && r.iter().any(|b| around(b)[1] >= around(&l[0])[3] - 0.5);
+            if l.len() >= 2 && r.len() >= 2 && words >= 2 && (level * 2 <= l.len() || l.len() >= 4 && level * 4 <= 3 * l.len()) && !under {
                 return Some(x);
             }
         }
@@ -377,6 +381,19 @@ mod tests {
             t(140.0, 698.0, "Single and married filing jointly"), t(140.0, 682.0, "Head of household"), t(140.0, 668.0, "Qualifying surviving spouse of the person")];
         assert_eq!(read(&texts, &[], true).len(), 2);
         assert_eq!(read(&texts, &[], false).len(), 1);
+    }
+
+    #[test]
+    fn a_heading_over_a_rows_label_is_no_margin() {
+        // a link under the last box of the block above, at the right, then a heading and a row's labels
+        let texts = [t(470.0, 462.0, "(Look it up)"), t(36.0, 451.0, "Previous Address"), t(36.0, 434.0, "Street and number"), t(402.0, 433.0, "Apt."), t(462.0, 433.0, "Number")];
+        assert_eq!(read(&texts, &[], true).len(), 1);
+        // without the line above them both, words in the margin as before
+        assert_eq!(read(&texts[1..], &[], true).len(), 1);
+        let texts = [t(36.0, 451.0, "Amount"), t(36.0, 434.0, "You Owe"), t(202.0, 451.0, "Subtract line 33 from line 24"), t(202.0, 434.0, "Estimated tax penalty")];
+        assert_eq!(read(&texts, &[], true).len(), 1);
+        let texts = [t(36.0, 455.0, "Amount"), t(36.0, 434.0, "You Owe"), t(202.0, 446.0, "Subtract line 33 from line 24"), t(202.0, 434.0, "Estimated tax penalty")];
+        assert_eq!(read(&texts, &[], true).len(), 2);
     }
 
     #[test]

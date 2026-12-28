@@ -984,6 +984,8 @@ impl Hints {
                     (Suggest::Role(HEADS[level]), if e.bold { "larger, bold text".into() } else { "larger text".into() })
                 } else if e.bold && names_a_part(&e.text) && !e.list_marker {
                     (Suggest::Role("H2"), "bold text that names a numbered part".into())
+                } else if let (true, Some(h)) = (e.bold, numbered_heading(&e.text)) {
+                    (Suggest::Role(h), "bold text that starts with a section's number".into())
                 } else if e.list_marker {
                     (Suggest::List, "it starts with a bullet or number".into())
                 } else {
@@ -1004,6 +1006,19 @@ pub fn names_a_part(text: &str) -> bool {
         !n.is_empty() && (n.chars().all(|c| c.is_ascii_digit()) || n.chars().all(|c| "IVXLC".contains(c)) || n.len() == 1 && n.chars().all(|c| c.is_ascii_uppercase()))
     });
     named && number && w.next().is_some()
+}
+
+/// The heading a short line is that starts with a section's number of two parts or more ("3.1
+/// Encoder and Decoder Stacks", "3.2.1 Scaled Dot-Product Attention"): one level down for each part.
+pub fn numbered_heading(text: &str) -> Option<&'static str> {
+    let text = text.trim();
+    // (the number can stand right before the words, where the space between them is only a gap)
+    let (number, rest) = text.split_at(text.find(|c: char| !c.is_ascii_digit() && c != '.')?);
+    let parts: Vec<&str> = number.trim_end_matches('.').split('.').collect();
+    let numbers = parts.len() >= 2 && parts.iter().all(|p| !p.is_empty() && p.len() <= 3 && p.chars().all(|c| c.is_ascii_digit()));
+    let rest = rest.trim();
+    let words = rest.starts_with(char::is_uppercase) && rest.chars().filter(|c| c.is_alphabetic()).count() > 2 && !rest.ends_with(['.', ',', ';', ':']);
+    (numbers && words && text.chars().count() <= 80).then(|| ["H3", "H4", "H5", "H6"][(parts.len() - 2).min(3)])
 }
 
 /// How a suggestion reads: "heading 1", "a list item", "an artifact", "a figure".
