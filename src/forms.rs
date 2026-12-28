@@ -350,7 +350,11 @@ pub fn label_line<'a>(f: &Field, lines: &'a [([f64; 4], String)], taken: &[[f64;
     let above = || lines.iter().filter(|(b, t)| usable(t) && b[1] >= r[3] - 2.0 && b[1] - r[3] < 30.0 && b[0] < r[2] && b[2] > r[0]).min_by(|a, b| (a.0[1] - r[3]).total_cmp(&(b.0[1] - r[3])));
     // a tall block of text on the left (a paragraph beside the field) gives way to words just above
     let tall = |l: &&([f64; 4], String)| l.0[3] - l.0[1] > 2.5 * h;
-    let found = if f.kind.label_right() { right().or_else(left).or_else(above) } else { left().filter(|l| !tall(l)).or_else(above).or_else(left).or_else(right) };
+    // words on the left that are not level with the field ("Step 1:" a little higher, beside a row of boxes)
+    // give way to a caption that sits right on the field, from its left edge on
+    let level = |l: &&([f64; 4], String)| ((l.0[1] + l.0[3]) / 2.0 - (r[1] + r[3]) / 2.0).abs() <= 0.35 * h.max(l.0[3] - l.0[1]);
+    let caption = || above().filter(|a| a.0[1] - r[3] < 0.6 * h && a.0[0] >= r[0] - 2.0);
+    let found = if f.kind.label_right() { right().or_else(left).or_else(above) } else { left().filter(|l| !tall(l) && (level(l) || caption().is_none())).or_else(above).or_else(left).or_else(right) };
     // else the text whose lines the field stands in (a box at the end of its paragraph), else
     // the nearest text on the left of its line however far (the last box of a row of boxes)
     let within = || lines.iter().filter(|(b, t)| usable(t) && same_line(b) && b[0] < r[0] && b[2] > r[0] + 2.0).min_by(|a, b| a.0[0].total_cmp(&b.0[0]));

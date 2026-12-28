@@ -445,7 +445,8 @@ is required are all read. **Show: Form fields** lists only the fields.
   the page's Tab order to follow the tags, then moves on to the next field without a name.
   Two fields after the same words stand in the order they are read. The text beside a field
   is the words on its left, else just above it; for a box to tick, the words on its right
-  first. A paragraph of many lines on the left gives way to words just above the field, and
+  first. A paragraph of many lines on the left gives way to words just above the field, so do
+  words on the left that stand higher or lower than the field when a caption sits right on it, and
   the "No" of a "Yes / No" far off to the left is not taken for the next line's label. A
   field nothing else names takes the paragraph it stands in (a box to tick at the end of
   its sentence), else the nearest words on the left of its line, however far.

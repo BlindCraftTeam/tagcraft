@@ -583,6 +583,15 @@ fn a_fields_label_is_not_a_far_buttons_answer_or_a_paragraph_beside_it() {
     let other = [200.0, 193.0, 238.0, 202.0];
     let lines = vec![(other, "Other:".to_string())];
     assert_eq!(label_for(&f, &lines, &[other]).as_deref(), Some("Other"));
+    // words on the left that stand a little higher than the field ("Step 1:" beside a row of
+    // boxes), and a caption right on the field: the caption names it
+    let step = ([36.0, 693.0, 72.0, 705.0], "Step 1:".to_string());
+    let lines = vec![step.clone(), ([98.0, 699.0, 199.0, 707.0], "(a) First name and middle initial".to_string()), ([278.0, 699.0, 310.0, 707.0], "Last name".to_string())];
+    assert_eq!(label_for(&text([95.0, 684.0, 273.0, 698.0]), &lines, &[]).as_deref(), Some("(a) First name and middle initial"));
+    assert_eq!(label_for(&text([275.0, 684.0, 474.0, 698.0]), &lines, &[]).as_deref(), Some("Last name"));
+    // level with the field, the words on the left name it, whatever stands over it
+    let lines = vec![([36.0, 685.0, 72.0, 697.0], "Name:".to_string()), ([98.0, 699.0, 199.0, 707.0], "Write in capital letters".to_string())];
+    assert_eq!(label_for(&text([95.0, 684.0, 273.0, 698.0]), &lines, &[]).as_deref(), Some("Name"));
     // a paragraph of many lines on the left, and the field's own words just above it
     let para = ([50.0, 100.0, 200.0, 220.0], "I am aware that federal law provides for fines.".to_string());
     let lines = vec![para.clone(), ([210.0, 206.0, 300.0, 216.0], "USCIS A-Number".to_string())];
