@@ -383,13 +383,18 @@ fn tag_part_of_an_artifact() {
 /// A one-page untagged form: "First name:" and "Date of birth:" with a text field each on
 /// their right, and a check box with "Send me news" on its right.
 pub(crate) fn made_form() -> PdfDoc {
+    let c = "BT /F1 12 Tf 50 700 Td (First name:) Tj ET BT /F1 12 Tf 50 660 Td (Date of birth:) Tj ET BT /F1 12 Tf 80 620 Td (Send me news) Tj ET";
+    form_of(c, &[("first", "Tx", [140.0, 695.0, 340.0, 715.0]), ("dob", "Tx", [140.0, 655.0, 340.0, 675.0]), ("news", "Btn", [50.0, 617.0, 64.0, 631.0])])
+}
+
+/// A one-page form: the page's content and its fields (name, "Tx" or "Btn", box), with no tags.
+pub(crate) fn form_of(c: &str, fields: &[(&str, &str, [f64; 4])]) -> PdfDoc {
     use crate::measure::build;
     use lopdf::{dictionary, Object};
-    let c = "BT /F1 12 Tf 50 700 Td (First name:) Tj ET BT /F1 12 Tf 50 660 Td (Date of birth:) Tj ET BT /F1 12 Tf 80 620 Td (Send me news) Tj ET";
     let mut d = build(&[c], None, Some("en-US"));
     let page = d.pages[0];
     let mut widgets = vec![];
-    for (name, ft, rect) in [("first", "Tx", [140.0, 695.0, 340.0, 715.0]), ("dob", "Tx", [140.0, 655.0, 340.0, 675.0]), ("news", "Btn", [50.0, 617.0, 64.0, 631.0])] {
+    for (name, ft, rect) in fields.iter().copied() {
         let mut w = dictionary! {
             "Type" => "Annot", "Subtype" => "Widget", "FT" => ft, "T" => Object::string_literal(name),
             "Rect" => rect.iter().map(|v| Object::Real(*v as f32)).collect::<Vec<_>>(), "P" => page, "F" => 4,
@@ -563,3 +568,25 @@ fn hybrid_form_keeps_only_the_regular_form() {
     assert_eq!(crate::forms::fields(&d)[0].len(), 3, "the regular form's fields are kept");
 }
 
+
+#[test]
+fn a_fields_label_is_not_a_far_buttons_answer_or_a_paragraph_beside_it() {
+    use crate::forms::{label_for, Field, FieldKind};
+    let text = |r: [f64; 4]| Field { annot: (0, 0), field: (0, 0), page: 0, rect: r, kind: FieldKind::Text, name: String::new(), tu: None, choice: None, required: false, read_only: false, checked: None, value: None, owner: None, offered: None, question: None };
+    // "Yes ( ) No ( )" and then, far to the right, the line to write the next answer on
+    let no = [97.0, 193.0, 106.0, 202.0];
+    let lines = vec![(no, "No".to_string()), ([245.0, 208.0, 520.0, 218.0], "What is the present occupation?".to_string())];
+    let f = text([245.0, 193.0, 580.0, 204.0]);
+    assert_eq!(label_for(&f, &lines, &[no]).as_deref(), Some("What is the present occupation?"));
+    assert_eq!(label_for(&f, &lines, &[]).as_deref(), Some("No"));
+    // a box to tick with "Other:" and a line right after it: the line is named Other too
+    let other = [200.0, 193.0, 238.0, 202.0];
+    let lines = vec![(other, "Other:".to_string())];
+    assert_eq!(label_for(&f, &lines, &[other]).as_deref(), Some("Other"));
+    // a paragraph of many lines on the left, and the field's own words just above it
+    let para = ([50.0, 100.0, 200.0, 220.0], "I am aware that federal law provides for fines.".to_string());
+    let lines = vec![para.clone(), ([210.0, 206.0, 300.0, 216.0], "USCIS A-Number".to_string())];
+    let f = text([210.0, 185.0, 330.0, 203.0]);
+    assert_eq!(label_for(&f, &lines, &[]).as_deref(), Some("USCIS A-Number"));
+    assert_eq!(label_for(&f, &[para], &[]).as_deref(), Some("I am aware that federal law provides for fines"));
+}

@@ -441,8 +441,12 @@ is required are all read. **Show: Form fields** lists only the fields.
 
 - **N** names the field with what the form itself offers (a hybrid form, like the IRS's, has
   a spoken name for each field), else the text beside it. It also puts the field in a
-  **Form** tag after its label's tag and sets the page's Tab order to follow the tags, then
-  moves on to the next field without a name.
+  **Form** tag after its label's tag (inside the list item, when its label is one) and sets
+  the page's Tab order to follow the tags, then moves on to the next field without a name.
+  Two fields after the same words stand in the order they are read. The text beside a field
+  is the words on its left, else just above it; for a box to tick, the words on its right
+  first. A paragraph of many lines on the left gives way to words just above the field, and
+  the "No" of a "Yes / No" far off to the left is not taken for the next line's label.
 - **Enter** opens **Form Field**, to type the name (with any help it needs, such as *"Date
   of birth (month, day, year)"*) and mark the field **Required**.
 - **Name every field** (under the list) names every field that has none and puts each in a

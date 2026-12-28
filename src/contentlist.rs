@@ -564,6 +564,8 @@ pub fn with_fields(d: &PdfDoc, page: usize, mut es: Vec<Entry>, fields: &[crate:
     use crate::forms::{label_for, Field};
     let base = d.content.get(page).map(|pc| pc.items.len()).unwrap_or(0);
     let lines: Vec<([f64; 4], String)> = es.iter().filter(|e| e.what == What::Text).map(|e| (e.bbox, e.text.clone())).collect();
+    // the texts that label check boxes and radio buttons
+    let rects: Vec<[f64; 4]> = fields.iter().filter(|f| matches!(f.kind, crate::forms::FieldKind::Check | crate::forms::FieldKind::Radio)).filter_map(|f| crate::forms::label_line(f, &lines, &[]).map(|l| l.0)).collect();
     // a radio group's question: from all its buttons on the page, leaving out their answers
     let mut questions: HashMap<ObjectId, Option<String>> = HashMap::new();
     for f in fields.iter().filter(|f| f.kind == crate::forms::FieldKind::Radio) {
@@ -572,17 +574,17 @@ pub fn with_fields(d: &PdfDoc, page: usize, mut es: Vec<Entry>, fields: &[crate:
         }
         let group: Vec<&Field> = fields.iter().filter(|g| g.field == f.field).collect();
         let boxes: Vec<[f64; 4]> = group.iter().map(|g| g.rect).collect();
-        let answers: Vec<String> = group.iter().filter_map(|g| label_for(g, &lines)).collect();
+        let answers: Vec<String> = group.iter().filter_map(|g| label_for(g, &lines, &rects)).collect();
         questions.insert(f.field, crate::forms::question_for(&boxes, &answers, &lines));
     }
     let placed: Vec<(usize, Entry)> = fields.iter().enumerate().map(|(k, f): (usize, &Field)| {
-        let label = label_for(f, &lines);
+        let label = label_for(f, &lines, &rects);
         let mut f = f.clone();
         f.question = questions.get(&f.field).cloned().flatten();
         let f = &f;
-        // after its label; else after the text on its line before it ("Name: ____" holds the
+        // after its label (the nearest text with its words); else after the text on its line before it ("Name: ____" holds the
         // line the field sits on); else after the last entry above it
-        let after = label.as_ref().and_then(|l| es.iter().position(|e| e.what == What::Text && crate::forms::clean_label(&e.text) == *l))
+        let after = label.as_ref().and_then(|l| es.iter().enumerate().filter(|(_, e)| e.what == What::Text && crate::forms::clean_label(&e.text) == *l).min_by(|a, b| apart(&a.1.bbox, &f.rect).total_cmp(&apart(&b.1.bbox, &f.rect))).map(|(i, _)| i))
             .or_else(|| es.iter().rposition(|e| e.what == What::Text && same_line(&e.bbox, &f.rect) && e.bbox[0] <= f.rect[0]))
             .or_else(|| es.iter().rposition(|e| e.what != What::Field && e.bbox[1] >= f.rect[3]));
         let state = match f.owner {
@@ -969,6 +971,18 @@ pub fn suggest_words(s: Suggest) -> String {
         Suggest::List => "a list item".into(),
         Suggest::Artifact => "an artifact".into(),
     }
+}
+
+/// How far apart two boxes lie: the gaps between them across and up, added.
+fn apart(a: &[f64; 4], b: &[f64; 4]) -> f64 {
+    let gap = |i: usize| (a[i] - b[i + 2]).max(b[i] - a[i + 2]).max(0.0);
+    gap(0) + gap(1)
+}
+
+/// The element after this one under the same parent.
+fn next_elem(d: &PdfDoc, e: ObjectId) -> Option<ObjectId> {
+    let p = d.tree.nodes.get(&e)?.parent?;
+    d.tree.nodes.get(&p)?.elem_kids().skip_while(|k| *k != e).nth(1)
 }
 
 /// The block an element sits in, for placing a new block next to it: the element itself, or
@@ -1358,17 +1372,45 @@ impl Listing {
         place_among(d, &states, at)
     }
 
-    /// Where a field's Form tag goes: after the tag holding the text that labels it, else where
-    /// its label (or the field itself) belongs in reading order.
+    /// Where a field's Form tag goes: after the tag holding the text that labels it (in a list,
+    /// inside the item the label is in), and after the Form tags of the fields before it that
+    /// stand there already; else where its label (or the field itself) belongs in reading order.
     pub fn field_place(&self, d: &PdfDoc, e: &Entry, by_columns: bool) -> (Option<ObjectId>, crate::model::InsertPos) {
-        let label = e.label.as_ref().and_then(|l| self.pages[e.page].iter().find(|x| x.what == What::Text && crate::forms::clean_label(&x.text) == *l));
-        match label {
-            Some(l) => match l.state {
-                State::Tagged(t) => (Some(block_of(d, t)), crate::model::InsertPos::After),
-                _ => self.place(d, (l.page, l.items[0]), by_columns),
-            },
-            None => self.place(d, (e.page, e.items[0]), by_columns),
+        use crate::model::InsertPos;
+        // the text with the label's words that lies nearest the field
+        let label = e.label.as_ref().and_then(|l| self.pages[e.page].iter().filter(|x| x.what == What::Text && crate::forms::clean_label(&x.text) == *l).min_by(|a, b| apart(&a.bbox, &e.bbox).total_cmp(&apart(&b.bbox, &e.bbox))));
+        let Some(State::Tagged(mut t)) = label.map(|l| l.state) else {
+            let at = label.map(|l| (l.page, l.items[0])).unwrap_or((e.page, e.items[0]));
+            return self.place(d, at, by_columns);
+        };
+        // the Form tags of the fields read before this one
+        let key = (e.page, e.items[0]);
+        let earlier: HashSet<ObjectId> = self.pages.iter().flatten().take_while(|x| (x.page, x.items[0]) != key).filter_map(|x| x.field.as_ref().and_then(|f| f.owner)).collect();
+        let role = |id: ObjectId| d.tree.nodes.get(&id).map(|n| n.role().to_string()).unwrap_or_default();
+        if role(t) == "Lbl" {
+            // the item's number or letter: the field goes with the item's text
+            let body = d.tree.nodes.get(&t).and_then(|n| n.parent).and_then(|li| d.tree.nodes[&li].elem_kids().find(|k| role(*k) == "LBody"));
+            t = body.unwrap_or(t);
         }
+        if role(t) == "LBody" {
+            // after the item's own text and the fields before this one, before what else it holds
+            let next = d.tree.nodes[&t].elem_kids().find(|k| !earlier.contains(k));
+            return match next {
+                Some(k) => (Some(k), InsertPos::Before),
+                None => (Some(t), InsertPos::Inside),
+            };
+        }
+        let mut cur = t;
+        for _ in 0..400 {
+            match d.tree.nodes.get(&cur).and_then(|n| n.parent) {
+                Some(p) if role(p) != "LBody" && !crate::checks::GROUPING_TYPES.contains(&role(p).as_str()) => cur = p,
+                _ => break,
+            }
+        }
+        while let Some(next) = next_elem(d, cur).filter(|n| earlier.contains(n)) {
+            cur = next;
+        }
+        (Some(cur), InsertPos::After)
     }
 
     /// The suggestion for an entry.
@@ -1439,29 +1481,28 @@ impl Listing {
     pub fn name_fields(&self, d: &mut PdfDoc, keys: &[(usize, usize)], all: bool, by_columns: bool) -> Named {
         let es = self.entries(keys);
         let mut out = Named { no_fields: es.iter().all(|e| e.field.is_none()), ..Default::default() };
-        let mut jobs: Vec<(Entry, String, (Option<ObjectId>, crate::model::InsertPos))> = vec![];
-        let mut place: Vec<(Entry, (Option<ObjectId>, crate::model::InsertPos))> = vec![];
+        let mut jobs: Vec<(Entry, Option<String>, (Option<ObjectId>, crate::model::InsertPos))> = vec![];
         for e in es.iter().filter(|e| e.field.is_some()) {
             let f = e.field.as_ref().unwrap();
             if f.tu.is_some() && (all || keys.len() > 1) {
                 out.kept += 1;
                 if f.owner.is_none() {
-                    place.push((e.clone(), self.field_place(d, e, by_columns)));
+                    out.placed += 1;
+                    jobs.push((e.clone(), None, self.field_place(d, e, by_columns)));
                 }
                 continue;
             }
             match crate::forms::offer(f, e.label.as_deref()) {
-                Some(n) => jobs.push((e.clone(), n, self.field_place(d, e, by_columns))),
+                Some(n) => jobs.push((e.clone(), Some(n), self.field_place(d, e, by_columns))),
                 None => out.nothing += 1,
             }
         }
-        if jobs.is_empty() && place.is_empty() {
+        if jobs.is_empty() {
             return out;
         }
-        out.placed = place.len();
         // the radio groups named here: each button's widget, its choice and the text beside it
         let mut groups: Vec<(ObjectId, Vec<(ObjectId, String, String)>)> = vec![];
-        for (e, _, _) in &jobs {
+        for (e, _, _) in jobs.iter().filter(|j| j.1.is_some()) {
             let f = e.field.as_ref().unwrap();
             if f.kind != crate::forms::FieldKind::Radio || groups.iter().any(|(g, _)| *g == f.field) {
                 continue;
@@ -1475,17 +1516,22 @@ impl Listing {
         }
         d.one_step(|d| {
             d.snapshot();
+            // a field that goes after the same tag as the field before it goes after that field
+            let mut after: HashMap<ObjectId, ObjectId> = HashMap::new();
             for (e, n, (target, pos)) in &jobs {
                 let f = e.field.as_ref().unwrap();
-                crate::forms::name_field(d, f.field, n, None);
-                if f.owner.is_none() {
-                    crate::forms::tag_field(d, f.annot, f.page, *target, *pos);
-                    out.tagged += 1;
+                if let Some(n) = n {
+                    crate::forms::name_field(d, f.field, n, None);
                 }
-            }
-            for (e, (target, pos)) in &place {
-                let f = e.field.as_ref().unwrap();
-                crate::forms::tag_field(d, f.annot, f.page, *target, *pos);
+                if f.owner.is_none() {
+                    let follows = target.filter(|_| *pos == crate::model::InsertPos::After);
+                    let at = follows.and_then(|t| after.get(&t).copied()).or(*target);
+                    let form = crate::forms::tag_field(d, f.annot, f.page, at, *pos);
+                    if let Some(t) = follows {
+                        after.insert(t, form);
+                    }
+                    out.tagged += n.is_some() as usize;
+                }
             }
             for (group, members) in &groups {
                 let mut names: Vec<&str> = members.iter().map(|(_, _, l)| l.as_str()).collect();
@@ -1503,7 +1549,7 @@ impl Listing {
             }
             d.touched();
         });
-        out.named = jobs.into_iter().map(|(e, n, _)| (e, n)).collect();
+        out.named = jobs.into_iter().filter_map(|(e, n, _)| Some((e, n?))).collect();
         out
     }
 

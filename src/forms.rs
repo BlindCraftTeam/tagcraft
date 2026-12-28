@@ -329,7 +329,14 @@ fn parse_template(xml: &str, out: &mut HashMap<String, String>) {
 /// The text that labels a field on its page: on its left on the same line, or just above it
 /// (for check boxes and radio buttons, on its right first). `lines` are the page's text
 /// entries: (box, text).
-pub fn label_for(f: &Field, lines: &[([f64; 4], String)]) -> Option<String> {
+pub fn label_for(f: &Field, lines: &[([f64; 4], String)], taken: &[[f64; 4]]) -> Option<String> {
+    label_line(f, lines, taken).map(|(_, t)| clean_label(t)).filter(|t| !t.is_empty())
+}
+
+/// The text entry that labels a field, as `label_for` picks it. `taken` are the texts that
+/// label a check box or radio button: one of those further than 30 points to the left of a
+/// field to write in is the button's alone ("Yes ( ) No ( )" before the next question's line).
+pub fn label_line<'a>(f: &Field, lines: &'a [([f64; 4], String)], taken: &[[f64; 4]]) -> Option<&'a ([f64; 4], String)> {
     let r = f.rect;
     let h = (r[3] - r[1]).max(4.0);
     let same_line = |b: &[f64; 4]| {
@@ -337,11 +344,14 @@ pub fn label_for(f: &Field, lines: &[([f64; 4], String)]) -> Option<String> {
         overlap > 0.4 * h.min(b[3] - b[1]).max(1.0)
     };
     let usable = |t: &str| t.chars().any(|c| c.is_alphanumeric());
-    let left = || lines.iter().filter(|(b, t)| usable(t) && same_line(b) && b[2] <= r[0] + 2.0 && r[0] - b[2] < 220.0).min_by(|a, b| (r[0] - a.0[2]).total_cmp(&(r[0] - b.0[2])));
+    let between = |b: &[f64; 4]| !f.kind.label_right() && r[0] - b[2] > 30.0 && taken.contains(b);
+    let left = || lines.iter().filter(|(b, t)| usable(t) && same_line(b) && b[2] <= r[0] + 2.0 && r[0] - b[2] < 220.0 && !between(b)).min_by(|a, b| (r[0] - a.0[2]).total_cmp(&(r[0] - b.0[2])));
     let right = || lines.iter().filter(|(b, t)| usable(t) && same_line(b) && b[0] >= r[2] - 2.0 && b[0] - r[2] < 160.0).min_by(|a, b| (a.0[0] - r[2]).total_cmp(&(b.0[0] - r[2])));
     let above = || lines.iter().filter(|(b, t)| usable(t) && b[1] >= r[3] - 2.0 && b[1] - r[3] < 30.0 && b[0] < r[2] && b[2] > r[0]).min_by(|a, b| (a.0[1] - r[3]).total_cmp(&(b.0[1] - r[3])));
-    let found = if f.kind.label_right() { right().or_else(left).or_else(above) } else { left().or_else(above).or_else(right) };
-    found.map(|(_, t)| clean_label(t)).filter(|t| !t.is_empty())
+    // a tall block of text on the left (a paragraph beside the field) gives way to words just above
+    let tall = |l: &&([f64; 4], String)| l.0[3] - l.0[1] > 2.5 * h;
+    let found = if f.kind.label_right() { right().or_else(left).or_else(above) } else { left().filter(|l| !tall(l)).or_else(above).or_else(left).or_else(right) };
+    found
 }
 
 /// A label as a field name: no fill-in line, no colon at the end.
@@ -369,7 +379,7 @@ pub fn question_for(boxes: &[[f64; 4]], answers: &[String], lines: &[([f64; 4], 
     // on the left of the first button, else above the whole group
     let h = first[3] - first[1];
     let left = candidates.iter().filter(|(b, t)| t.chars().any(char::is_alphanumeric) && b[2] <= first[0] + 2.0 && first[0] - b[2] < 220.0 && (first[3].min(b[3]) - first[1].max(b[1])) > 0.4 * h.min(b[3] - b[1]).max(1.0)).min_by(|a, b| (first[0] - a.0[2]).total_cmp(&(first[0] - b.0[2]))).map(|(_, t)| clean_label(t));
-    left.or_else(|| label_for(&probe([all[0], all[3] - 1.0, all[2], all[3]]), &candidates).filter(|_| true)).filter(|t| !t.is_empty())
+    left.or_else(|| label_for(&probe([all[0], all[3] - 1.0, all[2], all[3]]), &candidates, &[]).filter(|_| true)).filter(|t| !t.is_empty())
 }
 
 /// A choice name that says nothing to a listener: "Choice1", "Option 2", "On", "0".
@@ -691,7 +701,7 @@ pub fn blank_label(b: &Blank, lines: &[([f64; 4], String)]) -> Option<String> {
     }
     let probe = Field { annot: (0, 0), field: (0, 0), page: b.page, rect: b.rect, kind: if b.kind == BlankKind::Box { FieldKind::Check } else { FieldKind::Text }, name: String::new(), tu: None, choice: None, required: false, read_only: false, checked: None, value: None, owner: None, offered: None, question: None };
     if b.kind == BlankKind::Line {
-        return label_for(&probe, lines);
+        return label_for(&probe, lines, &[]);
     }
     let r = b.rect;
     let h = (r[3] - r[1]).max(4.0);
@@ -706,7 +716,7 @@ pub fn blank_label(b: &Blank, lines: &[([f64; 4], String)]) -> Option<String> {
     let col = lines.iter().filter(|(x, t)| usable(t) && x[1] >= r[3] && x[1] - r[3] < 250.0 && x[0] - 4.0 <= cx && x[2] + 4.0 >= cx).min_by(|a, c| a.0[1].total_cmp(&c.0[1])).map(|(_, t)| clean_label(t));
     match (row, col) {
         (Some(r), Some(c)) => Some(format!("{r}: {c}")),
-        (r, c) => r.or(c).or_else(|| label_for(&probe, lines)),
+        (r, c) => r.or(c).or_else(|| label_for(&probe, lines, &[])),
     }
 }
 

@@ -1145,6 +1145,21 @@ mod tests {
         assert_eq!(form_issues(&mut s), 0);
         let (list, _) = call(&mut s, 21, "list_content", json!({"filter": "fields"}));
         assert!(list.contains("Its own name 0") && list.contains("Its own name 2"), "{list}");
+        // fields go with the list item that labels them, in the order they are read; a second
+        // field after the same words comes after the first
+        let c = "BT /F1 12 Tf 50 700 Td (1.) Tj ET BT /F1 12 Tf 70 700 Td (Name of the person applying) Tj ET BT /F1 12 Tf 50 660 Td (2.) Tj ET BT /F1 12 Tf 70 660 Td (Home address of that person) Tj ET BT /F1 12 Tf 50 620 Td (3.) Tj ET BT /F1 12 Tf 70 620 Td (Branch of service) Tj ET BT /F1 12 Tf 50 560 Td (Signed by:) Tj ET";
+        let d = crate::tests::form_of(c, &[("name", "Tx", [260.0, 695.0, 400.0, 715.0]), ("street", "Tx", [260.0, 655.0, 400.0, 675.0]), ("city", "Tx", [410.0, 655.0, 550.0, 675.0]), ("who", "Tx", [130.0, 555.0, 300.0, 575.0]), ("when", "Tx", [310.0, 555.0, 400.0, 575.0])]);
+        let mut s = Server { doc: Some(d), ..Default::default() };
+        call(&mut s, 30, "run_tool", json!({"tool": "tag_text_automatically"}));
+        let (t, err) = call(&mut s, 32, "name_all_fields", json!({}));
+        assert!(!err && t.starts_with("5 fields named. 5 put in Form tags."), "{t}");
+        let (tags, _) = call(&mut s, 33, "list_tags", json!({}));
+        let shape: Vec<String> = tags.lines().map(|l| format!("{}{}", " ".repeat((l.len() - l.trim_start().len()) / 2), l.trim_start().split("] ").nth(1).unwrap_or("").split(' ').next().unwrap_or(""))).collect();
+        assert_eq!(shape.join("|"), "Document| L|  LI|   Lbl|   LBody|    Form|  LI|   Lbl|   LBody|    Form|    Form|  LI|   Lbl|   LBody| P| Form| Form", "{tags}");
+        let (list, _) = call(&mut s, 34, "list_content", json!({"filter": "fields"}));
+        let order: Vec<&str> = list.lines().filter(|l| l.contains("Text field")).map(|l| l.split("Form tag (tag ").nth(1).unwrap().split(')').next().unwrap()).collect();
+        let in_tree: Vec<&str> = tags.lines().filter(|l| l.contains("] Form")).map(|l| l.trim_start().trim_start_matches('[').split(']').next().unwrap()).collect();
+        assert_eq!(order, in_tree, "the Form tags stand in the order the fields are read\n{tags}\n{list}");
         // a page that only looks like a form
         let mut s = Server { doc: Some(crate::tests::paper_form()), ..Default::default() };
         let (list, _) = call(&mut s, 6, "list_content", json!({"filter": "fields"}));
