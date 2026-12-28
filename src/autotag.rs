@@ -1152,6 +1152,56 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
             };
             prev = Some((l, at));
         }
+        // two blocks of short lines side by side, with nothing to fill in among them (a form's
+        // name in the middle of its head, its number and date at the right): one, then the other
+        {
+            let boxes: Vec<[f64; 4]> = fields.get(page).map(|f| f.iter().map(|f| f.rect).collect()).unwrap_or_default();
+            let plain = |p: &(&str, Vec<&Line>)| p.1.iter().all(|l| l.list.is_none() && !l.cell && l.table.is_none()) && p.0 != "Lbl" && p.0 != "LBody";
+            let mut s = 0;
+            while s < paras.len() {
+                // the blocks: their sides, top and bottom, and the paragraphs in them
+                let mut blocks: Vec<([f64; 4], Vec<usize>)> = vec![];
+                let mut count = [0, 0];
+                let mut e = s;
+                while e < paras.len() && plain(&paras[e]) {
+                    let ls = &paras[e].1;
+                    let (l, last) = (ls[0], ls[ls.len() - 1]);
+                    let (from, to) = ls.iter().fold((f64::MAX, f64::MIN), |(a, b), l| (a.min(edges(l).0), b.max(edges(l).1)));
+                    let hit: Vec<usize> = (0..blocks.len()).filter(|k| from < blocks[*k].0[2] + 20.0 && to > blocks[*k].0[0] - 20.0).collect();
+                    match hit[..] {
+                        [k] if blocks[k].0[1] - l.top < 1.6 * l.size.max(1.0) && !parted(paras[*blocks[k].1.last().unwrap()].1.last().unwrap(), l) => {
+                            let b = &mut blocks[k];
+                            b.0 = [b.0[0].min(from), last.bottom.min(b.0[1]), b.0[2].max(to), b.0[3].max(l.top)];
+                            b.1.push(e);
+                            count[k] += ls.len();
+                        }
+                        [] if blocks.len() < 2 => {
+                            count[blocks.len()] = ls.len();
+                            blocks.push(([from, last.bottom, to, l.top], vec![e]));
+                        }
+                        _ => break,
+                    }
+                    e += 1;
+                }
+                let two = blocks.len() == 2 && count.iter().all(|n| *n >= 2) && {
+                    let (a, b) = (&blocks[0], &blocks[1]);
+                    let shared = a.0[3].min(b.0[3]) - a.0[1].max(b.0[1]);
+                    let all = [a.0[0].min(b.0[0]), a.0[1].min(b.0[1]), a.0[2].max(b.0[2]), a.0[3].max(b.0[3])];
+                    // (read in turns as they stand; beside each other for most of their height)
+                    a.1.iter().max() > b.1.iter().min() && shared > 0.5 * (a.0[3] - a.0[1]).min(b.0[3] - b.0[1])
+                        && !boxes.iter().any(|f| f[1] < all[3] + 2.0 && f[3] > all[1] - 2.0)
+                };
+                if two {
+                    blocks.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+                    let order: Vec<usize> = blocks.iter().flat_map(|b| b.1.iter().copied()).collect();
+                    let moved: Vec<(&str, Vec<&Line>)> = order.iter().map(|k| paras[*k].clone()).collect();
+                    paras.splice(s..e, moved);
+                    s = e;
+                } else {
+                    s += 1;
+                }
+            }
+        }
         // a whole sentence in larger letters is no heading ("All documents ... must be unexpired.")
         for (role, ls) in paras.iter_mut().filter(|(r, _)| r.starts_with('H')) {
             let text: String = ls.iter().map(|l| l.text()).collect::<Vec<_>>().join(" ");

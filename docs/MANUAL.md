@@ -650,7 +650,9 @@ Automatically** (also on the Content tab) gives every untagged text a tag:
   and the words beside each box to tick become a paragraph of their own, as does each label that
   stands over its own field. Choices between two braces are read after the line they belong to,
   and the braces become artifacts, as do rows of dashes, the slashes printed in a box for a date and the dash between the boxes of a number.
-  Lists set side by side in one frame are read one after another, each under its own heading;
+  Lists set side by side in one frame are read one after another, each under its own heading. In a
+  form's head, the lines in the middle (its name) are read before the lines at the right (its
+  number and date);
 - words a program wrote in pieces are kept whole;
 - a **list** becomes an L tag with its items (LI), each with its bullet or number (Lbl) and its
   text (LBody). Bullets, and numbers or letters that follow on from each other, start an item;

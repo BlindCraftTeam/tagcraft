@@ -1168,6 +1168,14 @@ mod tests {
         call(&mut s, 40, "run_tool", json!({"tool": "tag_text_automatically"}));
         let (order, _) = call(&mut s, 41, "reading_order", json!({}));
         assert!(order.contains("P: Check here if you used an alternative procedure authorized by DHS to examine documents."), "{order}");
+        // a form's name in the middle of its head and its number at the right: one block, then the other
+        let c = "BT /F2 14 Tf 190 740 Td (Notice of a Change of Address) Tj ET BT /F1 10 Tf 230 727 Td (Department of Records) Tj ET BT /F1 10 Tf 240 715 Td (Office of Papers) Tj ET BT /F1 8 Tf 480 729 Td (OMB No. 1234-5678) Tj ET BT /F1 8 Tf 480 717 Td (Expires 05/31/2027) Tj ET BT /F1 10 Tf 50 660 Td (Family name:) Tj ET";
+        let d = crate::tests::form_of(c, &[("family", "Tx", [130.0, 655.0, 340.0, 675.0])]);
+        let mut s = Server { doc: Some(d), ..Default::default() };
+        call(&mut s, 50, "run_tool", json!({"tool": "tag_text_automatically"}));
+        let (order, _) = call(&mut s, 51, "reading_order", json!({}));
+        let read: Vec<&str> = order.lines().map(|l| l.split(": ").nth(1).unwrap_or("")).take(4).collect();
+        assert_eq!(read, ["Notice of a Change of Address", "Department of Records", "Office of Papers", "OMB No. 1234-5678 Expires 05/31/2027"], "{order}");
         // a page that only looks like a form
         let mut s = Server { doc: Some(crate::tests::paper_form()), ..Default::default() };
         let (list, _) = call(&mut s, 6, "list_content", json!({"filter": "fields"}));
