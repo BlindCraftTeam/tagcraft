@@ -1127,7 +1127,9 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 }
                 _ if under.is_some() => under,
                 // a heading runs over its lines until it ends ("Chart for individual transcripts / (Form 1040 series ...")
-                Some((p, at)) if role != "P" && paras[at].0 == role && lined_up(p) && near(p) && close(p) && (form && (edges(l).0 - edges(p).0).abs() < 3.0 || !p.text().trim_end().ends_with(['.', ')', ':', '?', '!'])) => Some(at),
+                // (or until the bracket it opened is closed: "(Submit this page ... to your claim. / If more space is needed ... application.)")
+                Some((p, at)) if role != "P" && paras[at].0 == role && lined_up(p) && near(p) && close(p) && (form && (edges(l).0 - edges(p).0).abs() < 3.0 || !p.text().trim_end().ends_with(['.', ')', ':', '?', '!'])
+                    || paras[at].1.iter().map(|q| q.text()).collect::<String>().chars().fold(0i32, |n, c| n + (c == '(') as i32 - (c == ')') as i32) > 0) => Some(at),
                 // (a line set in under the words beside a box goes on with them)
                 Some((p, _)) if l.apart.is_some() || p.apart.is_some() && !(edges(l).0 > edges(p).0 - 3.0 && edges(l).0 < edges(p).0 + 4.0 * l.size) => None,
                 Some((p, _)) if role == "P" && l.list.is_none() && run_in(p) => None,
@@ -1637,6 +1639,18 @@ mod tests {
             BT /F2 10 Tf 50 688 Td (What is New) Tj ET BT /F1 10 Tf 112 688 Td (. The office mails each paper to your address.) Tj ET ";
         let t = tagged(stop);
         assert_eq!(t.len(), 2, "{t:?}");
+    }
+
+    #[test]
+    fn words_in_brackets_over_two_lines_are_one_paragraph() {
+        let c = |open: &str| format!("BT /F1 10 Tf 50 720 Td (The body of this page is set in letters of this size, line after line.) Tj ET \
+            BT /F1 10 Tf 50 708 Td (It goes on for a second line so that the page has a size of its own.) Tj ET \
+            BT /F2 13 Tf 60 680 Td ({open}Send this page with the form if you have more to add.) Tj ET \
+            BT /F2 13 Tf 60 665 Td (If you need more room, make copies of this page to send.\\)) Tj ET ");
+        let t = tagged(&c("\\("));
+        assert_eq!(t.len(), 2, "{t:?}");
+        assert!(t[1].1.starts_with("(Send this page") && t[1].1.ends_with("to send.)"), "{t:?}");
+        assert_eq!(tagged(&c("")).len(), 3);
     }
 
     #[test]
