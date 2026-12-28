@@ -1247,6 +1247,31 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 }
             }
         }
+        // larger lines one under the other that read on as one sentence, wide apart (a notice set
+        // in large letters, line after line): one paragraph, not a heading each
+        let mut k = 0;
+        while k < paras.len() {
+            let goes = |a: &(&str, Vec<&Line>), b: &(&str, Vec<&Line>)| {
+                let (p, l) = (a.1[a.1.len() - 1], b.1[0]);
+                // (its last line, which ends in a full stop, was no heading to begin with)
+                a.0.starts_with('H') && (b.0 == a.0 || b.0 == "P" && b.1.len() == 1 && l.list.is_none() && l.table.is_none()) && (p.size - l.size).abs() < 0.6 && p.col == l.col && p.bottom - l.top < 2.5 * l.size.max(1.0) && p.bottom > l.top - 0.5 * l.size
+                    && !p.text().trim_end().ends_with(['.', ':', '?', '!'])
+            };
+            let mut end = k;
+            while end + 1 < paras.len() && goes(&paras[end], &paras[end + 1]) {
+                end += 1;
+            }
+            // (a short line over them is their heading: "NOTICE")
+            let wide = |p: &(&str, Vec<&Line>)| edges(p.1[0]).1 - edges(p.1[0]).0;
+            let from = if end > k && paras[k].1.len() == 1 && wide(&paras[k]) < 0.5 * wide(&paras[k + 1]) { k + 1 } else { k };
+            let letters: usize = paras[from..=end].iter().flat_map(|p| p.1.iter()).map(|l| l.text().trim().chars().count()).sum();
+            if end >= from + 2 && letters > 120 {
+                let lines: Vec<&Line> = paras.drain(from..=end).flat_map(|p| p.1).collect();
+                paras.insert(from, ("P", lines));
+                k = from;
+            }
+            k += 1;
+        }
         // larger lines right under the title that head nothing: the names of those who wrote
         // it, the office a form comes from. (A heading stands over text of its own.)
         if page == 0 {
@@ -1678,6 +1703,20 @@ mod tests {
         let roles: Vec<&str> = t.iter().map(|(r, _)| r.as_str()).collect();
         // (plain text that starts with such a word, bold words with no number, and a number with no name stay)
         assert_eq!(roles, ["H1", "H2", "P", "H2", "P", "P", "P"], "{t:?}");
+    }
+
+    #[test]
+    fn large_lines_that_read_on_as_one_sentence_are_a_paragraph() {
+        let mut c = String::from("BT /F1 10 Tf 50 760 Td (A paragraph of body text that is long enough to set the size of the page, as it has the most words in it.) Tj ET \
+            BT /F1 10 Tf 50 748 Td (It has a second line too, so that the size of the body is the size of these lines and no other.) Tj ET \
+            BT /F1 16 Tf 250 700 Td (NOTICE) Tj ET ");
+        for (k, t) in ["THIS PAPER HAS BEEN COPIED FROM THE BEST", "COPY THAT THE OFFICE WAS GIVEN, THOUGH PARTS", "OF IT ARE HARD TO READ, SO THAT AS MUCH OF IT", "AS CAN BE READ IS THERE FOR ALL."].iter().enumerate() {
+            c += &format!("BT /F1 16 Tf 60 {} Td ({t}) Tj ET ", 665 - 34 * k);
+        }
+        let t = tagged(&c);
+        let roles: Vec<&str> = t.iter().map(|(r, _)| r.as_str()).collect();
+        assert_eq!(roles, ["P", "H1", "P"], "{t:?}");
+        assert!(t[2].1.starts_with("THIS PAPER") && t[2].1.ends_with("FOR ALL."), "{t:?}");
     }
 
     #[test]
