@@ -1102,7 +1102,15 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 let mut head = String::new();
                 let mut rest = false;
                 for q in l.pieces.iter().filter(|q| !q.blank) {
-                    if q.bold && !rest { head += &q.text } else { rest = true }
+                    if q.bold && !rest {
+                        head += &q.text
+                    } else {
+                        // (the full stop after the bold words may be set in the text's own letters)
+                        if !rest && q.text.starts_with(['.', ':', '?']) {
+                            head.push('.');
+                        }
+                        rest = true
+                    }
                 }
                 let head = head.trim();
                 rest && head.ends_with(['.', ':', '?']) && head.chars().filter(|c| c.is_alphabetic()).count() > 2 && head.starts_with(|c: char| c.is_uppercase())
@@ -1574,6 +1582,11 @@ mod tests {
         assert_eq!(t.len(), 2, "{t:?}");
         assert!(t[1].1.starts_with("Line 3.") && t[1].1.ends_with("give its number."), "{t:?}");
         assert_eq!(tagged(&rows("F1")).len(), 1);
+        // the full stop after the bold words set in the plain letters that follow
+        let stop = "BT /F1 10 Tf 50 700 Td (The first paragraph ends its sentence on this line.) Tj ET \
+            BT /F2 10 Tf 50 688 Td (What is New) Tj ET BT /F1 10 Tf 112 688 Td (. The office mails each paper to your address.) Tj ET ";
+        let t = tagged(stop);
+        assert_eq!(t.len(), 2, "{t:?}");
     }
 
     #[test]
