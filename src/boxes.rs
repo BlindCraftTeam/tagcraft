@@ -20,6 +20,8 @@ pub struct Part {
     pub rect: [f64; 4],
     /// It stands beside another part.
     pub beside: bool,
+    /// It holds the heading of the column of text under it.
+    pub heads: bool,
 }
 
 const ALL: [f64; 4] = [f64::MIN, f64::MIN, f64::MAX, f64::MAX];
@@ -70,10 +72,10 @@ fn divide(texts: &[Text], rules: &[[f64; 4]], fill: bool) -> Boxes {
     let (across, down) = (joined(&rules, true), joined(&rules, false));
     let mut parts = vec![];
     let all: Vec<&Text> = texts.iter().collect();
-    part(&all, &across, &down, fill, Part { rect: ALL, beside: false }, 0, &mut parts);
+    part(&all, &across, &down, fill, Part { rect: ALL, beside: false, heads: false }, 0, &mut parts);
     // rows one under the other with nothing beside them read as they always did
     if parts.iter().all(|p| !p.beside) {
-        parts = vec![Part { rect: ALL, beside: false }];
+        parts = vec![Part { rect: ALL, beside: false, heads: false }];
     }
     Boxes { parts }
 }
@@ -123,8 +125,8 @@ fn part(ts: &[&Text], across: &[Rule], down: &[Rule], fill: bool, me: Part, dept
             && left.iter().all(|t| t.text.chars().filter(|c| c.is_alphabetic()).count() > 2) && rows(&left).len() < rows(&right).len()
             && lines.iter().any(|r| r.at > around(&left)[1] - 20.0 && r.at < around(&left)[3] + 20.0)
         {
-            part(&left, across, down, fill, Part { rect: [rect[0], rect[1], x, rect[3]], beside: true }, depth + 1, out);
-            part(&right, across, down, fill, Part { rect: [x, rect[1], rect[2], rect[3]], beside: true }, depth + 1, out);
+            part(&left, across, down, fill, Part { rect: [rect[0], rect[1], x, rect[3]], beside: true, heads: me.heads }, depth + 1, out);
+            part(&right, across, down, fill, Part { rect: [x, rect[1], rect[2], rect[3]], beside: true, heads: me.heads }, depth + 1, out);
             return;
         }
     }
@@ -160,8 +162,8 @@ fn part(ts: &[&Text], across: &[Rule], down: &[Rule], fill: bool, me: Part, dept
                     let inside = |t: &&&Text| middle(t) >= from && middle(t) < x;
                     let head: Vec<&Text> = here.iter().filter(inside).copied().collect();
                     let body: Vec<&Text> = under.iter().filter(inside).copied().collect();
-                    part(&head, across, down, fill, Part { rect: [from, y, x, top], beside: true }, depth + 1, out);
-                    part(&body, across, down, fill, Part { rect: [from, low, x, y], beside: true }, depth + 1, out);
+                    part(&head, across, down, fill, Part { rect: [from, y, x, top], beside: true, heads: !head.is_empty() && rows(&body).len() >= 4 }, depth + 1, out);
+                    part(&body, across, down, fill, Part { rect: [from, low, x, y], beside: true, heads: false }, depth + 1, out);
                     from = x;
                 }
                 top = low;
@@ -232,7 +234,7 @@ fn part(ts: &[&Text], across: &[Rule], down: &[Rule], fill: bool, me: Part, dept
     let mut from = rect[0];
     for x in at.into_iter().chain([rect[2]]) {
         let here: Vec<&Text> = ts.iter().filter(|t| middle(t) >= from && middle(t) < x).copied().collect();
-        part(&here, across, down, fill, Part { rect: [from, rect[1], x, rect[3]], beside: true }, depth + 1, out);
+        part(&here, across, down, fill, Part { rect: [from, rect[1], x, rect[3]], beside: true, heads: me.heads }, depth + 1, out);
         from = x;
     }
 }
@@ -463,6 +465,7 @@ mod tests {
         assert_eq!(parts.iter().map(|p| p[0].as_str()).collect::<Vec<_>>(), ["LIST A", "1. A passport or a card", "LIST B", "1. A licence or a record"], "{parts:?}");
         // (the joining word on the line stays with the heading it is nearer to)
         assert_eq!(parts[0], ["LIST A", "AND"]);
+        assert_eq!(divide(&texts, &rules, true).parts.iter().filter(|p| p.heads).count(), 2);
         // two rows of a form's boxes, one line of text in each, stay rows
         let texts = [t(40.0, 690.0, "First name"), t(260.0, 690.0, "Last name"), t(40.0, 660.0, "Street"), t(260.0, 660.0, "Town")];
         let rows: Vec<Vec<String>> = read(&texts, &rules, true).into_iter().filter(|p| !p.is_empty()).collect();

@@ -113,6 +113,8 @@ impl Grid {
 struct Form {
     form: bool,
     beside: std::collections::HashSet<u16>,
+    /// The `Line::col` of the boxes that hold the heading of the column under them.
+    heads: std::collections::HashSet<u16>,
     /// The boxes to tick, on a page that is filled in.
     ticks: Vec<[f64; 4]>,
 }
@@ -303,7 +305,8 @@ fn lines_of(d: &PdfDoc, page: usize, list: &Listing) -> (Vec<Line>, Vec<Grid>, F
     }
     lines.extend(stamps);
     let beside = parts.parts.iter().enumerate().filter(|(_, p)| p.beside).map(|(k, _)| (k * COLUMNS) as u16).collect();
-    (lines, grids, Form { form: parts.any() || fill, beside, ticks: if fill { ticks } else { vec![] } })
+    let heads = parts.parts.iter().enumerate().filter(|(_, p)| p.heads).map(|(k, _)| (k * COLUMNS) as u16).collect();
+    (lines, grids, Form { form: parts.any() || fill, beside, heads, ticks: if fill { ticks } else { vec![] } })
 }
 
 /// The lines of text in a cell, from the top, each from the left.
@@ -1022,7 +1025,7 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
     let mut carried: (Vec<crate::lists::Marker>, Vec<lopdf::ObjectId>) = Default::default();
     // the paragraph the page before ended in, in the middle of a sentence: its page, tag and size
     let mut open: Option<(usize, lopdf::ObjectId, f64)> = None;
-    for (page, (lines, mut tables, Form { form, beside, ticks })) in all.into_iter().enumerate() {
+    for (page, (lines, mut tables, Form { form, beside, heads: heading_boxes, ticks })) in all.into_iter().enumerate() {
         if lines.is_empty() {
             continue;
         }
@@ -1073,7 +1076,13 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
         };
         // in a list's item on a form, the words beside a box to tick and the labels in a row are
         // paragraphs of their own; the question they answer is the item's text
-        let own = |l: &Line| form && match l.apart {
+        // a paragraph of its own in an item's text: a new sentence after a gap ("7. A document issued by ... / For examples, see ...")
+        let new_in_item = |l: &Line| matches!(l.list, Some((_, _, false))) && l.apart.is_none() && l.text().trim_start().starts_with(char::is_uppercase) && {
+            let h = (l.top - l.bottom).max(1.0);
+            written.iter().filter(|o| o.list == l.list && o.col == l.col && o.bottom > l.top - 0.2 * h).min_by(|a, b| a.bottom.total_cmp(&b.bottom))
+                .is_some_and(|o| o.bottom - l.top > 0.5 * h && o.bottom - l.top < 3.0 * h && (edges(o).0 - edges(l).0).abs() < 3.0)
+        };
+        let own = |l: &Line| new_in_item(l) || form && match l.apart {
             Some(false) if !l.text().trim_start().starts_with(char::is_lowercase) => {
                 let row: Vec<&&Line> = written.iter().filter(|o| o.col == l.col && o.apart.is_some() && (o.top - l.top).abs() < 0.5).collect();
                 row.iter().any(|o| edges(o).0 < edges(l).0) || row.len() > 1 && row.iter().all(|o| o.apart == Some(false)) && l.text().trim_start().starts_with(char::is_uppercase)
@@ -1102,6 +1111,9 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 if !bold || l.table.is_some() {
                     None
                 } else if crate::contentlist::names_a_part(&l.text()) && l.list.is_none() {
+                    Some("H2")
+                } else if heading_boxes.contains(&(l.col - l.col % COLUMNS as u16)) && !written.iter().any(|o| o.col == l.col && o.top > l.top + 0.5) {
+                    // the first line of a column's heading, over the lines that divide the columns ("LIST A")
                     Some("H2")
                 } else {
                     // (and one that starts with a section's number: "3.1 Encoder and Decoder Stacks")
@@ -1217,7 +1229,7 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 Some((p, at)) if l.list.is_some() => {
                     let text = paras.iter().rposition(|(_, ls)| ls[0].list == l.list && !own(ls[0])).or_else(|| paras.iter().position(|(_, ls)| ls[0].list == l.list));
                     let under = own(p) && (edges(l).0 - edges(p).0).abs() < 3.0 && text.is_some_and(|t| edges(l).0 - edges(paras[t].1[0]).0 > 3.0);
-                    if under { Some(at) } else { text }
+                    if under || new_in_item(paras[at].1[0]) && !new_in_item(l) { Some(at) } else { text }
                 }
                 _ if under.is_some() => under,
                 // a heading runs over its lines until it ends ("Chart for individual transcripts / (Form 1040 series ...")
@@ -2105,6 +2117,18 @@ mod tests {
         let boxes = [[50.0, 84.0, 60.0, 94.0], [71.0, 84.0, 81.0, 94.0]];
         assert_eq!(apart(words_at(&[(50.0, "Apt."), (71.0, "Ste.")]), &[], &boxes), ["Apt.", "Ste."]);
         assert_eq!(apart(words_at(&[(50.0, "Apt."), (71.0, "Ste.")]), &[], &[]), ["Apt. Ste."]);
+    }
+
+    #[test]
+    fn a_new_sentence_after_a_gap_in_an_item_is_a_paragraph_in_it() {
+        let text = |x: i32, y: i32, t: &str| format!("BT /F1 10 Tf {x} {y} Td ({t}) Tj ET ");
+        let c = text(50, 700, "1. A card from the office, unless it") + &text(61, 688, "says one of these things") + &text(61, 670, "For examples, see the handbook and") + &text(61, 658, "what it says of cards.")
+            + &text(50, 640, "2. A record of birth from a town or") + &text(61, 628, "county with its seal.");
+        let t: Vec<(String, String)> = tagged(&c).into_iter().filter(|(r, _)| !matches!(r.as_str(), "L" | "LI")).collect();
+        let t: Vec<(&str, &str)> = t.iter().map(|(r, t)| (r.as_str(), t.as_str())).collect();
+        // (the item's text holds its paragraph)
+        assert_eq!(t, [("Lbl", "1."), ("LBody", "A card from the office, unless it says one of these things For examples, see the handbook and what it says of cards."), ("P", "For examples, see the handbook and what it says of cards."),
+            ("Lbl", "2."), ("LBody", "A record of birth from a town or county with its seal.")]);
     }
 
     #[test]

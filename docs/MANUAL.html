@@ -628,14 +628,14 @@ and the words beside each box to tick become a paragraph of their own, as does e
 stands over its own field. Choices between two braces are read after the line they belong to,
 and the braces become artifacts, as do rows of dashes, the slashes printed in a box for a date and the dash between the boxes of a number.
 Lists set side by side in one frame are read one after another, each under its own heading: where a
-row of headings stands over columns divided by the same lines down, each heading is read with the column under it. In a
+row of headings stands over columns divided by the same lines down, each heading is read with the column under it, and its first line, when bold, is tagged as a heading. In a
 form's head, the lines in the middle (its name) are read before the lines at the right (its
 number and date);</li>
 <li>words a program wrote in pieces are kept whole;</li>
 <li>a <strong>list</strong> becomes an L tag with its items (LI), each with its bullet or number (Lbl) and its
 text (LBody). Bullets, and numbers or letters that follow on from each other, start an item
 ("1.", "(a)", and a number or capital letter before a long dash: "2—", "B—");
-a list inside an item goes in that item. A list goes on over a page break, also when only its first
+a list inside an item goes in that item, and so does a paragraph of the item that starts a new sentence after a gap (a P in the item's LBody). A list goes on over a page break, also when only its first
 item stands at the foot of the page, and an item's sentence that goes on at the top of the next page stays in the item;</li>
 <li>a note under a table or at a page's foot that starts with a small raised number or a star
 ("1 See ...", "* Note: ...") is a paragraph of its own;</li>
