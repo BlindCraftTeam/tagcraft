@@ -439,6 +439,28 @@ fn links_go_in_link_tags_inside_their_text() {
 
 
 #[test]
+fn a_links_description_joins_pieces_that_go_straight_on() {
+    // "Section 1" and its "3" shown by a second operator (in a form, in another font): one word
+    let mut d = build(
+        vec![("BT /F1 12 Tf 50 700 Td (See) Tj ET BT /F1 12 Tf 80 700 Td (Section 1) Tj (3) Tj ET BT /F1 12 Tf 150 700 Td (of the book) Tj ET", Box::new(font_res))],
+        |doc, _, pages| {
+            let a = dict(vec![("Type", name_obj("Action")), ("S", name_obj("URI")), ("URI", Object::string_literal("http://example.org/13"))]);
+            let link = doc.add_object(dict(vec![("Type", name_obj("Annot")), ("Subtype", name_obj("Link")), ("Rect", Object::Array([78, 695, 140, 712].iter().map(|v| Object::Integer(*v)).collect())), ("A", Object::Dictionary(a))]));
+            if let Ok(p) = doc.get_dictionary_mut(pages[0]) {
+                p.set("Annots", Object::Array(vec![Object::Reference(link)]));
+            }
+        },
+    );
+    let items: Vec<usize> = (0..d.content[0].items.len()).filter(|i| d.content[0].items[*i].kind == crate::content::Kind::Text).collect();
+    assert!(items.len() >= 4, "the two operators are two pieces: {}", items.len());
+    d.tag_items(0, &items, "P", false, None, crate::model::InsertPos::Inside).unwrap();
+    d.one_step(crate::tools::tag_links);
+    let contents: Vec<String> = d.doc.get_dictionary(d.pages[0]).unwrap().get(b"Annots").map(|a| as_list(&d.doc, a)).unwrap().iter()
+        .filter_map(|a| if let Object::Reference(r) = a { d.doc.get_dictionary(*r).ok().and_then(|ad| get_text(&d.doc, ad, b"Contents")) } else { None }).collect();
+    assert_eq!(contents, ["Section 13"]);
+}
+
+#[test]
 fn links_after_the_same_text_keep_their_order() {
     // "[22, 21]" in one piece of text, its two links listed backwards on the page
     let mut d = build(

@@ -786,8 +786,19 @@ pub(crate) fn links_into_tags(d: &mut PdfDoc) -> (usize, usize, usize) {
                 it.kind == Kind::Text && !it.text.trim().is_empty() && cy >= r[1] && cy <= r[3] && it.bbox[0] < r[2] && it.bbox[2] > r[0]
             }).map(|(i, _)| i).collect();
             let mut words = String::new();
+            let mut before: Option<&crate::content::Item> = None;
             for &i in &under {
                 let it = &pc.items[i];
+                // a space between pieces, unless one goes straight on where the other ends on the
+                // same line ("Section 1" and its "3" in another font are "Section 13")
+                let joined = before.is_some_and(|b| {
+                    let size = b.font_size.max(it.font_size).max(1.0);
+                    (it.bbox[0] - b.bbox[2]).abs() < 0.12 * size && (it.bbox[1] - b.bbox[1]).abs() < 0.5 * size && !b.text.ends_with(char::is_whitespace) && !it.text.starts_with(char::is_whitespace)
+                });
+                if before.is_some() && !joined {
+                    words.push(' ');
+                }
+                before = Some(it);
                 let n = it.text.chars().count().max(1) as f64;
                 let w = it.bbox[2] - it.bbox[0];
                 for (k, c) in it.text.chars().enumerate() {
@@ -796,7 +807,6 @@ pub(crate) fn links_into_tags(d: &mut PdfDoc) -> (usize, usize, usize) {
                         words.push(c);
                     }
                 }
-                words.push(' ');
             }
             // the words, without the comma or bracket the link's box also covers ("22 ," is "22")
             let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
