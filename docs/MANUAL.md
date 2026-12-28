@@ -446,7 +446,9 @@ is required are all read. **Show: Form fields** lists only the fields.
   Two fields after the same words stand in the order they are read. The text beside a field
   is the words on its left, else just above it; for a box to tick, the words on its right
   first. A paragraph of many lines on the left gives way to words just above the field, and
-  the "No" of a "Yes / No" far off to the left is not taken for the next line's label.
+  the "No" of a "Yes / No" far off to the left is not taken for the next line's label. A
+  field nothing else names takes the paragraph it stands in (a box to tick at the end of
+  its sentence), else the nearest words on the left of its line, however far.
 - **Enter** opens **Form Field**, to type the name (with any help it needs, such as *"Date
   of birth (month, day, year)"*) and mark the field **Required**.
 - **Name every field** (under the list) names every field that has none and puts each in a

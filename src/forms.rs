@@ -351,7 +351,11 @@ pub fn label_line<'a>(f: &Field, lines: &'a [([f64; 4], String)], taken: &[[f64;
     // a tall block of text on the left (a paragraph beside the field) gives way to words just above
     let tall = |l: &&([f64; 4], String)| l.0[3] - l.0[1] > 2.5 * h;
     let found = if f.kind.label_right() { right().or_else(left).or_else(above) } else { left().filter(|l| !tall(l)).or_else(above).or_else(left).or_else(right) };
-    found
+    // else the text whose lines the field stands in (a box at the end of its paragraph), else
+    // the nearest text on the left of its line however far (the last box of a row of boxes)
+    let within = || lines.iter().filter(|(b, t)| usable(t) && same_line(b) && b[0] < r[0] && b[2] > r[0] + 2.0).min_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+    let far = || lines.iter().filter(|(b, t)| usable(t) && same_line(b) && b[2] <= r[0] + 2.0).min_by(|a, b| (r[0] - a.0[2]).total_cmp(&(r[0] - b.0[2])));
+    found.or_else(within).or_else(far)
 }
 
 /// A label as a field name: no fill-in line, no colon at the end.
@@ -501,7 +505,8 @@ pub fn tag_field(d: &mut PdfDoc, annot: ObjectId, page: usize, target: Option<Ob
 pub fn words(f: &Field, label: Option<&str>) -> String {
     let mut s = String::from(f.kind.words());
     match (&f.tu, f.kind) {
-        (Some(tu), _) => s.push_str(&format!(": {tu}")),
+        // a name set over several lines reads as one line
+        (Some(tu), _) => s.push_str(&format!(": {}", tu.split_whitespace().collect::<Vec<_>>().join(" "))),
         (None, FieldKind::Radio) => s.push_str(", its group has no name"),
         (None, _) => s.push_str(", no name"),
     }

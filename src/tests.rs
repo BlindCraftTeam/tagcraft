@@ -589,4 +589,16 @@ fn a_fields_label_is_not_a_far_buttons_answer_or_a_paragraph_beside_it() {
     let f = text([210.0, 185.0, 330.0, 203.0]);
     assert_eq!(label_for(&f, &lines, &[]).as_deref(), Some("USCIS A-Number"));
     assert_eq!(label_for(&f, &[para], &[]).as_deref(), Some("I am aware that federal law provides for fines"));
+    // a box to tick at the end of its paragraph, whose lines run on past it
+    let mut tick = text([520.0, 300.0, 530.0, 310.0]);
+    tick.kind = FieldKind::Check;
+    let lines = vec![([60.0, 300.0, 560.0, 335.0], "If there are only two jobs, you may check this box.".to_string())];
+    assert_eq!(label_for(&tick, &lines, &[]).as_deref(), Some("If there are only two jobs, you may check this box"));
+    // the last box of a row of boxes, far from the row's words
+    let lines = vec![([40.0, 400.0, 100.0, 410.0], "Relationship".to_string())];
+    assert_eq!(label_for(&text([480.0, 398.0, 570.0, 412.0]), &lines, &[]).as_deref(), Some("Relationship"));
+    // a name set over two lines is listed on one
+    let mut named = text([0.0, 0.0, 10.0, 10.0]);
+    named.tu = Some("First line\nsecond line".to_string());
+    assert_eq!(crate::forms::words(&named, None), "Text field: First line second line.");
 }
