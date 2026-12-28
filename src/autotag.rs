@@ -1072,6 +1072,12 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 Some(Suggest::Role(r)) if large && r.starts_with('H') => Some(r),
                 _ => None,
             });
+            // a bold line that names a numbered part of the document ("SECTION II: CLAIM INFORMATION") heads it,
+            // in the size of the text too
+            let heading = heading.or_else(|| {
+                let bold = l.pieces.iter().filter(|q| !q.blank).all(|q| q.bold);
+                (bold && crate::contentlist::names_a_part(&l.text()) && l.list.is_none() && l.table.is_none()).then_some("H2")
+            });
             let h = (l.top - l.bottom).max(1.0);
             // (a line can change its size after its first words: "... WAS / SUBMITTED (If known)")
             let sized = |p: &Line| (p.size - l.size).abs() < 0.6
@@ -1657,6 +1663,18 @@ mod tests {
         c += "BT /F1 10 Tf 50 600 Td (The text under the first small heading, long enough to be a full line of it.) Tj ET ";
         let roles: Vec<String> = tagged(&c).into_iter().map(|t| t.0).collect();
         assert_eq!(roles, ["H1", "H1", "H1", "H2", "P", "H2", "H2", "H3", "H1", "P"]);
+    }
+
+    #[test]
+    fn a_bold_line_that_names_a_numbered_section_is_a_heading() {
+        let c = "BT /F1 16 Tf 50 760 Td (Application for a Permit) Tj ET \
+                 BT /F2 10 Tf 50 720 Td (SECTION I: WHO YOU ARE) Tj ET BT /F1 10 Tf 50 700 Td (Write your name as it stands in your papers, and the names you had before.) Tj ET \
+                 BT /F2 10 Tf 50 660 Td (Part 2. What you ask for) Tj ET BT /F1 10 Tf 50 640 Td (Section 12 of the law says what a permit is for, and who may ask for one.) Tj ET \
+                 BT /F2 10 Tf 50 600 Td (Section leaders sign here) Tj ET BT /F2 10 Tf 50 560 Td (Part 3) Tj ET";
+        let t = tagged(c);
+        let roles: Vec<&str> = t.iter().map(|(r, _)| r.as_str()).collect();
+        // (plain text that starts with such a word, bold words with no number, and a number with no name stay)
+        assert_eq!(roles, ["H1", "H2", "P", "H2", "P", "P", "P"], "{t:?}");
     }
 
     #[test]

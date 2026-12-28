@@ -974,6 +974,8 @@ impl Hints {
                     let rounded = (e.size * 2.0).round() / 2.0;
                     let level = self.heads.iter().position(|s| *s <= rounded).unwrap_or(0).min(2);
                     (Suggest::Role(HEADS[level]), if e.bold { "larger, bold text".into() } else { "larger text".into() })
+                } else if e.bold && names_a_part(&e.text) && !e.list_marker {
+                    (Suggest::Role("H2"), "bold text that names a numbered part".into())
                 } else if e.list_marker {
                     (Suggest::List, "it starts with a bullet or number".into())
                 } else {
@@ -982,6 +984,18 @@ impl Hints {
             }
         }
     }
+}
+
+/// Words that name a numbered part of a document and say what it is ("SECTION II: CLAIM
+/// INFORMATION", "Part 2. What you ask for").
+pub fn names_a_part(text: &str) -> bool {
+    let mut w = text.split_whitespace();
+    let named = w.next().is_some_and(|k| ["section", "part", "chapter", "appendix", "article", "step"].contains(&k.to_lowercase().as_str()));
+    let number = w.next().is_some_and(|n| {
+        let n = n.split(['(', '—', '–']).next().unwrap_or("").trim_end_matches([':', '.']);
+        !n.is_empty() && (n.chars().all(|c| c.is_ascii_digit()) || n.chars().all(|c| "IVXLC".contains(c)) || n.len() == 1 && n.chars().all(|c| c.is_ascii_uppercase()))
+    });
+    named && number && w.next().is_some()
 }
 
 /// How a suggestion reads: "heading 1", "a list item", "an artifact", "a figure".
@@ -1753,7 +1767,8 @@ mod tests {
         assert!(!page_number_like("2026 budget"));
         // two pages: a form's name at the foot of the first and, beside "Page 2", at the top of
         // the second is a header there; at the foot of the first it is read
-        let one = "BT /F1 12 Tf 50 650 Td (Body text that goes on.) Tj ET BT /F1 9 Tf 450 30 Td (Form 12-A (Rev. 4-2025)) Tj ET";
+        let one = "BT /F1 12 Tf 50 650 Td (Body text that goes on.) Tj ET BT /F1 9 Tf 450 30 Td (Form 12-A (Rev. 4-2025)) Tj ET \
+                   BT /F2 12 Tf 50 600 Td (SECTION II: WHAT YOU ASK FOR) Tj ET BT /F1 12 Tf 50 560 Td (Section 12 of the law says so.) Tj ET";
         let two = "BT /F1 9 Tf 50 770 Td (Form 12-A (Rev. 4-2025)) Tj ET BT /F1 9 Tf 520 770 Td (Page 2) Tj ET BT /F1 12 Tf 50 650 Td (More body text.) Tj ET";
         let d = build(&[one, two], None, None);
         let o = owners(&d);
@@ -1763,6 +1778,10 @@ mod tests {
         let name = |p: usize| es[p].iter().find(|e| e.text.starts_with("Form 12-A")).unwrap();
         assert_eq!(h.suggest(name(1), &boxes[1]).0, Suggest::Artifact);
         assert_eq!(h.suggest(name(0), &boxes[0]).0, Suggest::Role("P"));
+        // bold words in the text's own size that name a numbered part are a heading; plain ones are not
+        let part = |t: &str| h.suggest(es[0].iter().find(|e| e.text.starts_with(t)).unwrap(), &boxes[0]).0;
+        assert_eq!(part("SECTION II"), Suggest::Role("H2"));
+        assert_eq!(part("Section 12"), Suggest::Role("P"));
     }
 
     #[test]
