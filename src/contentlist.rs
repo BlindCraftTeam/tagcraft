@@ -825,6 +825,9 @@ pub struct Hints {
     /// The numbers at the ends of a form's rows: on a page with fields, level with words on
     /// their left.
     row_numbers: HashSet<(usize, usize)>,
+    /// Words beside the page number at the top of a page that stand at the top or foot of
+    /// another page too: a running header, though on too few pages to count as repeated.
+    headers: HashSet<(usize, usize)>,
 }
 
 const HEADS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
@@ -905,7 +908,25 @@ pub fn hints(pages: &[Vec<Entry>], boxes: &[[f64; 4]], body: f64) -> Hints {
             page.iter().any(|o| o.what == What::Text && o.bbox[2] <= e.bbox[0] && o.bbox[1] < y && o.bbox[3] > y && o.text.chars().filter(|c| c.is_alphabetic()).count() > 3)
         }).map(|e| (e.page, e.items[0]))
     }).collect();
-    Hints { body, larger, heads, repeats, row_numbers }
+    // ("Form 4506-T (Rev. 4-2025)" at the foot of page 1 and, with "Page 2", at the top of page 2)
+    let edge_of = |p: usize, e: &Entry| {
+        let pb = boxes.get(p).copied().unwrap_or([0.0, 0.0, 612.0, 792.0]);
+        let h = (pb[3] - pb[1]).max(1.0);
+        ((pb[3] - e.bbox[3]) / h < 0.12, (e.bbox[1] - pb[1]) / h < 0.12)
+    };
+    let mut headers = HashSet::new();
+    for (p, es) in pages.iter().enumerate() {
+        for e in es.iter().filter(|e| e.what == What::Text && e.lines.len() <= 1 && edge_of(p, e).0 && !page_number_like(&e.text) && has_word(&e.text)) {
+            let y = (e.bbox[1] + e.bbox[3]) / 2.0;
+            let numbered = es.iter().any(|o| o.what == What::Text && page_number_like(&o.text) && o.bbox[1] < y && o.bbox[3] > y);
+            let shape = shape_of(&e.text);
+            let elsewhere = pages.iter().enumerate().any(|(q, os)| q != p && os.iter().any(|o| o.what == What::Text && (edge_of(q, o).0 || edge_of(q, o).1) && shape_of(&o.text) == shape));
+            if numbered && elsewhere {
+                headers.insert((p, e.items[0]));
+            }
+        }
+    }
+    Hints { body, larger, heads, repeats, row_numbers, headers }
 }
 
 impl Hints {
@@ -943,6 +964,8 @@ impl Hints {
                     (Suggest::Artifact, format!("it repeats on {} pages", pages.len()))
                 } else if vertical(e) {
                     (Suggest::Artifact, "text set sideways in the margin".into())
+                } else if self.headers.contains(&(e.page, e.items[0])) {
+                    (Suggest::Artifact, "a page header: its words stand on another page too".into())
                 } else if edge && page_number_like(&e.text) && !self.row_number(e) {
                     (Suggest::Artifact, "a page number".into())
                 } else if e.size >= self.body_of(e.page) * 1.15 && has_word(&e.text) {
@@ -1728,6 +1751,18 @@ mod tests {
         assert_eq!(h.repeats_of(es[0].iter().find(|e| e.text == "Annual Report 2026").unwrap()).len(), 3);
         assert!(page_number_like("Page 3 of 12") && page_number_like("iv") && page_number_like("- 7 -"));
         assert!(!page_number_like("2026 budget"));
+        // two pages: a form's name at the foot of the first and, beside "Page 2", at the top of
+        // the second is a header there; at the foot of the first it is read
+        let one = "BT /F1 12 Tf 50 650 Td (Body text that goes on.) Tj ET BT /F1 9 Tf 450 30 Td (Form 12-A (Rev. 4-2025)) Tj ET";
+        let two = "BT /F1 9 Tf 50 770 Td (Form 12-A (Rev. 4-2025)) Tj ET BT /F1 9 Tf 520 770 Td (Page 2) Tj ET BT /F1 12 Tf 50 650 Td (More body text.) Tj ET";
+        let d = build(&[one, two], None, None);
+        let o = owners(&d);
+        let es: Vec<Vec<Entry>> = (0..2).map(|p| page_entries(&d, p, &o, false)).collect();
+        let boxes: Vec<[f64; 4]> = (0..2).map(|p| page_box(&d, p)).collect();
+        let h = hints(&es, &boxes, body_size(&d));
+        let name = |p: usize| es[p].iter().find(|e| e.text.starts_with("Form 12-A")).unwrap();
+        assert_eq!(h.suggest(name(1), &boxes[1]).0, Suggest::Artifact);
+        assert_eq!(h.suggest(name(0), &boxes[0]).0, Suggest::Role("P"));
     }
 
     #[test]

@@ -642,7 +642,9 @@ Automatically** (also on the Content tab) gives every untagged text a tag:
   foot of a page. Where no text on the first page is larger, its first words are the title when
   they are bold. The first heading is **H1**,
   and a smaller heading goes one level below the larger one it comes after, so no level is skipped. Page
-  numbers, running headers and footers, and text set sideways in the margin become artifacts;
+  numbers, running headers and footers, and text set sideways in the margin become artifacts. In a
+  document of few pages, the words beside the page number at the top of a page are a header when
+  they stand at the top or foot of another page too;
 - each field line of a form (a label ending in a colon, or a line of underscores) becomes a
   paragraph of its own, the rows of a form with a line drawn between them are kept apart, and
   the blank writing lines become artifacts;
