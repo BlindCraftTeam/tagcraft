@@ -2000,7 +2000,7 @@ mod tests {
         let d = PdfDoc::load(d.to_bytes().unwrap(), None).unwrap();
         assert_eq!(outline(&d), [
             "Table", " TR", "  TH Model", "  TH BLEU", " TR", "  TH EN-DE", "  TH EN-FR",
-            " TR", "  TD ByteNet", "  TD 23.75", "  TD", " TR", "  TD GNMT", "  TD 24.6", "  TD 39.92", "P Words after the table.",
+            " TR", "  TH ByteNet", "  TD 23.75", "  TD", " TR", "  TH GNMT", "  TD 24.6", "  TD 39.92", "P Words after the table.",
         ].map(str::to_string));
         let cell = |t: &str| *d.tree.order.iter().find(|i| d.tree.nodes[i].role() == "TH" && d.full_text(**i).trim() == t).unwrap();
         assert_eq!(d.attr(cell("Model"), "Table", b"RowSpan").and_then(|o| o.as_i64().ok()), Some(2));

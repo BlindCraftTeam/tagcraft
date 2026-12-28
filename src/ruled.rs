@@ -25,7 +25,8 @@ pub struct Table {
     pub columns: usize,
     /// How many rows at the top hold column headers.
     pub heads: usize,
-    /// Its first column says what each row is about (only when no row holds column headers).
+    /// Its first column says what each row is about: where no row holds column headers, or the
+    /// table is read both ways.
     pub row_heads: bool,
     pub cells: Vec<Cell>,
 }
@@ -446,7 +447,14 @@ impl Region {
         while heads > 0 && heads < rows - 1 && heads < 4 && cells.iter().any(|c| c.row == heads - 1 && (c.column > 0 || c.columns == columns.len()) && c.columns > 1 && cells.iter().filter(|o| o.row == heads && o.column >= c.column && o.column < c.column + c.columns).map(|o| o.columns).sum::<usize>() > 1) {
             heads += 1;
         }
-        let row_heads = heads == 0 && cells.iter().filter(|c| c.column == 0).all(|c| !number(&text(c)));
+        // under column headers too, where the table is read both ways: every row starts with words
+        // of its own, and all its other cells are numbers ("$10,000 - 19,999 | 380 | 1,380 | ...")
+        let starts: Vec<String> = cells.iter().filter(|c| c.column == 0 && c.row >= heads).map(|c| text(c).split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+        let both_ways = heads > 0 && columns.len() >= 3 && starts.len() >= 2 && starts.len() == rows - heads && starts.iter().all(|t| !t.is_empty())
+            && starts.iter().collect::<std::collections::HashSet<_>>().len() == starts.len()
+            && cells.iter().filter(|c| c.row >= heads && c.column > 0).all(|c| text(c).trim().is_empty() || number(&text(c)))
+            && cells.iter().any(|c| c.row >= heads && c.column > 0 && number(&text(c)));
+        let row_heads = both_ways || heads == 0 && cells.iter().filter(|c| c.column == 0).all(|c| !number(&text(c)));
         self.tall(&mut cells, &part, &bands, &row_of, rows, &columns);
         Some(Table { bbox: self.bbox, rows, columns: columns.len(), heads, row_heads, cells })
     }
@@ -767,7 +775,19 @@ mod tests {
             at("F1", 50, 656, "ByteNet"), at("F1", 180, 656, "23.75"), at("F1", 330, 656, "3.3"),
             at("F1", 50, 644, "GNMT"), at("F1", 180, 644, "24.6"), at("F1", 232, 644, "39.92"), at("F1", 330, 644, "2.3"), across(640),
         ].concat();
-        assert_eq!(found(&c), [["*Model |2; *BLEU /2; *Cost |2", "*EN-DE; *EN-FR", "ByteNet; 23.75; 3.3", "GNMT; 24.6; 39.92; 2.3"]]);
+        assert_eq!(found(&c), [["*Model |2; *BLEU /2; *Cost |2", "*EN-DE; *EN-FR", "*ByteNet; 23.75; 3.3", "*GNMT; 24.6; 39.92; 2.3"]]);
+    }
+
+    #[test]
+    fn a_table_read_both_ways_has_row_headers_too() {
+        let rows = |last: &str| [
+            across(700), at("F2", 50, 688, "Wages"), at("F2", 180, 688, "$0 - 9,999"), at("F2", 260, 688, "$10,000 - 19,999"), across(684),
+            at("F1", 50, 672, "$0 - 9,999"), at("F1", 180, 672, "$0"), at("F1", 260, 672, "$380"),
+            at("F1", 50, 660, "$10,000 - 19,999"), at("F1", 180, 660, "380"), at("F1", 260, 660, last), across(656),
+        ].concat();
+        assert_eq!(found(&rows("1,380")), [["*Wages; *$0 - 9,999; *$10,000 - 19,999", "*$0 - 9,999; $0; $380", "*$10,000 - 19,999; 380; 1,380"]]);
+        // words in its other cells: the first column is a cell like them
+        assert_eq!(found(&rows("see page 4")), [["*Wages; *$0 - 9,999; *$10,000 - 19,999", "$0 - 9,999; $0; $380", "$10,000 - 19,999; 380; see page 4"]]);
     }
 
     #[test]

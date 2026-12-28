@@ -665,7 +665,9 @@ Automatically** (also on the Content tab) gives every untagged text a tag:
   a list inside an item goes in that item;
 - a **table** becomes a Table with its rows, its header cells (TH) and cells that span several
   rows or columns. TagCraft finds tables drawn with lines, and tables without lines whose cells
-  line up in columns down three rows or more. A form's boxes aren't made into a table. Check
+  line up in columns down three rows or more. A form's boxes aren't made into a table. In a
+  table drawn with lines, under its column headers, the first cell of each row is a row header
+  when every other cell of the rows holds a number (a table that is read both ways). Check
   each table's header cells in the Table dialog;
 - the text of a **link** goes in a Link tag, with the link itself;
 - a space is added where a line of a paragraph ends with no space before the next line's first
