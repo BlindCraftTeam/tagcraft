@@ -489,6 +489,25 @@ fn radio_group_named_by_its_question() {
     assert_eq!(after, vec![Some("Yes".into()), Some("No".into())]);
 }
 
+#[test]
+fn a_radio_groups_question_is_not_the_number_before_it() {
+    // "1." in a piece of its own (a list label, once the text is tagged), the question after
+    // it, and the buttons under the question: the question is the words, not "1"
+    let lines = vec![
+        ([40.0, 700.0, 50.0, 712.0], "1.".to_string()),
+        ([56.0, 700.0, 300.0, 712.0], "Is the veteran currently working?".to_string()),
+        ([78.0, 680.0, 96.0, 692.0], "Yes".to_string()),
+        ([138.0, 680.0, 150.0, 692.0], "No".to_string()),
+    ];
+    let boxes = [[62.0, 680.0, 74.0, 692.0], [122.0, 680.0, 134.0, 692.0]];
+    let answers = vec!["Yes".to_string(), "No".to_string()];
+    assert_eq!(crate::forms::question_for(&boxes, &answers, &lines).as_deref(), Some("Is the veteran currently working?"));
+    // and a number on the left of the buttons, level with them, is no question either
+    let mut level = lines.clone();
+    level[0].0 = [40.0, 680.0, 50.0, 692.0];
+    assert_eq!(crate::forms::question_for(&boxes, &answers, &level).as_deref(), Some("Is the veteran currently working?"));
+}
+
 /// A page that only looks like a form: underscores after "Name:", a drawn line after
 /// "Address:", a drawn box before "Send me news", and a table of boxes under "Yes" and "No"
 /// with a row label on the left of each row.

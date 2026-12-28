@@ -384,7 +384,8 @@ pub fn offer(f: &Field, label: Option<&str>) -> Option<String> {
 pub fn question_for(boxes: &[[f64; 4]], answers: &[String], lines: &[([f64; 4], String)]) -> Option<String> {
     let first = boxes.iter().min_by(|a, b| b[3].total_cmp(&a[3]).then(a[0].total_cmp(&b[0])))?;
     let all = boxes.iter().fold(*first, |u, b| [u[0].min(b[0]), u[1].min(b[1]), u[2].max(b[2]), u[3].max(b[3])]);
-    let candidates: Vec<([f64; 4], String)> = lines.iter().filter(|(_, t)| !answers.iter().any(|a| clean_label(t) == *a)).cloned().collect();
+    // (not the answers, and not a bare number or letter before the question: "1.", "a.", "(2)")
+    let candidates: Vec<([f64; 4], String)> = lines.iter().filter(|(_, t)| !answers.iter().any(|a| clean_label(t) == *a) && t.chars().filter(|c| c.is_alphabetic()).count() >= 3).cloned().collect();
     let probe = |r: [f64; 4]| Field { annot: (0, 0), field: (0, 0), page: 0, rect: r, kind: FieldKind::Text, name: String::new(), tu: None, choice: None, required: false, read_only: false, checked: None, value: None, owner: None, offered: None, question: None };
     // on the left of the first button, else above the whole group
     let h = first[3] - first[1];

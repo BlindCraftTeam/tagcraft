@@ -1724,7 +1724,9 @@ impl Listing {
                 let plain = name.trim_end_matches(['.', ':']);
                 let given: Vec<String> = if ones[ks[0]].radio {
                     let qs: Vec<Option<String>> = ks.iter().map(|k| ones[*k].question.clone()).collect();
-                    if distinct(&qs) { qs.into_iter().flatten().collect() } else { (1..=ks.len()).map(|n| format!("{plain} ({n} of {})", ks.len())).collect() }
+                    // each takes its question when it has one no other has; the others their number
+                    let own: Vec<bool> = qs.iter().map(|q| q.as_ref().is_some_and(|q| distinct(&[Some(q.clone())]) && qs.iter().filter(|o| o.as_ref().map(|o| bare(o)) == Some(bare(q))).count() == 1)).collect();
+                    qs.into_iter().zip(own).enumerate().map(|(n, (q, own))| match q { Some(q) if own => q, _ => format!("{plain} ({} of {})", n + 1, ks.len()) }).collect()
                 } else {
                     let labels: Vec<Option<String>> = ks.iter().map(|k| ones[*k].label.clone()).collect();
                     // the nearest field before it on the page with a name no other has
