@@ -1237,6 +1237,27 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 }
             }
         }
+        // larger lines right under the title that head nothing: the names of those who wrote
+        // it, the office a form comes from. (A heading stands over text of its own.)
+        if page == 0 {
+            let size_of = |p: &(&str, Vec<&Line>)| p.1[0].size;
+            let title = paras.iter().enumerate().filter(|(_, p)| p.0.starts_with('H')).max_by(|a, b| size_of(a.1).total_cmp(&size_of(b.1)).then(b.0.cmp(&a.0))).map(|(k, _)| k);
+            if let Some(t) = title {
+                let mut k = t + 1;
+                while k < paras.len() && paras[k].0.starts_with('H') && size_of(&paras[k]) < size_of(&paras[t]) - 0.6 {
+                    // what it stands over: the text down to the next heading as large as it
+                    let end = (k + 1..paras.len()).find(|j| paras[*j].0.starts_with('H') && size_of(&paras[*j]) > size_of(&paras[k]) - 0.6).unwrap_or(paras.len());
+                    let under: usize = paras[k + 1..end].iter().filter(|p| !p.0.starts_with('H')).map(|p| p.1.iter().map(|l| l.text().trim().chars().count()).sum::<usize>()).sum();
+                    let above = paras[k - 1].1[paras[k - 1].1.len() - 1];
+                    let stacked = above.bottom - paras[k].1[0].top < paras[k].1[0].size.max(1.0) && above.col == paras[k].1[0].col;
+                    if under >= 60 && !stacked {
+                        break;
+                    }
+                    paras[k].0 = "P";
+                    k += 1;
+                }
+            }
+        }
         // each paragraph's table cell, if it is one
         let item_of: Vec<Option<(usize, usize, bool)>> = paras.iter().map(|(_, ls)| ls[0].list).collect();
         let own_of: Vec<bool> = paras.iter().map(|(_, ls)| own(ls[0])).collect();
@@ -1629,8 +1650,25 @@ mod tests {
         for (k, (size, t)) in [(12, "Department"), (12, "Service"), (20, "The Title"), (12, "Small one"), (12, "Small two"), (16, "Part one"), (12, "Small three"), (20, "The Annex")].iter().enumerate() {
             c += &format!("BT /F1 {size} Tf 50 {} Td ({t}) Tj ET ", 740 - 40 * k);
         }
+        // (the first heading under the title stands over text of its own)
+        c += "BT /F1 10 Tf 50 600 Td (The text under the first small heading, long enough to be a full line of it.) Tj ET ";
         let roles: Vec<String> = tagged(&c).into_iter().map(|t| t.0).collect();
-        assert_eq!(roles, ["H1", "H1", "H1", "H2", "H2", "H2", "H3", "H1", "P"]);
+        assert_eq!(roles, ["H1", "H1", "H1", "H2", "P", "H2", "H2", "H3", "H1", "P"]);
+    }
+
+    #[test]
+    fn larger_lines_under_the_title_that_head_nothing_are_paragraphs() {
+        let body = "BT /F1 10 Tf 50 600 Td (The first section's text goes on for a full line and more, as a section's text does.) Tj ET \
+            BT /F1 10 Tf 50 588 Td (It has a second line too, so that the page's own size is the size of these lines.) Tj ET ";
+        // the title, the names of those who wrote it, where to write to them, and the first heading
+        let c = format!("BT /F1 18 Tf 120 740 Td (A Study of Paper Forms) Tj ET BT /F1 13 Tf 150 700 Td (Ada Writer and Ben Author) Tj ET \
+            BT /F1 10 Tf 170 680 Td (writers@example.org) Tj ET BT /F1 13 Tf 50 640 Td (Abstract) Tj ET {body}");
+        let roles: Vec<String> = tagged(&c).into_iter().map(|t| t.0).collect();
+        assert_eq!(roles, ["H1", "P", "P", "H2", "P"]);
+        // a first heading right under the title, with its text, stays one
+        let c = format!("BT /F1 18 Tf 120 740 Td (A Study of Paper Forms) Tj ET BT /F1 13 Tf 50 640 Td (Introduction) Tj ET {body}");
+        let roles: Vec<String> = tagged(&c).into_iter().map(|t| t.0).collect();
+        assert_eq!(roles, ["H1", "H2", "P"]);
     }
 
     #[test]
