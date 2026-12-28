@@ -648,7 +648,8 @@ Automatically** (also on the Content tab) gives every untagged text a tag:
 - text larger than the body text becomes a heading. A heading set on two or three lines is one
   heading; a whole sentence in larger letters stays a paragraph, and so does a form's name at the
   foot of a page. Where no text on the first page is larger, its first words are the title when
-  they are bold. Three or more larger lines that read on as one sentence (a notice set in
+  they are bold. Larger signs and single letters (a formula on a line of its own) are no
+  heading. Three or more larger lines that read on as one sentence (a notice set in
   large letters) are one paragraph. A bold line in the text's own size that names a numbered part and says what
   it is ("SECTION II: CLAIM INFORMATION", "Part 2. What you ask for") is a heading too. Larger lines right under the title that stand over no text of their own (the
   names of those who wrote it, the office a form comes from) stay paragraphs. The first heading is **H1**,

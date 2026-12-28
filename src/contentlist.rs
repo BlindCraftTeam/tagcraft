@@ -854,6 +854,14 @@ fn has_word(t: &str) -> bool {
     t.split(|c: char| !c.is_alphabetic()).any(|w| w.chars().count() >= 2)
 }
 
+/// Larger text that is signs and single letters, as a formula set on a line of its own
+/// ("1 dca 8(x) t(x)"): no word of four letters, and under 55 letters in a hundred characters.
+fn formula_like(t: &str) -> bool {
+    let chars = t.chars().filter(|c| !c.is_whitespace()).count();
+    let letters = t.chars().filter(|c| c.is_alphabetic()).count();
+    !t.split(|c: char| !c.is_alphabetic()).any(|w| w.chars().count() >= 4) && letters * 100 < chars * 55
+}
+
 /// Text set sideways (taller than it is wide), as in a margin stamp.
 fn vertical(e: &Entry) -> bool {
     e.what == What::Text && e.text.chars().count() > 3 && (e.bbox[3] - e.bbox[1]) > 2.0 * (e.bbox[2] - e.bbox[0])
@@ -968,7 +976,7 @@ impl Hints {
                     (Suggest::Artifact, "a page header: its words stand on another page too".into())
                 } else if edge && page_number_like(&e.text) && !self.row_number(e) {
                     (Suggest::Artifact, "a page number".into())
-                } else if e.size >= self.body_of(e.page) * 1.15 && has_word(&e.text) {
+                } else if e.size >= self.body_of(e.page) * 1.15 && has_word(&e.text) && !formula_like(&e.text) {
                     // as Tag Text Automatically: the largest size H1, the next H2, the rest H3
                     // (a numbered heading, "1. Introduction", is a heading, not a list item)
                     let rounded = (e.size * 2.0).round() / 2.0;

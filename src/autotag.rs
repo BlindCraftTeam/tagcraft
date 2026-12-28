@@ -1674,10 +1674,12 @@ mod tests {
     #[test]
     fn signs_and_small_text_are_no_headings() {
         let c = "BT /F1 10 Tf 50 760 Td (A paragraph of body text that is long enough to set the size of the page.) Tj ET \
-                 BT /F1 16 Tf 50 720 Td (Purpose of Form) Tj ET BT /F1 16 Tf 50 680 Td (/ / /) Tj ET BT /F1 16 Tf 50 640 Td (. . 3b $) Tj ET";
+                 BT /F1 16 Tf 50 720 Td (Purpose of Form) Tj ET BT /F1 16 Tf 50 680 Td (/ / /) Tj ET BT /F1 16 Tf 50 640 Td (. . 3b $) Tj ET \
+                 BT /F1 16 Tf 50 600 Td (1 dca 8\\(x\\) t\\(x\\)) Tj ET BT /F1 16 Tf 50 560 Td (2.1 Data) Tj ET BT /F1 16 Tf 50 520 Td (FAQ) Tj ET";
         let t = tagged(c);
         let roles: Vec<&str> = t.iter().map(|(r, _)| r.as_str()).collect();
-        assert_eq!(roles, ["P", "H1", "P", "P"], "{t:?}");
+        // (a formula on a line of its own is no heading; a numbered heading and a short one are)
+        assert_eq!(roles, ["P", "H1", "P", "P", "P", "H1", "H1"], "{t:?}");
     }
 
     #[test]
