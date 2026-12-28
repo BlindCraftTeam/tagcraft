@@ -1320,6 +1320,8 @@ pub struct Named {
     pub kept: usize,
     pub placed: usize,
     pub no_fields: bool,
+    /// Names given here that more than one field of a page has: the page and the name.
+    pub alike: Vec<(usize, String)>,
 }
 
 /// What making fields from blanks did: each blank and its name, text fields and check boxes
@@ -1537,6 +1539,111 @@ impl Listing {
         if jobs.is_empty() {
             return out;
         }
+        // Fields of one kind side by side that the page's words gave one name: each takes the
+        // words that set it apart, those on the left of each box to tick ("Spouse: Yes"), else
+        // those over each one's column ("Dependent 2: Relationship"). Only when every one of
+        // them gets words of its own; fields of one name in different rows are left, and told.
+        let level = |a: &[f64; 4], b: &[f64; 4]| a[3].min(b[3]) - a[1].max(b[1]) > 0.4 * (a[3] - a[1]).min(b[3] - b[1]).max(1.0);
+        let clean = |t: &Entry| crate::forms::clean_label(&t.text);
+        let words = |page: usize| self.pages[page].iter().filter(|t| t.what == What::Text && t.text.chars().any(char::is_alphanumeric));
+        let from_page: Vec<bool> = jobs.iter().map(|j| j.1.is_some() && j.0.field.as_ref().is_some_and(|f| f.offered.is_none() && f.kind != crate::forms::FieldKind::Radio)).collect();
+        let kinds: Vec<crate::forms::FieldKind> = jobs.iter().map(|j| j.0.field.as_ref().unwrap().kind).collect();
+        let kind = |k: usize| kinds[k];
+        let at: Vec<(usize, [f64; 4])> = jobs.iter().map(|j| (j.0.page, j.0.bbox)).collect();
+        let mut names: Vec<Option<String>> = jobs.iter().map(|j| j.1.clone()).collect();
+        // the words over each of these fields' columns: none stands twice in its line, and all are level
+        // (a box to tick and the words after it are one: "[ ] Full-time student")
+        let answers: Vec<(usize, [f64; 4], String)> = jobs.iter().filter(|j| j.0.field.as_ref().is_some_and(|f| f.kind == crate::forms::FieldKind::Check)).filter_map(|j| Some((j.0.page, j.0.bbox, j.1.clone()?))).collect();
+        let answer = |page: usize, t: &Entry| answers.iter().any(|(p, b, n)| *p == page && level(b, &t.bbox) && *n == clean(t));
+        let heads = |ks: &[usize], name: &str, names: &[Option<String>]| -> Option<Vec<String>> {
+            let page = at[ks[0]].0;
+            let found: Vec<&Entry> = ks.iter().filter_map(|k| {
+                let mut r = at[*k].1;
+                if let Some(t) = words(page).find(|t| kind(*k) == crate::forms::FieldKind::Check && level(&t.bbox, &r) && t.bbox[0] >= r[2] - 2.0 && t.bbox[0] - r[2] < 30.0 && clean(t) == name) {
+                    r[2] = t.bbox[2];
+                }
+                words(page).filter(|t| !names.iter().enumerate().any(|(o, n)| !ks.contains(&o) && at[o].0 == page && n.as_deref() == Some(clean(t).as_str())))
+                    .filter(|t| t.bbox[1] >= r[3] - 2.0 && t.bbox[1] - r[3] < 120.0 && t.bbox[0] < r[2] && t.bbox[2] > r[0] && clean(t) != name && !clean(t).is_empty() && clean(t).chars().count() <= 120)
+                    .filter(|t| !words(page).any(|o| o.items != t.items && level(&o.bbox, &t.bbox) && clean(o) == clean(t)))
+                    .min_by(|a, b| (a.bbox[1] - r[3]).total_cmp(&(b.bbox[1] - r[3])))
+            }).collect();
+            let own = found.len() == ks.len() && found.iter().all(|t| level(&t.bbox, &found[0].bbox) && found.iter().filter(|o| o.items == t.items).count() == 1);
+            own.then(|| found.iter().map(|t| clean(t)).collect())
+        };
+        // a row of three or more fields to write in after one label, with no words between them
+        // ("(1) First name [  ] [  ] [  ] [  ]"): the label is each one's, under its column's words
+        let mut rows: Vec<Vec<usize>> = vec![];
+        for k in (0..jobs.len()).filter(|k| from_page[*k] && kind(*k) != crate::forms::FieldKind::Check) {
+            match rows.iter_mut().find(|r| at[r[0]].0 == at[k].0 && kind(r[0]) == kind(k) && level(&at[r[0]].1, &at[k].1)) {
+                Some(r) => r.push(k),
+                None => rows.push(vec![k]),
+            }
+        }
+        let mut led: Vec<(Vec<usize>, String, Vec<Option<String>>)> = vec![];
+        for mut ks in rows.into_iter().filter(|r| r.len() >= 3) {
+            ks.sort_by(|a, b| at[*a].1[0].total_cmp(&at[*b].1[0]));
+            let (page, lead, last) = (at[ks[0]].0, at[ks[0]].1, at[ks[ks.len() - 1]].1);
+            let name = names[ks[0]].clone().unwrap();
+            let labelled = words(page).any(|t| level(&t.bbox, &lead) && t.bbox[2] <= lead[0] + 2.0 && clean(t) == name);
+            let between = words(page).any(|t| level(&t.bbox, &lead) && t.bbox[2] > lead[0] + 2.0 && t.bbox[0] < last[2]);
+            if labelled && !between {
+                let before = ks.iter().map(|k| names[*k].replace(name.clone())).collect();
+                led.push((ks, name, before));
+            }
+        }
+        for (ks, name, before) in led {
+            match heads(&ks, &name, &names) {
+                Some(hs) => ks.iter().zip(hs).for_each(|(k, h)| names[*k] = Some(format!("{h}: {name}"))),
+                None => ks.iter().zip(before).for_each(|(k, b)| names[*k] = b),
+            }
+        }
+        let mut beside: HashMap<usize, String> = HashMap::new();
+        for step in 0..2 {
+            let mut sets: Vec<Vec<usize>> = vec![];
+            for k in (0..jobs.len()).filter(|k| from_page[*k]) {
+                let same = |o: usize| at[o].0 == at[k].0 && names[o] == names[k] && kind(o) == kind(k) && level(&at[o].1, &at[k].1);
+                match sets.iter_mut().find(|s| same(s[0])) {
+                    Some(s) => s.push(k),
+                    None => sets.push(vec![k]),
+                }
+            }
+            for ks in sets.into_iter().filter(|ks| ks.len() > 1) {
+                let (page, name) = (at[ks[0]].0, names[ks[0]].clone().unwrap());
+                // (words that run on through the fields are the whole row's: "Born MM [ ] DD [ ] YYYY [ ]")
+                if words(page).any(|t| clean(t) == name && ks.iter().any(|k| level(&t.bbox, &at[*k].1) && t.bbox[0] < at[*k].1[0] && t.bbox[2] > at[*k].1[2])) {
+                    continue;
+                }
+                if step == 1 {
+                    if let Some(hs) = heads(&ks, &name, &names) {
+                        for (k, h) in ks.iter().zip(hs) {
+                            let with = beside.get(k).map(|b| format!("{b}: ")).unwrap_or_default();
+                            names[*k] = Some(format!("{h}: {with}{name}"));
+                        }
+                    }
+                    continue;
+                }
+                if kind(ks[0]) != crate::forms::FieldKind::Check {
+                    continue;
+                }
+                let found: Vec<Option<String>> = ks.iter().map(|k| {
+                    let r = at[*k].1;
+                    words(page).filter(|t| !answer(page, t) && clean(t).chars().filter(|c| c.is_alphabetic()).count() > 1 && level(&t.bbox, &r) && t.bbox[2] <= r[0] + 2.0 && r[0] - t.bbox[2] < 220.0).min_by(|a, b| (r[0] - a.bbox[2]).total_cmp(&(r[0] - b.bbox[2])))
+                        .map(clean).filter(|t| !t.is_empty() && t.chars().count() <= 120)
+                }).collect();
+                if found.iter().all(|c| c.as_ref().is_some_and(|c| found.iter().filter(|o| o.as_ref() == Some(c)).count() == 1)) {
+                    for (k, c) in ks.iter().zip(&found) {
+                        names[*k] = Some(format!("{}: {name}", c.as_ref().unwrap()));
+                    }
+                } else if let Some(s) = found[0].clone().filter(|_| found.iter().all(|c| *c == found[0])) {
+                    for k in &ks {
+                        beside.insert(*k, s.clone());
+                    }
+                }
+            }
+        }
+        for (j, n) in jobs.iter_mut().zip(names) {
+            j.1 = n;
+        }
         // the radio groups named here: each button's widget, its choice and the text beside it
         let mut groups: Vec<(ObjectId, Vec<(ObjectId, String, String)>)> = vec![];
         for (e, _, _) in jobs.iter().filter(|j| j.1.is_some()) {
@@ -1587,6 +1694,14 @@ impl Listing {
             d.touched();
         });
         out.named = jobs.into_iter().filter_map(|(e, n, _)| Some((e, n?))).collect();
+        // names that more than one of these fields on a page still has
+        let mut seen: HashMap<(usize, &str), usize> = HashMap::new();
+        for (e, n) in out.named.iter().filter(|(e, _)| e.field.as_ref().is_some_and(|f| f.kind != crate::forms::FieldKind::Radio)) {
+            *seen.entry((e.page, n.as_str())).or_default() += 1;
+        }
+        let mut alike: Vec<(usize, String)> = seen.into_iter().filter(|(_, c)| *c > 1).map(|((p, n), _)| (p, n.to_string())).collect();
+        alike.sort();
+        out.alike = alike;
         out
     }
 

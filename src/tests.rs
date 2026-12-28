@@ -583,6 +583,12 @@ fn a_fields_label_is_not_a_far_buttons_answer_or_a_paragraph_beside_it() {
     let other = [200.0, 193.0, 238.0, 202.0];
     let lines = vec![(other, "Other:".to_string())];
     assert_eq!(label_for(&f, &lines, &[other]).as_deref(), Some("Other"));
+    // a box to tick that stands in its own words: the number before it, the word after it
+    let tick = |r: [f64; 4]| Field { kind: FieldKind::Check, ..text(r) };
+    let lines = vec![([100.0, 500.0, 160.0, 509.0], "1 Rollover".to_string()), ([170.0, 500.0, 215.0, 509.0], "2 QCD".to_string()), ([225.0, 500.0, 230.0, 509.0], "3".to_string())];
+    assert_eq!(label_for(&tick([108.0, 500.0, 116.0, 508.0]), &lines, &[]).as_deref(), Some("1 Rollover"));
+    assert_eq!(label_for(&tick([178.0, 500.0, 186.0, 508.0]), &lines, &[]).as_deref(), Some("2 QCD"));
+    assert_eq!(label_for(&tick([233.0, 500.0, 241.0, 508.0]), &lines, &[]).as_deref(), Some("3"));
     // words on the left that stand a little higher than the field ("Step 1:" beside a row of
     // boxes), and a caption right on the field: the caption names it
     let step = ([36.0, 693.0, 72.0, 705.0], "Step 1:".to_string());

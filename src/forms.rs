@@ -354,7 +354,9 @@ pub fn label_line<'a>(f: &Field, lines: &'a [([f64; 4], String)], taken: &[[f64;
     // give way to a caption that sits right on the field, from its left edge on
     let level = |l: &&([f64; 4], String)| ((l.0[1] + l.0[3]) / 2.0 - (r[1] + r[3]) / 2.0).abs() <= 0.35 * h.max(l.0[3] - l.0[1]);
     let caption = || above().filter(|a| a.0[1] - r[3] < 0.6 * h && a.0[0] >= r[0] - 2.0);
-    let found = if f.kind.label_right() { right().or_else(left).or_else(above) } else { left().filter(|l| !tall(l) && (level(l) || caption().is_none())).or_else(above).or_else(left).or_else(right) };
+    // a box to tick that stands in its own words ("1 [ ] Rollover": the number before it, the word after)
+    let around = || lines.iter().filter(|(b, t)| usable(t) && same_line(b) && b[0] < r[0] && b[2] > r[2] && b[3] - b[1] < 2.5 * h && r[0] - b[0] < 30.0).min_by(|a, b| (r[0] - a.0[0]).total_cmp(&(r[0] - b.0[0])));
+    let found = if f.kind.label_right() { around().or_else(right).or_else(left).or_else(above) } else { left().filter(|l| !tall(l) && (level(l) || caption().is_none())).or_else(above).or_else(left).or_else(right) };
     // else the text whose lines the field stands in (a box at the end of its paragraph), else
     // the nearest text on the left of its line however far (the last box of a row of boxes)
     let within = || lines.iter().filter(|(b, t)| usable(t) && same_line(b) && b[0] < r[0] && b[2] > r[0] + 2.0).min_by(|a, b| a.0[0].total_cmp(&b.0[0]));

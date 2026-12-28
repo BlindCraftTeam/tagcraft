@@ -522,6 +522,12 @@ impl Server {
                 out.push_str(&format!("[{}] {}\n", show_key((e.page, e.items[0])), n.trim()));
             }
         }
+        if !r.alike.is_empty() {
+            out.push_str("\nMore than one field of a page has these names; give each field a name of its own with name_field:\n");
+            for (p, n) in &r.alike {
+                out.push_str(&format!("page {}: {}\n", p + 1, n.trim()));
+            }
+        }
         if !no_name.is_empty() {
             out.push_str("\nNothing names these, give each a name with name_field:\n");
             for line in no_name {
@@ -1111,6 +1117,44 @@ mod tests {
         assert!(err && t.starts_with("undo may have renumbered"), "{t}");
         let (left, _) = call(&mut s, 12, "list_content", json!({"page": 1, "filter": "untagged"}));
         assert!(left.contains("\"1\" | untagged"), "{left}");
+    }
+
+    #[test]
+    fn fields_side_by_side_with_one_name_take_their_columns_words() {
+        let at = |x: i32, y: i32, t: &str| format!("BT /F1 9 Tf {x} {y} Td ({t}) Tj ET ");
+        let c = [
+            at(200, 700, "Dependent 1"), at(320, 700, "Dependent 2"), at(440, 700, "Dependent 3"),
+            at(50, 680, "First name"), at(50, 660, "Relationship"),
+            at(214, 638, "Student"), at(334, 638, "Student"), at(454, 638, "Student"),
+            at(50, 608, "You:"), at(104, 608, "Yes"), at(154, 608, "No"), at(250, 608, "Spouse:"), at(314, 608, "Yes"), at(364, 608, "No"),
+            at(50, 580, "Phone"), at(50, 560, "Phone"),
+        ].concat();
+        let mut fields: Vec<(String, &str, [f64; 4])> = vec![];
+        for (row, y) in [(0, 676.0), (1, 656.0)] {
+            for (col, x) in [190.0, 310.0, 430.0].into_iter().enumerate() {
+                fields.push((format!("t{row}{col}"), "Tx", [x, y, x + 110.0, y + 14.0]));
+            }
+        }
+        for (col, x) in [200.0, 320.0, 440.0].into_iter().enumerate() {
+            fields.push((format!("s{col}"), "Btn", [x, 636.0, x + 10.0, 646.0]));
+        }
+        for (k, x) in [90.0, 140.0, 300.0, 350.0].into_iter().enumerate() {
+            fields.push((format!("y{k}"), "Btn", [x, 606.0, x + 10.0, 616.0]));
+        }
+        fields.push(("p0".into(), "Tx", [90.0, 576.0, 200.0, 590.0]));
+        fields.push(("p1".into(), "Tx", [90.0, 556.0, 200.0, 570.0]));
+        let named: Vec<(&str, &str, [f64; 4])> = fields.iter().map(|(n, k, r)| (n.as_str(), *k, *r)).collect();
+        let mut s = Server { doc: Some(crate::tests::form_of(&c, &named)), ..Default::default() };
+        let (said, _) = call(&mut s, 1, "name_all_fields", json!({}));
+        let names: Vec<&str> = said.lines().filter(|l| l.starts_with('[')).map(|l| l.split_once("] ").unwrap().1).collect();
+        assert_eq!(names, [
+            "Dependent 1: First name", "Dependent 2: First name", "Dependent 3: First name",
+            "Dependent 1: Relationship", "Dependent 2: Relationship", "Dependent 3: Relationship",
+            "Dependent 1: Student", "Dependent 2: Student", "Dependent 3: Student",
+            "You: Yes", "You: No", "Spouse: Yes", "Spouse: No", "Phone", "Phone",
+        ], "{said}");
+        // fields of one name that do not stand side by side keep it, and it is told
+        assert!(said.contains("More than one field of a page has these names; give each field a name of its own with name_field:\npage 1: Phone\n"), "{said}");
     }
 
     #[test]

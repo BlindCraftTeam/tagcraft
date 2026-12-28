@@ -3638,6 +3638,9 @@ impl App {
         if r.placed > 0 {
             msg.push_str(&if r.placed == 1 { " 1 that had a name was in no Form tag and is in one now.".to_string() } else { format!(" {} that had a name were in no Form tag and are in one now.", r.placed) });
         }
+        if !r.alike.is_empty() {
+            msg.push_str(&if r.alike.len() == 1 { format!(" More than one field has the name “{}”: give each a name of its own.", r.alike[0].1.trim()) } else { format!(" {} names are each used for more than one field of a page: give each field a name of its own.", r.alike.len()) });
+        }
         if all {
             if r.kept > 0 {
                 msg.push_str(&format!(" {} already had a name.", r.kept));
