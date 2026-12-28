@@ -1114,6 +1114,20 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_goes_on_over_a_page_break() {
+        let one = "BT /F1 12 Tf 50 700 Td (The office that keeps your papers sends each of them back to you because they) Tj ET BT /F1 9 Tf 450 30 Td (Form 12-A) Tj ET";
+        let two = "BT /F1 12 Tf 50 700 Td (must stay with the person they were written for.) Tj ET BT /F1 12 Tf 50 660 Td (Another paragraph follows it.) Tj ET";
+        let three = "BT /F1 12 Tf 50 700 Td (This page starts a paragraph of its own.) Tj ET";
+        let mut s = Server { doc: Some(crate::measure::build(&[one, two, three], None, Some("en-US"))), ..Default::default() };
+        call(&mut s, 1, "run_tool", json!({"tool": "tag_text_automatically"}));
+        let (order, _) = call(&mut s, 2, "reading_order", json!({}));
+        let read: Vec<&str> = order.lines().collect();
+        assert_eq!(read, ["P: The office that keeps your papers sends each of them back to you because they must stay with the person they were written for.", "P: Form 12-A", "P: Another paragraph follows it.", "P: This page starts a paragraph of its own."], "{order}");
+        let (check, _) = call(&mut s, 3, "check", json!({"sets": ["pdfua"]}));
+        assert!(!check.contains("Structural parent tree") && !check.contains("marked content"), "{check}");
+    }
+
+    #[test]
     fn mcp_fixes_forms() {
         let form_issues = |s: &mut Server| call(s, 99, "check", json!({"sets": ["pdfua"]})).0.lines().filter(|l| l.contains("Form fields") || l.contains("Widget annotations")).count();
         // a form with fields that have no names

@@ -1020,6 +1020,8 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
     let mut made_lists = 0;
     // the lists the page before ended in: their last markers, and their tags
     let mut carried: (Vec<crate::lists::Marker>, Vec<lopdf::ObjectId>) = Default::default();
+    // the paragraph the page before ended in, in the middle of a sentence: its page, tag and size
+    let mut open: Option<(usize, lopdf::ObjectId, f64)> = None;
     for (page, (lines, mut tables, Form { form, beside, ticks })) in all.into_iter().enumerate() {
         if lines.is_empty() {
             continue;
@@ -1264,6 +1266,17 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 (op, op)
             }
         };
+        // a sentence that goes on over the page break: the page's first paragraph starts with a
+        // small letter, and the last one of the page before (above its foot) ended without a stop
+        let plain = |(r, ls): &(&str, Vec<&Line>)| *r == "P" && ls.iter().all(|l| l.list.is_none() && !l.cell && l.table.is_none() && l.apart.is_none());
+        let words = |ls: &[&Line]| ls.iter().map(|l| l.text()).collect::<Vec<_>>().join(" ");
+        let goes_on = open.filter(|(p, _, size)| p + 1 == page && paras.first().is_some_and(|f| plain(f) && (f.1[0].size - size).abs() < 0.6 && words(&f.1).trim_start().starts_with(char::is_lowercase))).map(|o| o.1);
+        let foot = list.boxes[page][1] + 0.08 * (list.boxes[page][3] - list.boxes[page][1]);
+        let tail = paras.iter().rposition(|(_, ls)| ls.iter().any(|l| l.top >= foot)).filter(|k| {
+            let text = words(&paras[*k].1);
+            plain(&paras[*k]) && text.trim().chars().count() > 30 && !text.trim_end().ends_with(['.', ':', '?', '!', ';', ')'])
+        }).map(|k| (k, paras[k].1[0].size));
+        open = None;
         // (start, end, mcid or artifact)
         let mut marks: Vec<(usize, usize, Option<i64>)> = vec![];
         // (role, MCIDs, its first item)
@@ -1479,11 +1492,29 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 }
                 continue;
             }
+            if let Some(id) = goes_on.filter(|_| k == 0) {
+                let mut kids = d.k_items(id);
+                kids.extend(mcids.into_iter().map(|m| {
+                    let mut mcr = Dictionary::new();
+                    mcr.set("Type", name_obj("MCR"));
+                    mcr.set("Pg", Object::Reference(page_id));
+                    mcr.set("MCID", Object::Integer(m));
+                    Object::Dictionary(mcr)
+                }));
+                d.set_k(id, kids);
+                if let Some((_, size)) = tail.filter(|t| t.0 == k) {
+                    open = Some((page, id, size));
+                }
+                continue;
+            }
             let id = d.insert_inner(tgt, pos, role);
             placed = Some((anchor, id));
             if let Ok(e) = d.doc.get_dictionary_mut(id) {
                 e.set("Pg", Object::Reference(page_id));
                 e.set("K", Object::Array(mcids.into_iter().map(Object::Integer).collect()));
+            }
+            if let Some((_, size)) = tail.filter(|t| t.0 == k) {
+                open = Some((page, id, size));
             }
             tags += 1;
             if role != "P" {
