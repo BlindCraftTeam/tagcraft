@@ -637,7 +637,8 @@ Automatically** (also on the Content tab) gives every untagged text a tag:
   same size become one paragraph (**P**), until a line set in from the margin starts the
   next, or a bold start after the end of a sentence does ("Line 3. Enter your address"). A
   sentence that goes on at the top of the next column stays in its paragraph, and so does
-  one that goes on at the top of the next page;
+  one that goes on at the top of the next page (also under a heading there that only says
+  the section goes on, as "Instructions (continued)");
 - text larger than the body text becomes a heading. A heading set on two or three lines is one
   heading; a whole sentence in larger letters stays a paragraph, and so does a form's name at the
   foot of a page. Where no text on the first page is larger, its first words are the title when

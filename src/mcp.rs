@@ -1125,6 +1125,14 @@ mod tests {
         assert_eq!(read, ["P: The office that keeps your papers sends each of them back to you because they must stay with the person they were written for.", "P: Form 12-A", "P: Another paragraph follows it.", "P: This page starts a paragraph of its own."], "{order}");
         let (check, _) = call(&mut s, 3, "check", json!({"sets": ["pdfua"]}));
         assert!(!check.contains("Structural parent tree") && !check.contains("marked content"), "{check}");
+        // a heading that only says the section goes on may stand at the top of the next page
+        let one = "BT /F1 18 Tf 50 740 Td (How to fill in the form) Tj ET BT /F1 12 Tf 50 700 Td (The office that keeps your papers sends each of them back to you because they) Tj ET";
+        let two = "BT /F1 18 Tf 50 740 Td (How to fill in the form \\(continued\\)) Tj ET BT /F1 12 Tf 50 700 Td (must stay with the person they were written for.) Tj ET BT /F1 12 Tf 50 660 Td (Another paragraph follows it.) Tj ET";
+        let mut s = Server { doc: Some(crate::measure::build(&[one, two], None, Some("en-US"))), ..Default::default() };
+        call(&mut s, 4, "run_tool", json!({"tool": "tag_text_automatically"}));
+        let (order, _) = call(&mut s, 5, "reading_order", json!({}));
+        let read: Vec<&str> = order.lines().collect();
+        assert_eq!(read, ["H1: How to fill in the form", "P: The office that keeps your papers sends each of them back to you because they must stay with the person they were written for.", "H1: How to fill in the form (continued)", "P: Another paragraph follows it."], "{order}");
     }
 
     #[test]

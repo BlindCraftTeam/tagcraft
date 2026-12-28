@@ -1132,7 +1132,8 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                     }
                 }
                 let head = head.trim();
-                rest && head.ends_with(['.', ':', '?']) && head.chars().filter(|c| c.is_alphabetic()).count() > 2 && head.starts_with(|c: char| c.is_uppercase())
+                // (or the whole line is bold: "... see Pub. 505. / Step 4.")
+                head.ends_with(['.', ':', '?']) && head.chars().filter(|c| c.is_alphabetic()).count() > 2 && head.starts_with(|c: char| c.is_uppercase())
                     && p.pieces.iter().rfind(|q| !q.blank).is_some_and(|q| !q.bold) && p.text().trim_end().ends_with(['.', '?', '!', ')'])
             };
             let joins = match prev {
@@ -1300,7 +1301,9 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
         // small letter, and the last one of the page before (above its foot) ended without a stop
         let plain = |(r, ls): &(&str, Vec<&Line>)| *r == "P" && ls.iter().all(|l| l.list.is_none() && !l.cell && l.table.is_none() && l.apart.is_none());
         let words = |ls: &[&Line]| ls.iter().map(|l| l.text()).collect::<Vec<_>>().join(" ");
-        let goes_on = open.filter(|(p, _, size)| p + 1 == page && paras.first().is_some_and(|f| plain(f) && (f.1[0].size - size).abs() < 0.6 && words(&f.1).trim_start().starts_with(char::is_lowercase))).map(|o| o.1);
+        // (a heading that only says the section goes on, "Specific Instructions (continued)", may stand before it)
+        let lead = usize::from(paras.first().is_some_and(|f| f.0.starts_with('H') && words(&f.1).trim_end().to_lowercase().ends_with("(continued)")));
+        let goes_on = open.filter(|(p, _, size)| p + 1 == page && paras.get(lead).is_some_and(|f| plain(f) && (f.1[0].size - size).abs() < 0.6 && words(&f.1).trim_start().starts_with(char::is_lowercase))).map(|o| o.1);
         let foot = list.boxes[page][1] + 0.08 * (list.boxes[page][3] - list.boxes[page][1]);
         let tail = paras.iter().rposition(|(_, ls)| ls.iter().any(|l| l.top >= foot)).filter(|k| {
             let text = words(&paras[*k].1);
@@ -1522,7 +1525,7 @@ fn tag_text_inner(d: &mut PdfDoc) -> String {
                 }
                 continue;
             }
-            if let Some(id) = goes_on.filter(|_| k == 0) {
+            if let Some(id) = goes_on.filter(|_| k == lead) {
                 let mut kids = d.k_items(id);
                 kids.extend(mcids.into_iter().map(|m| {
                     let mut mcr = Dictionary::new();
@@ -1740,6 +1743,12 @@ mod tests {
             BT /F2 10 Tf 50 688 Td (What is New) Tj ET BT /F1 10 Tf 112 688 Td (. The office mails each paper to your address.) Tj ET ";
         let t = tagged(stop);
         assert_eq!(t.len(), 2, "{t:?}");
+        // a line all in bold that ends in a full stop, under the end of a sentence
+        let whole = |font: &str| format!("BT /F1 10 Tf 50 700 Td (The first paragraph ends its sentence on this line.) Tj ET \
+            BT /{font} 10 Tf 50 688 Td (Step 4.) Tj ET BT /F1 10 Tf 50 676 Td (Enter the address that you have now, as it stands in your papers.) Tj ET ");
+        let t = tagged(&whole("F2"));
+        assert!(t.len() == 2 && t[1].1.starts_with("Step 4."), "{t:?}");
+        assert_eq!(tagged(&whole("F1")).len(), 1);
     }
 
     #[test]
