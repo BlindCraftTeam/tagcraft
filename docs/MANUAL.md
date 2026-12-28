@@ -458,7 +458,8 @@ is required are all read. **Show: Form fields** lists only the fields.
 - **Enter** opens **Form Field**, to type the name (with any help it needs, such as *"Date
   of birth (month, day, year)"*) and mark the field **Required**.
 - **Name every field** (under the list) names every field that has none and puts each in a
-  Form tag. A field that has a name keeps it, and is put in a Form tag if it is in none. Then
+  Form tag. A field that has a name keeps it, and is put in a Form tag if it is in none. Names
+  that more than one field of a page has are told, also where the form came with them. Then
   the list shows the form fields so you can check each name.
 - A group of **radio buttons** is named with the question it asks. Buttons whose choices
   say nothing ("Choice1") get the text beside them as their choice, so a screen reader says
@@ -480,8 +481,9 @@ and column: *"Owns a car: Yes"*.
 - **Make fields from every blank** (under the list) does them all, fillable or printed.
 - A form with an **XFA part** says so under the list. An XFA-only form can't meet PDF/UA, and
   TagCraft can't turn it into a regular form. A hybrid form (XFA and a regular form, as the
-  IRS makes them) offers **Keep only the regular form**. Name its fields first: their names
-  come from the XFA part.
+  IRS makes them) offers **Keep only the regular form**. The names of its fields come from the
+  XFA part: a field that has no name yet takes its name from there before the part is removed,
+  and the status line says how many did.
 
 Content that is already tagged moves into the new tag, and an artifact stops being one
 (anything else in the same artifact stays an artifact). Entries chosen on two pages become

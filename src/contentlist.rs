@@ -1541,13 +1541,30 @@ impl Listing {
     /// whose choices say nothing ("Choice1") are named after the text beside them, when every
     /// button in the group has one and they differ. One undo step.
     pub fn name_fields(&self, d: &mut PdfDoc, keys: &[(usize, usize)], all: bool, by_columns: bool) -> Named {
+        /// The names that more than one field of a page has: the page and the name.
+        fn alike<'a>(names: impl Iterator<Item = (usize, &'a str)>) -> Vec<(usize, String)> {
+            let mut seen: HashMap<(usize, &str), usize> = HashMap::new();
+            for (p, n) in names {
+                *seen.entry((p, n.trim())).or_default() += 1;
+            }
+            let mut alike: Vec<(usize, String)> = seen.into_iter().filter(|(_, c)| *c > 1).map(|((p, n), _)| (p, n.to_string())).collect();
+            alike.sort();
+            alike
+        }
         let es = self.entries(keys);
         let mut out = Named { no_fields: es.iter().all(|e| e.field.is_none()), ..Default::default() };
         let mut jobs: Vec<(Entry, Option<String>, (Option<ObjectId>, crate::model::InsertPos))> = vec![];
+        // the names of the fields that keep theirs: two alike on a page are told too
+        let mut kept: Vec<(usize, String)> = vec![];
+        let mut groups_kept: std::collections::HashSet<ObjectId> = Default::default();
         for e in es.iter().filter(|e| e.field.is_some()) {
             let f = e.field.as_ref().unwrap();
             if f.tu.is_some() && (all || keys.len() > 1) {
                 out.kept += 1;
+                // (a group of radio buttons has one name: it counts once)
+                if f.kind != crate::forms::FieldKind::Radio || groups_kept.insert(f.field) {
+                    kept.push((e.page, f.tu.clone().unwrap()));
+                }
                 if f.owner.is_none() {
                     out.placed += 1;
                     jobs.push((e.clone(), None, self.field_place(d, e, by_columns)));
@@ -1560,6 +1577,7 @@ impl Listing {
             }
         }
         if jobs.is_empty() {
+            out.alike = alike(kept.iter().map(|(p, n)| (*p, n.as_str())));
             return out;
         }
         // Fields of one kind side by side that the page's words gave one name: each takes the
@@ -1718,13 +1736,9 @@ impl Listing {
         });
         out.named = jobs.into_iter().filter_map(|(e, n, _)| Some((e, n?))).collect();
         // names that more than one of these fields on a page still has
-        let mut seen: HashMap<(usize, &str), usize> = HashMap::new();
-        for (e, n) in out.named.iter().filter(|(e, _)| e.field.as_ref().is_some_and(|f| f.kind != crate::forms::FieldKind::Radio)) {
-            *seen.entry((e.page, n.as_str())).or_default() += 1;
-        }
-        let mut alike: Vec<(usize, String)> = seen.into_iter().filter(|(_, c)| *c > 1).map(|((p, n), _)| (p, n.to_string())).collect();
-        alike.sort();
-        out.alike = alike;
+        let mut groups_named: std::collections::HashSet<ObjectId> = Default::default();
+        let named = out.named.iter().filter(|(e, _)| e.field.as_ref().is_some_and(|f| f.kind != crate::forms::FieldKind::Radio || groups_named.insert(f.field))).map(|(e, n)| (e.page, n.as_str()));
+        out.alike = alike(named.chain(kept.iter().map(|(p, n)| (*p, n.as_str()))));
         out
     }
 

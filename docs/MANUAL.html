@@ -425,7 +425,8 @@ of a page still has are told, so you can give each its own.</li>
 <li><strong>Enter</strong> opens <strong>Form Field</strong>, to type the name (with any help it needs, such as <em>"Date
 of birth (month, day, year)"</em>) and mark the field <strong>Required</strong>.</li>
 <li><strong>Name every field</strong> (under the list) names every field that has none and puts each in a
-Form tag. A field that has a name keeps it, and is put in a Form tag if it is in none. Then
+Form tag. A field that has a name keeps it, and is put in a Form tag if it is in none. Names
+that more than one field of a page has are told, also where the form came with them. Then
 the list shows the form fields so you can check each name.</li>
 <li>A group of <strong>radio buttons</strong> is named with the question it asks. Buttons whose choices
 say nothing ("Choice1") get the text beside them as their choice, so a screen reader says
@@ -447,8 +448,9 @@ so a screen reader can tell what it is ("First name, text field"), but isn't fil
 <li><strong>Make fields from every blank</strong> (under the list) does them all, fillable or printed.</li>
 <li>A form with an <strong>XFA part</strong> says so under the list. An XFA-only form can't meet PDF/UA, and
 TagCraft can't turn it into a regular form. A hybrid form (XFA and a regular form, as the
-IRS makes them) offers <strong>Keep only the regular form</strong>. Name its fields first: their names
-come from the XFA part.</li>
+IRS makes them) offers <strong>Keep only the regular form</strong>. The names of its fields come from the
+XFA part: a field that has no name yet takes its name from there before the part is removed,
+and the status line says how many did.</li>
 </ul>
 <p>Content that is already tagged moves into the new tag, and an artifact stops being one
 (anything else in the same artifact stays an artifact). Entries chosen on two pages become

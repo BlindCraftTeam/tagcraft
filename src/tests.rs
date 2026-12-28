@@ -562,10 +562,30 @@ fn hybrid_form_keeps_only_the_regular_form() {
     let af = d.doc.get_dictionary(cat).unwrap().get(b"AcroForm").and_then(|a| a.as_reference()).unwrap();
     d.doc.get_dictionary_mut(af).unwrap().set("XFA", Object::Reference(xfa));
     assert_eq!(crate::forms::xfa_kind(&d), Some(true));
-    assert!(crate::forms::remove_xfa(&mut d));
+    assert_eq!(crate::forms::remove_xfa(&mut d), Some(0));
     let d = reload(&mut d);
     assert_eq!(crate::forms::xfa_kind(&d), None);
     assert_eq!(crate::forms::fields(&d)[0].len(), 3, "the regular form's fields are kept");
+}
+
+#[test]
+fn a_field_without_a_name_takes_the_xfa_parts_name_when_that_part_goes() {
+    use lopdf::Object;
+    let mut d = made_form();
+    let fs = crate::forms::fields(&d);
+    crate::forms::name_field(&mut d, fs[0][1].field, "Born on", None);
+    let template = b"<template><subform><field name=\"first\"><assist><speak>Your first name</speak></assist></field><field name=\"dob\"><assist><speak>Date of birth</speak></assist></field></subform></template>";
+    let xfa = d.doc.add_object(lopdf::Stream::new(lopdf::Dictionary::new(), template.to_vec()));
+    let cat = d.doc.trailer.get(b"Root").and_then(|r| r.as_reference()).unwrap();
+    let af = d.doc.get_dictionary(cat).unwrap().get(b"AcroForm").and_then(|a| a.as_reference()).unwrap();
+    d.doc.get_dictionary_mut(af).unwrap().set("XFA", Object::Reference(xfa));
+    assert_eq!(crate::forms::fields(&d)[0][0].offered.as_deref(), Some("Your first name"));
+    let named = crate::forms::remove_xfa(&mut d);
+    assert_eq!(crate::forms::xfa_removed(named), "The XFA part was removed; the regular form is kept. 1 field without a name took its name from the XFA part.");
+    let d = reload(&mut d);
+    let fs = &crate::forms::fields(&d)[0];
+    // the name it had stays; the field the XFA part says nothing of stays without one
+    assert_eq!(fs.iter().map(|f| f.tu.as_deref()).collect::<Vec<_>>(), [Some("Your first name"), Some("Born on"), None]);
 }
 
 

@@ -887,8 +887,35 @@ pub fn xfa_kind(d: &PdfDoc) -> Option<bool> {
 }
 
 /// Removes a hybrid form's XFA part, keeping the regular form (its fields, names and tags).
-/// Returns whether there was one.
-pub fn remove_xfa(d: &mut PdfDoc) -> bool {
+/// A field with no name of its own first takes the one the XFA part gives it, so no name is
+/// lost with it. Returns how many did, or None when there was no XFA part.
+pub fn remove_xfa(d: &mut PdfDoc) -> Option<usize> {
+    let mut unnamed: Vec<(ObjectId, String)> = vec![];
+    for f in fields(d).into_iter().flatten() {
+        if let Some(n) = f.offered.filter(|_| f.tu.is_none() && !unnamed.iter().any(|(id, _)| *id == f.field)) {
+            unnamed.push((f.field, n));
+        }
+    }
+    let removed = drop_xfa(d);
+    if removed {
+        for (field, name) in &unnamed {
+            name_field(d, *field, name, None);
+        }
+    }
+    removed.then_some(unnamed.len())
+}
+
+/// What `remove_xfa` did, in words.
+pub fn xfa_removed(named: Option<usize>) -> String {
+    match named {
+        None => "This form has no XFA part.".into(),
+        Some(0) => "The XFA part was removed; the regular form is kept.".into(),
+        Some(1) => "The XFA part was removed; the regular form is kept. 1 field without a name took its name from the XFA part.".into(),
+        Some(n) => format!("The XFA part was removed; the regular form is kept. {n} fields without a name took their names from the XFA part."),
+    }
+}
+
+fn drop_xfa(d: &mut PdfDoc) -> bool {
     let Some(root) = d.doc.trailer.get(b"Root").ok().and_then(|r| r.as_reference().ok()) else { return false };
     let af = d.doc.get_dictionary(root).ok().and_then(|c| ref_of(c, b"AcroForm"));
     let mut removed = false;

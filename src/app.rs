@@ -3384,7 +3384,7 @@ impl App {
         });
         match xfa {
             Some(true) => {
-                ui.label(RichText::new("This form also has an XFA part, a format that can't meet PDF/UA. Acrobat may fill the form in from it, so it may not read the names set here. Name every field first (names come from it), then Keep only the regular form removes it, with any calculations or scripts it holds.").small());
+                ui.label(RichText::new("This form also has an XFA part, a format that can't meet PDF/UA. Acrobat may fill the form in from it, so it may not read the names set here. Keep only the regular form removes it, with any calculations or scripts it holds; fields without a name take their names from it first.").small());
                 if ui.button("Keep only the regular form").clicked() {
                     acts.push(Act::RemoveXfa);
                 }
@@ -3477,7 +3477,7 @@ impl App {
                             d.snapshot();
                             crate::forms::remove_xfa(d)
                         });
-                        self.changed(if gone { "The XFA part was removed; the regular form is kept." } else { "This form has no XFA part." });
+                        self.changed(&crate::forms::xfa_removed(gone));
                     }
                 }
                 Act::BlankDialog(keys) => {
@@ -3621,7 +3621,7 @@ impl App {
         if r.no_fields {
             return self.set_status("N names form fields; this entry isn't one.");
         }
-        if r.named.is_empty() && r.placed == 0 {
+        if r.named.is_empty() && r.placed == 0 && r.alike.is_empty() {
             return self.set_status(if r.nothing > 0 { "No name was found for this field: Enter types one." } else { "Every field here has a name already." });
         }
         let last = r.named.last().map(|(e, _)| (e.page, e.items[0])).unwrap_or(keys[0]);

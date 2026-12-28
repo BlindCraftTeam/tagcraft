@@ -38,7 +38,7 @@ const SIMPLE_TOOLS: [(&str, fn(&mut PdfDoc) -> String, &str); 24] = [
     ("fix_font_glyph_lists", crate::fontembed::fix_glyph_lists, "Remove each font's CIDSet or CharSet that doesn't list exactly the glyphs its embedded font has (both are optional)"),
     ("flatten_form_xobjects", extra::flatten_forms, "Draw form XObjects into the page content (forms with tagged content are kept)"),
     ("add_pdfua_identifier", add_pdfua, "Write the PDF/UA identifier into the XMP metadata"),
-    ("keep_only_regular_form", keep_regular_form, "For a hybrid form (an XFA part and a regular form, as the IRS makes them): remove the XFA part, which can't meet PDF/UA, and keep the regular form with its fields, names and tags"),
+    ("keep_only_regular_form", keep_regular_form, "For a hybrid form (an XFA part and a regular form, as the IRS makes them): remove the XFA part, which can't meet PDF/UA, and keep the regular form with its fields, names and tags; a field without a name first takes the name the XFA part gives it"),
 ];
 
 fn add_pdfua(d: &mut PdfDoc) -> String {
@@ -56,8 +56,7 @@ fn keep_regular_form(d: &mut PdfDoc) -> String {
         Some(false) => "This form is XFA only: it has no regular form to keep, so the XFA part stays. An XFA form can't meet PDF/UA; the form has to be made again as a regular form.".into(),
         Some(true) => {
             d.snapshot();
-            crate::forms::remove_xfa(d);
-            "The XFA part was removed; the regular form is kept.".into()
+            crate::forms::xfa_removed(crate::forms::remove_xfa(d))
         }
     }
 }
@@ -1155,6 +1154,9 @@ mod tests {
         ], "{said}");
         // fields of one name that do not stand side by side keep it, and it is told
         assert!(said.contains("More than one field of a page has these names; give each field a name of its own with name_field:\npage 1: Phone\n"), "{said}");
+        // and told again when the fields keep the names they have
+        let (again, _) = call(&mut s, 2, "name_all_fields", json!({}));
+        assert!(again.starts_with("No field was named.") && again.contains("give each field a name of its own with name_field:\npage 1: Phone\n"), "{again}");
     }
 
     #[test]
