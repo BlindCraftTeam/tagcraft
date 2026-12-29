@@ -5,7 +5,7 @@
   <summary>Check and repair the accessibility of PDF documents</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>Apache-2.0</project_license>
-  <developer id="io.github.BlindCraftTeam">
+  <developer id="io.github.blindcraftteam">
     <name>BlindCraftTeam</name>
   </developer>
   <description>
@@ -41,6 +41,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.3" date="2026-12-28">
+      <description>
+        <p>Tag Text Automatically reads forms box by box and builds lists, tables, headings and paragraphs on more kinds of pages. Name every field gives each field a name of its own, from the words beside it or from the form's XFA part, and puts it in a Form tag. Leader dots are artifacts. In a narrow window the parts are stacked and nothing is cut off, and Window Colours shows the page in the window's colours.</p>
+      </description>
+    </release>
     <release version="0.6.2" date="2026-12-26">
       <description>
         <p>Embed the fonts a PDF uses without carrying them, tag tables from the Content list, and put every link in a Link tag. Tag Text Automatically reads two-column pages a column at a time and builds tables. VoiceOver on macOS follows the keyboard through the tag tree and the lists, a mouse click moves the keyboard focus, the arrow keys work in the File and Help menus, and Cmd+Q on a Mac asks about unsaved changes.</p>
