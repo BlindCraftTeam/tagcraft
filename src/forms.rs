@@ -935,6 +935,92 @@ fn drop_xfa(d: &mut PdfDoc) -> bool {
     if let Ok(c) = d.doc.get_dictionary_mut(root) {
         c.remove(b"NeedsRendering");
     }
+    if removed {
+        drop_xfa_version_check(d, root);
+    }
     d.dirty = true;
     removed
+}
+
+/// The scripts a form designer puts beside an XFA part ("!ADBE::0100_VersChkStrings" and the
+/// like) tell the reader the form needs a newer program when its XFA part can't be shown.
+/// With that part gone the message is false, so they go with it.
+fn drop_xfa_version_check(d: &mut PdfDoc, root: ObjectId) {
+    let Some(names) = d.doc.get_dictionary(root).ok().and_then(|c| c.get(b"Names").ok()).cloned() else { return };
+    let Some(scripts) = (match &names {
+        Object::Reference(id) => d.doc.get_dictionary(*id).ok(),
+        Object::Dictionary(n) => Some(n),
+        _ => None,
+    })
+    .and_then(|n| n.get(b"JavaScript").ok())
+    .cloned() else { return };
+    let mut seen = HashSet::new();
+    let (scripts, left) = without_version_check(d, scripts, &mut seen, 0);
+    let set = |n: &mut Dictionary| {
+        if left == 0 {
+            n.remove(b"JavaScript");
+        } else {
+            n.set("JavaScript", scripts.clone());
+        }
+    };
+    match names {
+        Object::Reference(id) => {
+            if let Ok(n) = d.doc.get_dictionary_mut(id) {
+                set(n);
+            }
+        }
+        _ => {
+            if let Ok(Object::Dictionary(n)) = d.doc.get_dictionary_mut(root).map(|c| c.get_mut(b"Names")).and_then(|r| r) {
+                set(n);
+            }
+        }
+    }
+}
+
+/// A node of the scripts' name tree without the version check's entries, and how many scripts
+/// it still holds.
+fn without_version_check(d: &mut PdfDoc, node: Object, seen: &mut HashSet<ObjectId>, depth: usize) -> (Object, usize) {
+    let id = node.as_reference().ok();
+    if depth > 32 || id.is_some_and(|id| !seen.insert(id)) {
+        return (node, 1);
+    }
+    let Some(mut dict) = (match id {
+        Some(id) => d.doc.get_dictionary(id).ok().cloned(),
+        None => node.as_dict().ok().cloned(),
+    }) else { return (node, 1) };
+    let mut left = 0;
+    if let Some(pairs) = get(&d.doc, &dict, b"Names").and_then(|o| o.as_array().ok()).cloned() {
+        let kept: Vec<Object> = pairs
+            .chunks(2)
+            .filter(|p| !matches!(&p[0], Object::String(s, _) if s.starts_with(b"!ADBE::") && s.windows(7).any(|w| w == b"VersChk")))
+            .flatten()
+            .cloned()
+            .collect();
+        left += kept.len() / 2;
+        // a node below the root says which names it runs from and to
+        if depth > 0 && kept.len() >= 2 && kept.len() != pairs.len() {
+            dict.set("Limits", Object::Array(vec![kept[0].clone(), kept[kept.len() - 2].clone()]));
+        }
+        dict.set("Names", Object::Array(kept));
+    }
+    if let Some(kids) = get(&d.doc, &dict, b"Kids").and_then(|o| o.as_array().ok()).cloned() {
+        let mut kept = Vec::new();
+        for kid in kids {
+            let (kid, n) = without_version_check(d, kid, seen, depth + 1);
+            if n > 0 {
+                kept.push(kid);
+                left += n;
+            }
+        }
+        dict.set("Kids", Object::Array(kept));
+    }
+    match id {
+        Some(id) => {
+            if let Ok(x) = d.doc.get_dictionary_mut(id) {
+                *x = dict;
+            }
+            (node, left)
+        }
+        None => (Object::Dictionary(dict), left),
+    }
 }

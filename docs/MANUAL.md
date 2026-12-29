@@ -500,7 +500,8 @@ and column: *"Owns a car: Yes"*.
   TagCraft can't turn it into a regular form. A hybrid form (XFA and a regular form, as the
   IRS makes them) offers **Keep only the regular form**. The names of its fields come from the
   XFA part: a field that has no name yet takes its name from there before the part is removed,
-  and the status line says how many did.
+  and the status line says how many did. The scripts that ask for a newer Adobe program when the
+  XFA part can't be shown go with it; the form's other scripts stay.
 
 Content that is already tagged moves into the new tag, and an artifact stops being one
 (anything else in the same artifact stays an artifact). Entries chosen on two pages become

@@ -588,6 +588,65 @@ fn hybrid_form_keeps_only_the_regular_form() {
 }
 
 #[test]
+fn the_xfa_parts_version_check_goes_with_it_and_other_scripts_stay() {
+    use lopdf::{dictionary, Object};
+    let text = |s: &str| Object::String(s.as_bytes().to_vec(), lopdf::StringFormat::Literal);
+    let script = |d: &mut crate::model::PdfDoc| Object::Reference(d.doc.add_object(dictionary! { "S" => "JavaScript", "JS" => text("app.alert('x');") }));
+    let scripts_of = |d: &crate::model::PdfDoc| -> Option<Vec<String>> {
+        let cat = d.doc.catalog().ok()?;
+        let tree = crate::util::get_dict(&d.doc, crate::util::get_dict(&d.doc, cat, b"Names")?, b"JavaScript")?;
+        let mut names: Vec<String> = Vec::new();
+        let mut nodes = vec![tree];
+        while let Some(n) = nodes.pop() {
+            for pair in crate::util::get(&d.doc, n, b"Names").and_then(|o| o.as_array().ok()).into_iter().flatten().collect::<Vec<_>>().chunks(2) {
+                names.push(String::from_utf8_lossy(pair[0].as_str().unwrap()).into_owned());
+            }
+            for kid in crate::util::get(&d.doc, n, b"Kids").and_then(|o| o.as_array().ok()).into_iter().flatten() {
+                nodes.push(d.doc.get_dictionary(kid.as_reference().unwrap()).unwrap());
+            }
+        }
+        names.sort();
+        Some(names)
+    };
+    let with_xfa = |d: &mut crate::model::PdfDoc, tree: Object| {
+        let xfa = d.doc.add_object(lopdf::Stream::new(lopdf::Dictionary::new(), b"<xdp:xdp/>".to_vec()));
+        let cat = d.doc.trailer.get(b"Root").and_then(|r| r.as_reference()).unwrap();
+        let af = d.doc.get_dictionary(cat).unwrap().get(b"AcroForm").and_then(|a| a.as_reference()).unwrap();
+        d.doc.get_dictionary_mut(af).unwrap().set("XFA", Object::Reference(xfa));
+        d.doc.get_dictionary_mut(cat).unwrap().set("Names", dictionary! { "JavaScript" => tree });
+    };
+    // the form's own script stays, in a tree with a node below the root
+    let mut d = made_form();
+    let (a, b, c, own) = (script(&mut d), script(&mut d), script(&mut d), script(&mut d));
+    let leaf = d.doc.add_object(dictionary! {
+        "Limits" => vec![text("!ADBE::0100_VersChkStrings"), text("Totals")],
+        "Names" => vec![text("!ADBE::0100_VersChkStrings"), a, text("!ADBE::0100_VersChkVars"), b, text("!ADBE::0200_VersChkCode_XFACheck"), c, text("Totals"), own],
+    });
+    let tree = d.doc.add_object(dictionary! { "Kids" => vec![Object::Reference(leaf)] });
+    with_xfa(&mut d, Object::Reference(tree));
+    assert_eq!(scripts_of(&d).unwrap().len(), 4);
+    assert_eq!(crate::forms::remove_xfa(&mut d), Some(0));
+    let d = reload(&mut d);
+    assert_eq!(scripts_of(&d).unwrap(), ["Totals"]);
+    let limits = d.doc.get_dictionary(leaf).unwrap().get(b"Limits").unwrap().as_array().unwrap();
+    assert_eq!(limits.iter().map(|l| l.as_str().unwrap()).collect::<Vec<_>>(), [b"Totals", b"Totals"]);
+    // a form with nothing but the version check is left with no scripts at all
+    let mut d = made_form();
+    let (a, b) = (script(&mut d), script(&mut d));
+    with_xfa(&mut d, Object::Dictionary(dictionary! { "Names" => vec![text("!ADBE::0100_VersChkStrings"), a, text("!ADBE::0200_VersChkCode_XFACheck"), b] }));
+    assert_eq!(crate::forms::remove_xfa(&mut d), Some(0));
+    let d = reload(&mut d);
+    assert_eq!(scripts_of(&d), None);
+    // without an XFA part nothing is touched
+    let mut d = made_form();
+    let a = script(&mut d);
+    let cat = d.doc.trailer.get(b"Root").and_then(|r| r.as_reference()).unwrap();
+    d.doc.get_dictionary_mut(cat).unwrap().set("Names", dictionary! { "JavaScript" => dictionary! { "Names" => vec![text("!ADBE::0100_VersChkStrings"), a] } });
+    assert_eq!(crate::forms::remove_xfa(&mut d), None);
+    assert_eq!(scripts_of(&d).unwrap(), ["!ADBE::0100_VersChkStrings"]);
+}
+
+#[test]
 fn a_field_without_a_name_takes_the_xfa_parts_name_when_that_part_goes() {
     use lopdf::Object;
     let mut d = made_form();

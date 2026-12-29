@@ -3535,7 +3535,7 @@ impl App {
         });
         match xfa {
             Some(true) => {
-                ui.label(RichText::new("This form also has an XFA part, a format that can't meet PDF/UA. Acrobat may fill the form in from it, so it may not read the names set here. Keep only the regular form removes it, with any calculations or scripts it holds; fields without a name take their names from it first.").small());
+                ui.label(RichText::new("This form also has an XFA part, a format that can't meet PDF/UA. Acrobat may fill the form in from it, so it may not read the names set here. Keep only the regular form removes it, with any calculations or scripts it holds and the scripts that ask for a newer Adobe program; fields without a name take their names from it first.").small());
                 if ui.button("Keep only the regular form").clicked() {
                     acts.push(Act::RemoveXfa);
                 }
