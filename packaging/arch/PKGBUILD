@@ -8,7 +8,7 @@ pkgdesc="Check and repair the accessibility of PDF documents"
 arch=('x86_64')
 url="https://github.com/BlindCraftTeam/tagcraft"
 license=('Apache-2.0')
-depends=('glibc' 'gcc-libs' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libglvnd' 'vulkan-icd-loader' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'dbus')
+depends=('glibc' 'libgcc' 'libstdc++' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libglvnd' 'vulkan-icd-loader' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'dbus')
 optdepends=('vulkan-driver: drawing the window with Vulkan'
             'xdg-desktop-portal: the Open and Save dialogs'
             'ttf-dejavu: symbols the built-in fonts lack')
