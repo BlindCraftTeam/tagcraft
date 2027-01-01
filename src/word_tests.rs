@@ -764,15 +764,37 @@ fn a_row_set_in_from_the_tables_edges_has_as_many_columns_as_the_other_rows() {
 }
 
 #[test]
+fn a_character_no_font_has_is_still_read_and_is_named() {
+    // U+0378 and U+0379 are no characters yet, so no font draws them
+    let made = make(&docx(&para(&run("Wren \u{378}\u{379} nest")), "Birds"), None).unwrap();
+    assert_eq!(made.missing, ['\u{378}', '\u{379}']);
+    let message = made.missing_message().unwrap();
+    assert!(message.contains("\n- Signs: \u{378} (U+0378), \u{379} (U+0379)\n"), "{message}");
+    let d = PdfDoc::load(made.pdf, None).unwrap();
+    assert!(outline(&d).contains(r#"P: "Wren " "\u{378}\u{379}" " nest""#), "{}", outline(&d));
+    assert_eq!(fails(&d), Vec::<String>::new());
+    // in a link and a list number too
+    let number = numbering().replacen(r#"<w:lvlText w:val="%1."/>"#, "<w:lvlText w:val=\"\u{378}%1.\"/>", 1);
+    let link = format!(r#"<w:p><w:bookmarkStart w:id="7" w:name="nest"/><w:hyperlink w:anchor="nest">{}</w:hyperlink><w:bookmarkEnd w:id="7"/></w:p>"#, run("Robin \u{379} nest"));
+    let d = open(&pages::with_numbering(&docx(&[item(2, 0, "Finch"), link].concat(), "Birds"), number));
+    assert!(outline(&d).contains(r#"Lbl: "\u{378}1."#) && outline(&d).contains(r#"Link: @ "Robin \u{379} nest"#), "{}", outline(&d));
+    // letters are named by their script, the first twelve written out
+    let letters = Made { pdf: vec![], replaced_fonts: vec![], missing: ('\u{5D0}'..='\u{5DD}').chain(['\u{9CE5}']).collect(), other_files: vec![] };
+    let message = letters.missing_message().unwrap();
+    assert!(message.contains("\n- Hebrew: \u{5D0} (U+05D0), ") && message.contains(" (U+05DB) and 2 more\n- Chinese characters: \u{9CE5} (U+9CE5)\n"), "{message}");
+    assert_eq!(make(&docx(&para(&run("Plain words.")), "Birds"), None).unwrap().missing_message(), None);
+}
+
+#[test]
 fn replaced_fonts_are_said_by_whether_the_lines_keep_their_breaks() {
     let font = |font: &str, drawn_in: &str, same_widths| ReplacedFont { font: font.into(), drawn_in: drawn_in.into(), same_widths, offered: None };
-    let none = Made { pdf: vec![], replaced_fonts: vec![], other_files: vec![] };
+    let none = Made { pdf: vec![], replaced_fonts: vec![], missing: vec![], other_files: vec![] };
     assert_eq!((none.fonts_line(), none.fonts_message(), none.lines_may_differ()), (None, None, false));
-    let same = Made { pdf: vec![], replaced_fonts: vec![font("Calibri", "Carlito", true)], other_files: vec![] };
+    let same = Made { pdf: vec![], replaced_fonts: vec![font("Calibri", "Carlito", true)], missing: vec![], other_files: vec![] };
     assert!(!same.lines_may_differ());
     assert_eq!(same.fonts_line().unwrap(), "Fonts not on this computer, with the font drawn instead: Calibri (Carlito, same widths).");
     assert!(same.fonts_message().unwrap().ends_with("The lines break where they do in Word. The letters can look a little different."));
-    let mixed = Made { pdf: vec![], replaced_fonts: vec![font("Calibri", "Carlito", true), font("Segoe UI", "Source Sans 3", false)], other_files: vec![] };
+    let mixed = Made { pdf: vec![], replaced_fonts: vec![font("Calibri", "Carlito", true), font("Segoe UI", "Source Sans 3", false)], missing: vec![], other_files: vec![] };
     assert!(mixed.lines_may_differ());
     assert_eq!(mixed.fonts_line().unwrap(), "Fonts not on this computer, with the font drawn instead: Calibri (Carlito, same widths), Segoe UI (Source Sans 3).");
     let message = mixed.fonts_message().unwrap();
@@ -780,7 +802,7 @@ fn replaced_fonts_are_said_by_whether_the_lines_keep_their_breaks() {
     // a font its publisher gives away is named with the publisher's page
     let mut aptos = font("Aptos", "Inter", false);
     aptos.offered = Some(("Microsoft".into(), "https://example.com/aptos".into()));
-    let message = Made { pdf: vec![], replaced_fonts: vec![aptos], other_files: vec![] }.fonts_message().unwrap();
+    let message = Made { pdf: vec![], replaced_fonts: vec![aptos], missing: vec![], other_files: vec![] }.fonts_message().unwrap();
     assert!(message.contains("\n- Aptos: drawn in Inter. Microsoft offers it at no charge: https://example.com/aptos\n"), "{message}");
 }
 
@@ -1403,7 +1425,7 @@ fn a_placed_table_taller_than_the_page_starts_where_it_is_placed() {
 #[test]
 fn marks_of_any_script_are_east_asian_where_the_run_says_so() {
     let of = |hint: &str| {
-        let fonts = format!(r#"<w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif" w:eastAsia="Liberation Mono" {hint}/><w:lang w:bidi="he-IL"/>"#);
+        let fonts = format!(r#"<w:rFonts w:ascii="Cambria" w:hAnsi="Cambria" w:eastAsia="Calibri" {hint}/><w:lang w:bidi="he-IL"/>"#);
         let d = open(&docx(&para(&run_with("Wren \u{201C}\u{201D}\u{201D} Wren", &fonts)), "Birds"));
         assert_eq!(fails(&d), Vec::<String>::new());
         let (mut left, mut right) = (f64::MAX, 0.0f64);
@@ -1412,9 +1434,9 @@ fn marks_of_any_script_are_east_asian_where_the_run_says_so() {
         }
         right - left
     };
-    // three marks as wide as a typewriter's letters, not as the serif font's; the letters stay
+    // three marks as wide as Calibri's, not as Cambria's; the letters stay
     let (plain, hinted) = (of(""), of(r#"w:hint="eastAsia""#));
-    assert!(hinted > plain + 1.0 && hinted < plain + 20.0, "{plain} {hinted}");
+    assert!(hinted > plain + 1.0 && hinted < plain + 2.0, "{plain} {hinted}");
 }
 
 #[test]
@@ -1760,6 +1782,9 @@ fn the_page_added_before_an_odd_page_section_is_blank() {
 #[test]
 fn full_width_marks_side_by_side_are_set_closer_where_the_file_says_so() {
     let fonts = r#"<w:rFonts w:ascii="Noto Sans CJK JP" w:hAnsi="Noto Sans CJK JP" w:eastAsia="Noto Sans CJK JP"/><w:sz w:val="24"/>"#;
+    if !wordcraft_pdf::has_font("Noto Sans CJK JP") {
+        return;
+    }
     let ends = |text: &str, setting: &str, of: &str| {
         let d = open(&docx_set(&para_with(&run_with(text, fonts), of), "Birds", styles(), setting));
         d.content[0].items.iter().map(|i| i.bbox[2]).fold(0.0, f64::max)

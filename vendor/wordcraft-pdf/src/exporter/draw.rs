@@ -118,7 +118,9 @@ impl Exporter<'_> {
             && self.label_runs.front() == Some(text)
         {
             self.label_runs.pop_front();
-            let id = s.start_tagged(ContentTag::Span(SpanTag::empty().with_actual_text(super::bullet_text(text))));
+            let boxes = super::text::said_for_drawn(d);
+            let said = super::bullet_text(text).or(boxes.as_deref());
+            let id = s.start_tagged(ContentTag::Span(SpanTag::empty().with_actual_text(said)));
             self.draw_glyphs_item(s, d, None, turn);
             s.end_tagged();
             if let Some(e) = self.tags.get_mut(idx) {

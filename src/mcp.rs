@@ -603,7 +603,7 @@ impl Server {
                     })?;
                     // parts that are other files, which fonts were replaced, and whether lines and pages can
                     // differ from Word's
-                    let said: String = [made.files_message(), made.fonts_message()].into_iter().flatten().map(|m| format!("\n\n{m}")).collect();
+                    let said: String = [made.files_message(), made.missing_message(), made.fonts_message()].into_iter().flatten().map(|m| format!("\n\n{m}")).collect();
                     let mut d = PdfDoc::load(made.pdf, None)?;
                     d.made_from = Some(path.clone());
                     d.dirty = true;

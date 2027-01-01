@@ -241,7 +241,7 @@ fn numbers_of_other_scripts_are_written_in_them() {
 }
 
 /// `word` again, with `numbers` as its numbering.
-fn with_numbering(word: &[u8], numbers: String) -> Vec<u8> {
+pub(super) fn with_numbering(word: &[u8], numbers: String) -> Vec<u8> {
     let mut parts = read_zip(word);
     for (_, body) in parts.iter_mut().filter(|(name, _)| name == "word/numbering.xml") {
         *body = numbers.clone();

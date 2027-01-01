@@ -251,6 +251,8 @@ pub struct Made {
     pub pdf: Vec<u8>,
     /// The fonts of the Word file that are not on this computer.
     pub replaced_fonts: Vec<ReplacedFont>,
+    /// The characters no font of this computer has, which the page shows as empty boxes.
+    pub missing: Vec<char>,
     /// The other files a master document is made of, which are not in the PDF.
     pub other_files: Vec<String>,
 }
@@ -289,6 +291,39 @@ impl Made {
             text.push_str(&format!("\n- {f}"));
         }
         text.push_str("\n\nOpen each of these files in TagCraft to make a PDF from it. To get one PDF of them all, use Expand Subdocuments and then Unlink in Word's Outline view, save the file and open it again.");
+        Some(text)
+    }
+
+    /// The characters no font here has as a message to read, one script on a line.
+    pub fn missing_message(&self) -> Option<String> {
+        use unicode_script::{Script, UnicodeScript};
+        /// How many characters of a script are written out.
+        const SHOWN: usize = 12;
+        if self.missing.is_empty() {
+            return None;
+        }
+        let mut scripts: Vec<(&str, Vec<char>)> = Vec::new();
+        for &c in &self.missing {
+            let name = match c.script() {
+                Script::Common | Script::Inherited | Script::Unknown => "Signs",
+                Script::Han => "Chinese characters",
+                script => script.full_name(),
+            };
+            match scripts.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, all)) => all.push(c),
+                None => scripts.push((name, vec![c])),
+            }
+        }
+        let mut text = String::from("No font on this computer has some characters of the Word file. Each of them is an empty box on the page; a screen reader still gets the character itself:\n");
+        for (name, all) in scripts {
+            // the code too: a character no font has shows as a box in this message as well
+            let shown: Vec<String> = all.iter().take(SHOWN).map(|c| format!("{c} (U+{:04X})", u32::from(*c))).collect();
+            text.push_str(&format!("\n- {name}: {}", shown.join(", ")));
+            if all.len() > SHOWN {
+                text.push_str(&format!(" and {} more", all.len() - SHOWN));
+            }
+        }
+        text.push_str("\n\nTo see them on the page, install a font that has them and open the Word file again.");
         Some(text)
     }
 
@@ -331,9 +366,10 @@ pub fn make(bytes: &[u8], password: Option<&str>) -> Result<Made, WordError> {
     crate::wordshown::show(&mut doc);
     crate::wordink::light_on_dark(&mut doc);
     let options = wordcraft_pdf::PdfOptions { title: title(&doc), ..Default::default() };
-    let (pdf, fields, replaced_fonts) = wordcraft_pdf::export_with_fields(&doc, &options).map_err(|e| WordError::Other(e.to_string()))?;
+    let (pdf, fields, replaced_fonts, missing) = wordcraft_pdf::export_with_fields(&doc, &options).map_err(|e| WordError::Other(e.to_string()))?;
     let pdf = finish(pdf, &fields).map_err(WordError::Other)?;
-    Ok(Made { pdf, replaced_fonts, other_files })
+    let missing = missing.chars.into_iter().map(|(c, _)| c).collect();
+    Ok(Made { pdf, replaced_fonts, missing, other_files })
 }
 
 /// What the PDF writer leaves to TagCraft's own tools.

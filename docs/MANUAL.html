@@ -297,6 +297,9 @@ Word's own lines, install the fonts and open the Word file again.</li>
 <li>Text set in the old font names Times, Helvetica and Courier is drawn in Times New Roman, Arial
 and Courier New where your computer has those, as Word on Windows draws it. They have the
 same widths, and TagCraft names no font as missing.</li>
+<li>A letter or sign that no font on your computer has is an empty box on the page, as in Word. The
+message names these characters by script, such as Thai or Hebrew. A screen reader still gets the
+character itself. To see it, install a font that has it and open the Word file again.</li>
 <li>Some computers have only the bold and italic faces of Cambria or Calibri. TagCraft then draws
 regular text in Caladea or Carlito, and names it as <strong>Cambria Regular</strong> or <strong>Calibri Regular</strong>.</li>
 </ul>
@@ -971,7 +974,7 @@ each finding in the Checker tab.</li>
 <table><thead><tr><th>Command</th><th>What it does</th></tr></thead><tbody>
 <tr><td><code>tagcraft file.pdf</code></td><td>Opens the file. A Word file opens as the tagged PDF made from it.</td></tr>
 <tr><td><code>tagcraft --check file.pdf</code></td><td>Prints the checker's findings in the terminal and exits (no window). Handy for checking many files. A Word file is checked as the PDF made from it.</td></tr>
-<tr><td><code>tagcraft --word file.docx [out.pdf]</code></td><td>Makes a tagged PDF from a Word file and exits (no window). Without a second name the PDF is written beside the Word file. It names the fonts of the Word file that are not on this computer. For a file protected with a password, put the password in the <code>TAGCRAFT_WORD_PASSWORD</code> environment variable.</td></tr>
+<tr><td><code>tagcraft --word file.docx [out.pdf]</code></td><td>Makes a tagged PDF from a Word file and exits (no window). Without a second name the PDF is written beside the Word file. It names the fonts of the Word file that are not on this computer, and the characters no font here has. For a file protected with a password, put the password in the <code>TAGCRAFT_WORD_PASSWORD</code> environment variable.</td></tr>
 <tr><td><code>tagcraft --screenshot out.png [file.pdf]</code></td><td>Draws the window and saves a picture of it.</td></tr>
 <tr><td><code>tagcraft --mcp</code></td><td>Runs TagCraft as an MCP server, so an AI assistant (Claude Code, Claude Desktop…) can check and fix PDFs with TagCraft's tools, tag content as the Content list does and fix forms. How to connect it: <code>docs/MCP.md</code> in the TagCraft folder, or <code>~/.local/share/doc/tagcraft/MCP.md</code> after installing.</td></tr>
 <tr><td><code>tagcraft --help</code></td><td>Shows these options.</td></tr>

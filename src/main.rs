@@ -114,7 +114,7 @@ fn main() -> eframe::Result {
                 match made.and_then(|made| std::fs::write(&output, &made.pdf).map(|()| made).map_err(|e| e.to_string())) {
                     Ok(made) => {
                         println!("PDF written to {}", output.display());
-                        for message in [made.files_message(), made.fonts_message()].into_iter().flatten() {
+                        for message in [made.files_message(), made.missing_message(), made.fonts_message()].into_iter().flatten() {
                             println!("\n{message}");
                         }
                     }

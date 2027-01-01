@@ -38,6 +38,11 @@ jobs:
           $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $rc) { throw "no resource compiler (llvm-rc or rc.exe) found" }
           Split-Path $rc.FullName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Fonts for the tests of Japanese, Hebrew, Thai and Hindi text (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk fonts-noto-core
       - name: Tests
         shell: bash
         run: |

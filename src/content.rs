@@ -507,6 +507,8 @@ struct Marked {
     mcid: Option<i64>,
     artifact: bool,
     lang: Option<String>,
+    /// What is said in place of its text, and how many items the page had before it.
+    said: Option<(String, usize)>,
 }
 
 struct Interp<'a> {
@@ -976,12 +978,26 @@ impl<'a> Interp<'a> {
                         artifact_in_tagged: artifact && in_tagged,
                         tagged_in_artifact: mcid.is_some() && in_art,
                         lang: lang.clone(),
-                        actual_text: actual,
+                        actual_text: actual.clone(),
                     });
-                    self.stack.push(Marked { tag, mcid, artifact, lang });
+                    let said = actual.filter(|t| !t.trim().is_empty()).map(|t| (t, self.out.items.len()));
+                    self.stack.push(Marked { tag, mcid, artifact, lang, said });
                 }
                 "EMC" => {
-                    self.stack.pop();
+                    // characters drawn as shapes have only a space for text: where what is said has
+                    // all of the text and more, it is the text
+                    if let Some((said, from)) = self.stack.pop().and_then(|m| m.said) {
+                        let items = self.out.items.get_mut(from..).unwrap_or_default();
+                        let letters = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<Vec<char>>();
+                        let (all, shown) = (letters(&said), items.iter().flat_map(|i| letters(&i.text)).collect::<Vec<char>>());
+                        let mut rest = all.iter();
+                        if shown.len() < all.len() && shown.iter().all(|c| rest.any(|r| r == c)) {
+                            let mut said = Some(said);
+                            for i in items.iter_mut().filter(|i| i.kind == Kind::Text) {
+                                i.text = said.take().unwrap_or_default();
+                            }
+                        }
+                    }
                 }
                 _ => {}
             }

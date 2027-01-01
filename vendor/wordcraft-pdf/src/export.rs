@@ -273,9 +273,9 @@ fn twins_drawn() -> Vec<ReplacedFont> {
 }
 
 /// TagCraft: lay out `doc` and write it as a tagged PDF whose form fields are drawn for making
-/// PDF form fields of them, say where each one is (see [`crate::FormField`]), and which fonts
-/// were replaced.
-pub fn export_with_fields(doc: &Document, opts: &PdfOptions) -> Result<(Vec<u8>, Vec<crate::FormField>, Vec<ReplacedFont>), PdfError> {
+/// PDF form fields of them, say where each one is (see [`crate::FormField`]), which fonts were
+/// replaced, and which characters no font here has (drawn as empty boxes).
+pub fn export_with_fields(doc: &Document, opts: &PdfOptions) -> Result<(Vec<u8>, Vec<crate::FormField>, Vec<ReplacedFont>, wordcraft_layout::MissingGlyphs), PdfError> {
     let opts = PdfOptions { form_fields: true, ..opts.clone() };
     ready_fonts();
     write::guard(|| {
@@ -283,7 +283,11 @@ pub fn export_with_fields(doc: &Document, opts: &PdfOptions) -> Result<(Vec<u8>,
         let (bytes, fields) = export_layout_inner(doc, &lay, &opts)?;
         let mut replaced = replaced_fonts(&lay);
         replaced.extend(twins_drawn());
-        Ok((bytes, fields, replaced))
+        let mut missing = lay.missing_glyphs(doc, &opts.display_options(), None);
+        if let Some(wm) = &doc.settings.watermark {
+            missing.merge(wordcraft_layout::missing_watermark_glyphs(wm, crate::WATERMARK_MAX_CHARS));
+        }
+        Ok((bytes, fields, replaced, missing))
     })
 }
 

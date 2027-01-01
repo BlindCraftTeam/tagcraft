@@ -897,12 +897,14 @@ impl App {
         };
         // Fonts of other widths change the lines and pages: said in a message of its own. Fonts of
         // the same widths only look a little different: said in the status bar.
-        // So are the parts of a master document, which are files of their own.
-        let fonts = made.fonts_message().filter(|_| made.lines_may_differ());
-        let notice = match (made.files_message(), fonts) {
-            (Some(files), Some(fonts)) => Some(("Parts in other files, and fonts not on this computer", format!("{files}\n\n{fonts}"))),
-            (Some(files), None) => Some(("Parts in other files", files)),
-            (None, fonts) => fonts.map(|text| ("Fonts not on this computer", text)),
+        // So are the parts of a master document, which are files of their own, and the characters no
+        // font here has.
+        let fonts = [made.missing_message(), made.fonts_message().filter(|_| made.lines_may_differ())].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        let notice = match (made.files_message(), fonts.is_empty()) {
+            (Some(files), false) => Some(("Parts in other files, and fonts not on this computer", format!("{files}\n\n{fonts}"))),
+            (Some(files), true) => Some(("Parts in other files", files)),
+            (None, false) => Some(("Fonts not on this computer", fonts)),
+            (None, true) => None,
         };
         let fonts_line = if made.lines_may_differ() { None } else { made.fonts_line() };
         let before = self.doc_gen;

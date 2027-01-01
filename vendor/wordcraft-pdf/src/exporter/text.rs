@@ -15,6 +15,28 @@ pub(super) struct GlyphPaint {
     pub italic: bool,
 }
 
+/// TagCraft: a character no font here has is a drawn box, and a glyph too far along in its font its
+/// drawn shape: neither is text a PDF can hold.
+fn drawn(g: u32) -> bool {
+    g == 0 || u16::try_from(g).is_err()
+}
+
+/// TagCraft: the text of a run that has such glyphs, to be said for the whole run where it is one
+/// piece of marked content (a list number, a link's text).
+pub(super) fn said_for_drawn(d: &wordcraft_layout::display::Draw) -> Option<String> {
+    let wordcraft_layout::display::Draw::Glyphs { glyphs, text, ranges, .. } = d else { return None };
+    if !glyphs.iter().any(|(g, ..)| drawn(*g)) {
+        return None;
+    }
+    if ranges.len() != glyphs.len() {
+        return Some(text.clone());
+    }
+    let mut starts: Vec<_> = ranges.clone();
+    starts.sort_by_key(|r| r.start);
+    starts.dedup();
+    Some(starts.into_iter().filter_map(|r| text.get(r)).collect())
+}
+
 impl Exporter<'_> {
     /// Unicode text for each glyph: (text, per-glyph byte range). Glyphs and the run's text are
     /// aligned through the font's reverse character map (ligatures take several characters,
@@ -123,9 +145,7 @@ impl Exporter<'_> {
             let (mapped_txt, mapped_ranges) = self.map_text(face, glyphs, text);
             (Cow::Owned(mapped_txt), Cow::Owned(mapped_ranges))
         };
-        // TagCraft: a character no font here has is a drawn box, and a glyph too far along in its font
-        // its drawn shape: neither is text a PDF can hold. The characters are said for them.
-        let drawn = |g: u32| g == 0 || u16::try_from(g).is_err();
+        // TagCraft: the characters of such glyphs are said for them.
         if font.is_some() && glyphs.iter().any(|(g, ..)| drawn(*g)) {
             let mut from = 0;
             for run in glyphs.chunk_by(|a, b| drawn(a.0) == drawn(b.0)) {
@@ -237,7 +257,9 @@ impl Exporter<'_> {
         }
     }
 
-    /// TagCraft: `glyphs` as shapes, with the characters they stand for said for them.
+    /// TagCraft: `glyphs` as shapes, with the characters they stand for said for them. Spaces go
+    /// with them, one for each: readers that take a PDF's text say the characters in place of text,
+    /// and pass over a shape that has none.
     fn drawn_glyphs(
         &mut self,
         s: &mut Surface,
@@ -259,6 +281,19 @@ impl Exporter<'_> {
         let id = para_tag.filter(|_| self.opts.tagged).map(|idx| (idx, s.start_tagged(ContentTag::Span(SpanTag::empty().with_actual_text(Some(&said))))));
         s.set_stroke(None);
         s.set_fill(Some(fill(style.color, style.alpha)));
+        let space = face.glyph_for(' ');
+        if let (true, Some(font), Some((_, x0, y)), 1..) = (self.opts.tagged, self.font(face), glyphs.first(), space) {
+            let upem = face.upem.max(1.0);
+            let spaces: Vec<KrillaGlyph> = glyphs
+                .iter()
+                .enumerate()
+                .map(|(k, (g, x, _))| {
+                    let wide = glyphs.get(k + 1).map_or((face.advance(*g) / upem) as f32, |next| (next.1 - x) / size);
+                    KrillaGlyph::new(glyph_id(space), wide, 0.0, 0.0, 0.0, k..k + 1, None)
+                })
+                .collect();
+            s.draw_glyphs(Point::from_xy(*x0, *y), &spaces, font, &" ".repeat(glyphs.len()), size, false);
+        }
         s.draw_path(&path);
         s.set_fill(None);
         if let Some((idx, id)) = id {

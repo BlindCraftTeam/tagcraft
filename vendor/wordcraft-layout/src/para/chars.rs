@@ -344,6 +344,12 @@ pub(super) fn east_asian_font<'a>(doc: &'a Document, rc: &'a ResolvedChar) -> Op
 /// TagCraft: the face a run's East Asian text is drawn in, installed or in its place.
 pub(crate) fn east_asian_face(doc: &Document, rc: &ResolvedChar) -> Option<FaceRef> {
     let font = east_asian_font(doc, rc)?;
+    // a font with a twin of the same widths here is drawn in the twin
+    let own = wordcraft_fonts::word::resolve(font, rc.bold, rc.italic);
+    if own.substituted && wordcraft_fonts::word::metric_compatible(font, &own.face.family) {
+        crate::substituted::drawn_instead(font, own.face);
+        return Some(own.face);
+    }
     Some(east_asian_substitute_face(doc, font, &rc.font).unwrap_or_else(|| wordcraft_fonts::word::resolve(font, rc.bold, rc.italic).face))
 }
 

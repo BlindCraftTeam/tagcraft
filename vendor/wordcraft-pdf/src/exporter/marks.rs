@@ -262,7 +262,8 @@ impl Exporter<'_> {
     pub(super) fn text_run(&mut self, s: &mut Surface, d: &Draw, idx: usize, turn: Option<super::draw::TextFrame<'_>>, lang: Option<&str>) {
         if self.opts.tagged && self.opts.links && matches!(d, Draw::Glyphs { link: Some(_), .. }) {
             self.last_link = None;
-            let id = s.start_tagged(ContentTag::Span(SpanTag::empty().with_lang(lang)));
+            let boxes = super::text::said_for_drawn(d);
+            let id = s.start_tagged(ContentTag::Span(SpanTag::empty().with_lang(lang).with_actual_text(boxes.as_deref())));
             self.draw_glyphs_item(s, d, None, turn);
             s.end_tagged();
             self.attach_para_link(idx, id);

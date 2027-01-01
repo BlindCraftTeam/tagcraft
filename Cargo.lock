@@ -4686,6 +4686,7 @@ dependencies = [
  "resvg",
  "rfd",
  "serde_json",
+ "unicode-script",
  "ureq",
  "windows-sys 0.61.2",
  "wordcraft-doc",

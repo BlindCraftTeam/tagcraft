@@ -270,7 +270,9 @@ and links. TagCraft's changes:
   computer lacks (`ReplacedFont` in `export.rs`): the font drawn instead, whether the two measure
   alike (also in charts, diagrams, pictures, watermarks and equations:
   `drawn_instead` in the layout's `src/substituted.rs`), and the publisher's page for a font given away, all from WordCraft's layout and font
-  library.
+  library. With them come the characters no font here has (the layout's `missing_glyphs`). Those are
+  drawn as boxes with their text in `/ActualText` and a space for each under it (`drawn_glyphs` in
+  `src/exporter/text.rs`), since readers pass over a shape that has no text.
 - Upstream's test files (`src/tests.rs`, `src/fill_alpha_tests.rs`) are not here; the tests in the
   changed files are.
 

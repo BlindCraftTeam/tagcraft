@@ -32,6 +32,8 @@ craft-doc-binary = { path = "vendor/craft-doc-binary" }
 resvg = { version = "0.51", default-features = false, features = ["svgz", "text", "raster-images"] }
 wordcraft-fonts = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7" }
 log = "0.4"
+# The scripts of characters no font here has, by name.
+unicode-script = "0.5"
 craft-mime = { git = "https://github.com/storytold/craft-libs", rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4" }
 wordcraft-formats = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7" }
 
