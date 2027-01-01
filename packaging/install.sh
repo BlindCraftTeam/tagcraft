@@ -84,4 +84,4 @@ command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1 || true
 echo "Installed: $dest"
 echo "Manual with screenshots: $docs/MANUAL.html (in the app: ? > User Manual)"
 echo "For AI assistants (MCP): $dest --mcp   e.g.  claude mcp add tagcraft -- $dest --mcp   (see $docs/MCP.md)"
-echo "Start it from your application menu (TagCraft), right-click a PDF > Open With > TagCraft, or run: $dest file.pdf"
+echo "Start it from your application menu (TagCraft), right-click a PDF or a Word file > Open With > TagCraft, or run: $dest file.pdf"

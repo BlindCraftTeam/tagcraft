@@ -138,6 +138,9 @@ pub const NOTHING_TO_TAG: &str = "Nothing that can be tagged was found.";
 pub struct PdfDoc {
     pub doc: Document,
     pub path: Option<PathBuf>,
+    /// The Word file this PDF was made from, while the PDF has no file of its own yet: it gives
+    /// the document its name and the place Save offers.
+    pub made_from: Option<PathBuf>,
     pub bytes: Arc<Vec<u8>>,
     pub pages: Vec<ObjectId>,
     pub page_index: HashMap<ObjectId, usize>,
@@ -161,6 +164,7 @@ impl PdfDoc {
         let mut d = PdfDoc {
             doc,
             path,
+            made_from: None,
             bytes: Arc::new(bytes),
             pages: vec![],
             page_index: HashMap::new(),
@@ -180,7 +184,13 @@ impl PdfDoc {
     }
 
     pub fn title_for_window(&self) -> String {
-        self.path.as_ref().map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()).unwrap_or_else(|| "Sample document".into())
+        let name = |p: &PathBuf| p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        self.path.as_ref().map(name).or_else(|| self.save_as_offer().as_ref().map(name)).unwrap_or_else(|| "Sample document".into())
+    }
+
+    /// Where Save offers to put a PDF made from a Word file: beside the Word file, under its name.
+    pub fn save_as_offer(&self) -> Option<PathBuf> {
+        self.made_from.as_ref().map(|w| w.with_extension("pdf"))
     }
 
     pub fn refresh_pages(&mut self) {
@@ -345,10 +355,9 @@ impl PdfDoc {
             if let Kid::Mcr { mcid, pg, stm, .. } = k {
                 if let Some(pi) = self.page_of_mcr(node, *pg) {
                     let t = self.content[pi].text_of((*stm, *mcid));
-                    if !s.is_empty() && !s.ends_with(char::is_whitespace) && !t.starts_with(char::is_whitespace) && !t.is_empty() {
-                        s.push(' ');
+                    if !t.is_empty() {
+                        content::join(&mut s, &t, true);
                     }
-                    s.push_str(&t);
                 }
             }
         }
@@ -383,10 +392,9 @@ impl PdfDoc {
                 Kid::Mcr { mcid, pg, stm, .. } => {
                     if let Some(pi) = self.page_of_mcr(n, *pg) {
                         let t = self.content[pi].text_of((*stm, *mcid));
-                        if !t.starts_with(char::is_whitespace) {
-                            sep(s);
+                        if !t.is_empty() {
+                            content::join(s, &t, true);
                         }
-                        s.push_str(&t);
                     }
                 }
                 _ => {}
@@ -884,15 +892,22 @@ impl PdfDoc {
     /// it stands among blocks (in a Document, Sect, Div…), and for a Figure or Formula its
     /// bounding box when it is on one page.
     pub(crate) fn lay_out(&mut self, id: ObjectId) {
-        let boxes = self.element_boxes(id);
-        let pictured = self.tree.nodes.get(&id).is_some_and(|n| matches!(n.role(), "Figure" | "Formula"));
-        if pictured && boxes.len() == 1 {
-            let b = boxes.values().next().copied().unwrap();
-            self.set_attr_inner(id, "Layout", "BBox", Some(Object::Array(b.iter().map(|v| Object::Real(*v as f32)).collect())));
-        }
-        let parent = self.tree.nodes.get(&id).and_then(|n| n.parent).and_then(|p| self.tree.nodes.get(&p)).map(|p| p.role().to_string());
-        if parent.is_some_and(|r| crate::checks::GROUPING_TYPES.contains(&r.as_str())) {
-            self.set_attr_inner(id, "Layout", "Placement", Some(name_obj("Block")));
+        self.lay_out_all(&[id]);
+    }
+
+    /// [`Self::lay_out`] for several elements at once.
+    pub(crate) fn lay_out_all(&mut self, ids: &[ObjectId]) {
+        for &id in ids {
+            let boxes = self.element_boxes(id);
+            let pictured = self.tree.nodes.get(&id).is_some_and(|n| matches!(n.role(), "Figure" | "Formula"));
+            if pictured && boxes.len() == 1 {
+                let b = boxes.values().next().copied().unwrap();
+                self.set_attr_inner(id, "Layout", "BBox", Some(Object::Array(b.iter().map(|v| Object::Real(*v as f32)).collect())));
+            }
+            let parent = self.tree.nodes.get(&id).and_then(|n| n.parent).and_then(|p| self.tree.nodes.get(&p)).map(|p| p.role().to_string());
+            if parent.is_some_and(|r| crate::checks::GROUPING_TYPES.contains(&r.as_str())) {
+                self.set_attr_inner(id, "Layout", "Placement", Some(name_obj("Block")));
+            }
         }
         self.refresh_tree();
     }
@@ -1754,6 +1769,7 @@ impl PdfDoc {
             }
         })?;
         self.path = Some(path);
+        self.made_from = None;
         self.bytes = Arc::new(buf);
         self.dirty = false;
         self.structure_changed = false;

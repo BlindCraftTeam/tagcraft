@@ -74,7 +74,7 @@ In `claude_desktop_config.json`, write the path with double backslashes
 
 | Tool | What it does |
 |---|---|
-| `open_pdf` | Open a PDF (one at a time). |
+| `open_pdf` | Open a PDF (one at a time), or a Word file (.docx, .doc, .rtf and Word's other kinds), which opens as the tagged PDF made from it; `password` opens a Word file protected with one. The answer names the fonts of the Word file that are not on the computer, with the font drawn instead. |
 | `document_info` | Pages, title, language, PDF/UA identifier, tagged flag, number of tags, unsaved changes, the pages that look scanned, and the form: how many fields, how many have no name or no tag, and whether it has an XFA part. |
 | `list_content` | The page content as the Content list in the window shows it: each line of text, picture, drawing (a chart or diagram, with the words in it), form field and blank to fill in, with an id like `3:12`, its tag or "untagged", how it looks and where it is, and what untagged content looks like it should be ("looks like heading 1 (larger text)"). It can show one page, only untagged content, artifacts or form fields, and read two-column pages column by column. |
 | `tag_content` | Tag content from `list_content` as one new tag (P, H1, Figure…), a list, or an artifact, placed in reading order. It can take the suggestion, give a Figure its alternative text, tag lines as a table (rows and cells, the first row column headers), and mark a running header or footer as an artifact on every page at once. It answers with what is left untagged on the page and the next untagged entry. |
@@ -92,7 +92,7 @@ In `claude_desktop_config.json`, write the path with double backslashes
 | `list_fonts`, `set_unicode_mapping` | See and correct what a font's characters read as. |
 | `find_fonts`, `embed_fonts` | The fonts used without being embedded, whether each is installed, and the installed fonts that could stand in for it, best fit first; then embed the font itself, or one the user chooses in its place. |
 | `undo` | Undo the last change. |
-| `save_pdf` | Save (to the same file, or to a new path). |
+| `save_pdf` | Save (to the same file, or to a new path). A PDF made from a Word file has no file yet and needs a path. |
 
 Changes stay in memory until `save_pdf`. Ask the assistant to save under a new name the first
 time, so your original stays untouched.

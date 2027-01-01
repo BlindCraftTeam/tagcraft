@@ -30,6 +30,14 @@
   <provides>
     <binary>tagcraft</binary>
     <mediatype>application/pdf</mediatype>
+    <mediatype>application/vnd.openxmlformats-officedocument.wordprocessingml.document</mediatype>
+    <mediatype>application/vnd.ms-word.document.macroEnabled.12</mediatype>
+    <mediatype>application/vnd.openxmlformats-officedocument.wordprocessingml.template</mediatype>
+    <mediatype>application/vnd.ms-word.template.macroEnabled.12</mediatype>
+    <mediatype>application/msword</mediatype>
+    <mediatype>application/msword-template</mediatype>
+    <mediatype>application/rtf</mediatype>
+    <mediatype>text/rtf</mediatype>
   </provides>
   <categories>
     <category>Office</category>

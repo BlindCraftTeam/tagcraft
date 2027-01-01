@@ -37,6 +37,8 @@ pub struct Item {
     pub strings: usize,
     /// Text rendering mode (Tr): 0 fill, 1 stroke, 2 fill and stroke, 3 invisible, 4-7 clip.
     pub render_mode: u8,
+    /// Painted fully see-through: the words of letters that are drawn as shapes.
+    pub clear: bool,
     /// In a font of the parts of large signs (TeX's cmex: a tall bracket is drawn in pieces),
     /// whose codes aren't the characters they look like.
     pub sign_part: bool,
@@ -97,12 +99,7 @@ impl PageContent {
                 if it.text.is_empty() {
                     continue;
                 }
-                if let Some(p) = prev {
-                    if needs_space(p, it) && !s.ends_with(char::is_whitespace) && !it.text.starts_with(char::is_whitespace) {
-                        s.push(' ');
-                    }
-                }
-                s.push_str(&it.text);
+                join(&mut s, &it.text, prev.is_some_and(|p| needs_space(p, it)));
                 prev = Some(it);
             }
         }
@@ -116,6 +113,17 @@ impl PageContent {
         }
         r
     }
+}
+
+/// Adds `next` to the text before it, after a space when it stands `apart` from it. A soft hyphen
+/// at the end of a line only shows where a word was broken: the word goes on with no space.
+pub(crate) fn join(s: &mut String, next: &str, apart: bool) {
+    if s.ends_with('\u{AD}') && next.starts_with(char::is_alphanumeric) {
+        s.pop();
+    } else if apart && !next.starts_with('\u{AD}') && !s.is_empty() && !s.ends_with(char::is_whitespace) && !next.starts_with(char::is_whitespace) {
+        s.push(' ');
+    }
+    s.push_str(next);
 }
 
 /// Whether two text runs read as separate words: on another line, or with a visible gap.
@@ -477,6 +485,21 @@ struct GState {
     stroke: [f32; 3],
     /// text rendering mode (part of the graphics state, saved by q/Q)
     tr: u8,
+    /// what is filled is fully see-through
+    clear: bool,
+    /// what shows at most: the box round the clipping path
+    clip: Option<[f64; 4]>,
+}
+
+impl GState {
+    /// Where a picture shows: the unit square, or as much of it as isn't clipped.
+    fn shown(&self) -> [f64; 4] {
+        let b = bbox_pts(&self.ctm, &[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]);
+        let Some(c) = self.clip else { return b };
+        let cut = [b[0].max(c[0]), b[1].max(c[1]), b[2].min(c[2]), b[3].min(c[3])];
+        // One clipped away altogether keeps its place.
+        if cut[0] < cut[2] && cut[1] < cut[3] { cut } else { b }
+    }
 }
 
 struct Marked {
@@ -606,7 +629,7 @@ impl<'a> Interp<'a> {
         let mcid = self.current_mcid(stm);
         let idx = self.out.items.len();
         let (ops, form) = if self.depth == 0 { (Some(ops), None) } else { (None, self.top_do) };
-        self.out.items.push(Item { kind, bbox, text, mcid, in_artifact: self.in_artifact(), fill, font_size: fs, lang: self.lang(), bold, ops, form, strings: 1, render_mode: 0, sign_part: false, shape: Shape::Ruled });
+        self.out.items.push(Item { kind, bbox, text, mcid, in_artifact: self.in_artifact(), fill, font_size: fs, lang: self.lang(), bold, ops, form, strings: 1, render_mode: 0, clear: false, sign_part: false, shape: Shape::Ruled });
         if let Some(k) = mcid {
             self.out.by_mcid.entry(k).or_default().push(idx);
         }
@@ -635,7 +658,7 @@ impl<'a> Interp<'a> {
 
     fn run(&mut self, ops: &[Operation], res: &Dictionary, base: M, stm: Option<ObjectId>) {
         let doc = self.doc;
-        let mut gs = GState { ctm: base, fill: [0.0; 3], stroke: [0.0; 3], tr: 0 };
+        let mut gs = GState { ctm: base, fill: [0.0; 3], stroke: [0.0; 3], tr: 0, clear: false, clip: None };
         let mut gstack: Vec<GState> = vec![];
         // text state
         let (mut tm, mut tlm) = (ID, ID);
@@ -643,6 +666,8 @@ impl<'a> Interp<'a> {
         let mut font = FontInfo { default_w: 500.0, ..Default::default() };
         let mut path: Vec<(f64, f64)> = vec![];
         let mut path_start: usize = 0;
+        // the path becomes the clipping path once it is painted
+        let mut clips = false;
         // the path's straight pieces and boxes, and where it is
         let (mut lines, mut curves, mut boxes): (Vec<[f64; 4]>, Vec<[f64; 4]>, Vec<[f64; 4]>) = (vec![], vec![], vec![]);
         let (mut from, mut at) = ((0.0, 0.0), (0.0, 0.0));
@@ -653,7 +678,13 @@ impl<'a> Interp<'a> {
                 path_start = oi;
             }
             let a = &op.operands;
+            if std::mem::take(&mut clips) && !path.is_empty() {
+                let [x0, y0, x1, y1] = path.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]);
+                let c = bbox_pts(&gs.ctm, &[(x0, y0), (x1, y0), (x0, y1), (x1, y1)]);
+                gs.clip = Some(gs.clip.map_or(c, |b| [b[0].max(c[0]), b[1].max(c[1]), b[2].min(c[2]), b[3].min(c[3])]));
+            }
             match op.operator.as_str() {
+                "W" | "W*" => clips = true,
                 "q" => gstack.push(gs.clone()),
                 "Q" => {
                     if let Some(g) = gstack.pop() {
@@ -808,8 +839,15 @@ impl<'a> Interp<'a> {
                         if last.kind == Kind::Text {
                             last.strings = nstr.max(1);
                             last.render_mode = gs.tr;
+                            last.clear = gs.clear;
                             last.sign_part = font.sign_parts;
                         }
+                    }
+                }
+                "gs" => {
+                    let state = a.first().and_then(|o| o.as_name().ok()).and_then(|name| get_dict(doc, get_dict(doc, res, b"ExtGState")?, name));
+                    if let Some(opacity) = state.and_then(|s| get_num(doc, s, b"ca")) {
+                        gs.clear = opacity <= 0.0;
                     }
                 }
                 "m" | "l" if a.len() == 2 => {
@@ -878,8 +916,7 @@ impl<'a> Interp<'a> {
                     self.push_item(Kind::Shading, bbox, String::new(), gs.fill, 0.0, stm, (oi, oi));
                 }
                 "BI" => {
-                    let bbox = bbox_pts(&gs.ctm, &[(0.0, 0.0), (1.0, 1.0)]);
-                    self.push_item(Kind::Image, bbox, String::new(), gs.fill, 0.0, stm, (oi, oi));
+                    self.push_item(Kind::Image, gs.shown(), String::new(), gs.fill, 0.0, stm, (oi, oi));
                 }
                 "Do" if a.len() == 1 => {
                     let Some(nm) = name_of(&a[0]) else { continue };
@@ -888,8 +925,7 @@ impl<'a> Interp<'a> {
                     let Some(Object::Stream(s)) = xo.get(nm.as_bytes()).ok().map(|o| deref(doc, o)) else { continue };
                     let sub = get_name(doc, &s.dict, b"Subtype").unwrap_or_default();
                     if sub == "Image" {
-                        let bbox = bbox_pts(&gs.ctm, &[(0.0, 0.0), (1.0, 1.0)]);
-                        self.push_item(Kind::Image, bbox, String::new(), gs.fill, 0.0, stm, (oi, oi));
+                        self.push_item(Kind::Image, gs.shown(), String::new(), gs.fill, 0.0, stm, (oi, oi));
                     } else if sub == "Form" && self.depth < 8 {
                         let m = match get(doc, &s.dict, b"Matrix") {
                             Some(Object::Array(v)) if v.len() == 6 => {

@@ -202,7 +202,7 @@ fn next_untagged(l: &crate::contentlist::Listing, last: (usize, usize), by_colum
 fn tool_list() -> Value {
     let id_prop = json!({"type": "string", "description": "A tag's id as list_tags shows it, e.g. \"12 0\""});
     let mut list = vec![
-        json!({"name": "open_pdf", "description": "Open a PDF file (absolute path). Only one document is open at a time; opening another replaces it, unsaved changes are lost.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}),
+        json!({"name": "open_pdf", "description": "Open a PDF file, or a Word file (.docx, .docm, .dotx, .dotm, .doc, .dot, .rtf, .xml), which is made into a tagged PDF with no file of its own until save_pdf is given a path (absolute path); the answer names the Word file's fonts that are not on the computer, with the font drawn instead. Only one document is open at a time; opening another replaces it, unsaved changes are lost.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "password": {"type": "string", "description": "For a Word file protected with a password: the password that opens it."}}, "required": ["path"]}}),
         json!({"name": "document_info", "description": "Pages, title, language, PDF/UA identifier, tagged flag, number of tags, unsaved changes, and the pages that look scanned: scanned_pages (pictures, no text: run ocr) and hidden_text_layer_pages (only a scanner's untagged hidden text).", "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "check", "description": "Run the accessibility checker (PDF/UA, WCAG, Quality) and list the problems with the tag id each one points at. Starts by naming pages that look scanned and need ocr.", "inputSchema": {"type": "object", "properties": {"sets": {"type": "array", "items": {"type": "string", "enum": ["pdfua", "wcag", "quality"]}, "description": "Which rule sets (default all)"}, "limit": {"type": "integer", "description": "Most problems listed (default 200)"}}}}),
         json!({"name": "list_tags", "description": "The tag tree in reading order: id, type (and the standard role it maps to), text, alternative text.", "inputSchema": {"type": "object", "properties": {"offset": {"type": "integer"}, "limit": {"type": "integer", "description": "Default 300"}}}}),
@@ -595,8 +595,25 @@ impl Server {
             "open_pdf" => {
                 let path = std::path::PathBuf::from(args["path"].as_str().ok_or("path is required")?);
                 let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
-                let d = PdfDoc::load(bytes, Some(path.clone()))?;
-                let msg = format!("Opened {} ({} pages, {} tags).", path.display(), d.pages.len(), d.tree.nodes.len());
+                let (d, msg) = if crate::word::is_word(&path) {
+                    // a Word file opens as the tagged PDF made from it
+                    let made = crate::word::make(&bytes, args["password"].as_str()).map_err(|e| match e {
+                        crate::word::WordError::Password => format!("{e} Give it as password."),
+                        _ => e.to_string(),
+                    })?;
+                    // parts that are other files, which fonts were replaced, and whether lines and pages can
+                    // differ from Word's
+                    let said: String = [made.files_message(), made.fonts_message()].into_iter().flatten().map(|m| format!("\n\n{m}")).collect();
+                    let mut d = PdfDoc::load(made.pdf, None)?;
+                    d.made_from = Some(path.clone());
+                    d.dirty = true;
+                    let msg = format!("Made a tagged PDF from {} ({}, {}). It has no file yet: give save_pdf a path.{said}", path.display(), crate::app::counted(d.pages.len(), "page"), crate::app::counted(d.tree.nodes.len(), "tag"));
+                    (d, msg)
+                } else {
+                    let d = PdfDoc::load(bytes, Some(path.clone()))?;
+                    let msg = format!("Opened {} ({}, {}).", path.display(), crate::app::counted(d.pages.len(), "page"), crate::app::counted(d.tree.nodes.len(), "tag"));
+                    (d, msg)
+                };
                 *self = Server { doc: Some(d), ..Default::default() };
                 Ok(msg)
             }
@@ -947,7 +964,7 @@ impl Server {
                     "protocolVersion": v,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "tagcraft", "title": "TagCraft PDF accessibility editor", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "Open a PDF with open_pdf, look at check and list_tags, fix it with the other tools, then save_pdf. Scanned pages (check and document_info name them) have no text until ocr reads them. To tag by hand or fix a form, list_content shows the page content with ids like \"3:12\" for tag_content, name_field and make_fields. Tag ids look like \"12 0\". Changes stay in memory until save_pdf."
+                    "instructions": "Open a PDF with open_pdf (a Word file opens as the tagged PDF made from it), look at check and list_tags, fix it with the other tools, then save_pdf. Scanned pages (check and document_info name them) have no text until ocr reads them. To tag by hand or fix a form, list_content shows the page content with ids like \"3:12\" for tag_content, name_field and make_fields. Tag ids look like \"12 0\". Changes stay in memory until save_pdf."
                 }))
             }
             "ping" => Ok(json!({})),
@@ -1014,6 +1031,36 @@ mod tests {
     fn call(s: &mut Server, id: i64, name: &str, args: Value) -> (String, bool) {
         let r = ask(s, json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}}));
         (r["result"]["content"][0]["text"].as_str().unwrap().to_string(), r["result"]["isError"].as_bool().unwrap())
+    }
+
+    #[test]
+    fn a_word_file_opens_as_the_tagged_pdf_made_from_it() {
+        let dir = std::env::temp_dir().join(format!("tagcraft-mcp-word-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (input, locked, output) = (dir.join("form.docx"), dir.join("locked.docx"), dir.join("form.pdf"));
+        let form = crate::word::tests::form();
+        std::fs::write(&input, &form).unwrap();
+        std::fs::write(&locked, wordcraft_docx::encrypt(&form, "open sesame").unwrap()).unwrap();
+        let mut s = Server::default();
+        let (t, err) = call(&mut s, 1, "open_pdf", json!({"path": input.to_str().unwrap()}));
+        assert!(!err && t.starts_with("Made a tagged PDF from ") && t.contains("(1 page, ") && t.contains("give save_pdf a path"), "{t}");
+        let (t, err) = call(&mut s, 2, "check", json!({}));
+        assert!(!err && t.contains("technically accessible"), "{t}");
+        // the PDF has no file yet: saving needs a path, and the Word file stays as it was
+        let (t, err) = call(&mut s, 3, "save_pdf", json!({}));
+        assert!(err && t.contains("give a path"), "{t}");
+        let (t, err) = call(&mut s, 4, "save_pdf", json!({"path": output.to_str().unwrap()}));
+        assert!(!err, "{t}");
+        assert!(std::fs::read(&output).unwrap().starts_with(b"%PDF-"));
+        assert_eq!(std::fs::read(&input).unwrap(), form);
+        // a protected file says what it needs, and opens with it
+        let (t, err) = call(&mut s, 5, "open_pdf", json!({"path": locked.to_str().unwrap()}));
+        assert!(err && t.contains("protected with a password") && t.contains("password"), "{t}");
+        let (t, err) = call(&mut s, 6, "open_pdf", json!({"path": locked.to_str().unwrap(), "password": "wrong"}));
+        assert!(err && t.contains("does not open"), "{t}");
+        let (t, err) = call(&mut s, 7, "open_pdf", json!({"path": locked.to_str().unwrap(), "password": "open sesame"}));
+        assert!(!err && t.starts_with("Made a tagged PDF from "), "{t}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

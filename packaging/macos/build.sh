@@ -28,6 +28,9 @@ cp third_party/tesseract-5.5.4/LICENSE "$res/licenses/tesseract-LICENSE.txt"
 cp third_party/leptonica-1.87.0/leptonica-license.txt "$res/licenses/leptonica-LICENSE.txt"
 cp assets/icons/LICENSE.txt "$res/licenses/phosphor-LICENSE.txt"
 cp assets/fonts/LICENSE.txt "$res/licenses/glyphless-font-LICENSE.txt"
+# WordCraft's code and the fonts and data it builds in (Word files; see vendor/README.md)
+mkdir -p "$res/licenses/wordcraft"
+cp vendor/wordcraft-licenses/*.txt "$res/licenses/wordcraft/"
 set_dir=build-mac/AppIcon.iconset
 mkdir -p "$set_dir"
 for n in 16 32 128 256 512; do

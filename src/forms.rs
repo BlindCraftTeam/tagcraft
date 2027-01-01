@@ -748,7 +748,7 @@ pub fn blank_words(b: &Blank, label: Option<&str>) -> String {
 
 /// A field name for T (the form's own name, not what is read): the label's letters and
 /// digits, made unique among the form's fields.
-fn field_t(d: &PdfDoc, label: &str) -> String {
+pub(crate) fn field_t(d: &PdfDoc, label: &str) -> String {
     let base: String = label.split_whitespace().take(4).collect::<Vec<_>>().join("_").chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
     let base = if base.is_empty() { "field".to_string() } else { base };
     let taken: std::collections::HashSet<String> = fields(d).into_iter().flatten().map(|f| f.name).collect();
@@ -760,7 +760,7 @@ fn field_t(d: &PdfDoc, label: &str) -> String {
 
 /// The form (AcroForm) of the document, made when there is none, with the fonts its fields
 /// use: Helvetica for text, ZapfDingbats for check marks.
-fn acroform(d: &mut PdfDoc) -> ObjectId {
+pub(crate) fn acroform(d: &mut PdfDoc) -> ObjectId {
     let root = d.doc.trailer.get(b"Root").ok().and_then(|r| r.as_reference().ok());
     if let Some(root) = root {
         if let Ok(cat) = d.doc.get_dictionary(root) {

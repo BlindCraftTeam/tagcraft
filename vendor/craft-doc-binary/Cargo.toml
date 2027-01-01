@@ -1,0 +1,24 @@
+[package]
+name = "craft-doc-binary"
+description = "Reader for the Word 97-2003 binary file format (.doc, [MS-DOC]) into the craft-wordmodel document model, with TagCraft's changes: form fields and languages are read (see vendor/README.md)"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+craft-cfb = { git = "https://github.com/storytold/craft-libs", rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4", version = "=0.1.0" }
+craft-codepage = { git = "https://github.com/storytold/craft-libs", rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4", version = "=0.1.0" }
+# TagCraft: tells the kinds of metafile pictures apart (already built in for the PDF writer).
+craft-metafile = { git = "https://github.com/storytold/craft-libs", rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4", version = "=0.1.0" }
+craft-offcrypto = { git = "https://github.com/storytold/craft-libs", rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4", version = "=0.1.0" }
+craft-wordmodel = { git = "https://github.com/storytold/craft-libs", rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4", version = "=0.1.0" }
+# TagCraft: decodes the East Asian text of Word 6.0/95 files (already built in for other parts).
+encoding_rs = "0.8"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
+log = "0.4"
+md4 = "0.11"
+miniz_oxide = "0.9"
+thiserror = "2"
+# TagCraft: the outlines of ready-made shapes.
+word-shapes = { path = "../word-shapes" }

@@ -17,6 +17,23 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 serde_json = "1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# Word files (.docx, .doc) made into a tagged PDF: WordCraft's readers, layout and PDF writer
+# (MIT or Apache-2.0, pinned to one revision).
+wordcraft-docx = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7" }
+wordcraft-docbin = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7" }
+# WordCraft's PDF writer with TagCraft's changes to its tagging (see vendor/README.md).
+wordcraft-pdf = { path = "vendor/wordcraft-pdf" }
+wordcraft-doc = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7" }
+# Its readers of the other kinds of file Word opens and saves: rich text, web pages and plain text.
+# For TagCraft's own reader of rich text: text in the code pages of Windows, and names of languages.
+encoding_rs = "0.8"
+craft-doc-binary = { path = "vendor/craft-doc-binary" }
+# SVG pictures of Word files, their letters in the fonts of the page layout (Apache-2.0 or MIT).
+resvg = { version = "0.51", default-features = false, features = ["svgz", "text", "raster-images"] }
+wordcraft-fonts = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7" }
+log = "0.4"
+craft-mime = { git = "https://github.com/storytold/craft-libs", rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4" }
+wordcraft-formats = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry"] }
@@ -40,3 +57,15 @@ accesskit_atspi_common = { path = "vendor/accesskit_atspi_common" }
 accesskit_macos = { path = "vendor/accesskit_macos" }
 accesskit_unix = { path = "vendor/accesskit_unix" }
 accesskit_windows = { path = "vendor/accesskit_windows" }
+# Krilla as WordCraft's PDF writer (craft-pdf) needs it, with a change of TagCraft's (see vendor/README.md).
+krilla = { path = "vendor/krilla" }
+
+# WordCraft's readers of .doc and .docx files and its page layout, with TagCraft's changes (see
+# vendor/README.md).
+[patch."https://github.com/storytold/craft-libs"]
+craft-doc-binary = { path = "vendor/craft-doc-binary" }
+craft-docx = { path = "vendor/craft-docx" }
+craft-metafile = { path = "vendor/craft-metafile" }
+
+[patch."https://github.com/storytold/wordcraft"]
+wordcraft-layout = { path = "vendor/wordcraft-layout" }

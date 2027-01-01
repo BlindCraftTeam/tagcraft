@@ -1,0 +1,47 @@
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="----=_NextPart_01"
+
+This document is a Single File Web Page.
+
+------=_NextPart_01
+Content-Location: file:///C:/1/notes.htm
+Content-Transfer-Encoding: 8bit
+Content-Type: text/html; charset="utf-8"
+
+<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word"><head><meta http-equiv=Content-Type content="text/html; charset=utf-8"><title>Notes</title><style><!--
+p.MsoNormal {margin:0in; font-size:11.0pt; font-family:"Calibri",sans-serif;}
+p.MsoHeader, p.MsoFooter, p.MsoFootnoteText {margin:0in; font-size:10.0pt; font-family:"Calibri",sans-serif;}
+@page WordSection1 {size:8.5in 11.0in; margin:1.0in 1.0in 1.0in 1.0in; mso-header-margin:.5in; mso-footer-margin:.5in; mso-title-page:yes; mso-header:url("notes_files/header.htm") h1; mso-footer:url("notes_files/header.htm") f1; mso-first-header:url("notes_files/header.htm") fh1;}
+div.WordSection1 {page:WordSection1;}
+@page WordSection2 {size:11.0in 8.5in; mso-page-orientation:landscape; margin:1.0in 1.0in 1.0in 1.0in; mso-header-margin:.5in; mso-footer-margin:.5in; mso-header:url("notes_files/header.htm") h1; mso-footer:url("notes_files/header.htm") f1;}
+div.WordSection2 {page:WordSection2;}
+--></style></head><body lang=EN-US>
+<div class=WordSection1>
+<p class=MsoNormal>First page wren<a style='mso-footnote-id:ftn1' href="#_ftn1" name="_ftnref1" title=""><span class=MsoFootnoteReference><span style='mso-special-character:footnote'><![if !supportFootnotes]><span class=MsoFootnoteReference>[1]</span><![endif]></span></span></a>.</p>
+<p class=MsoNormal style='margin-left:0.5in;text-indent:-.25in;mso-list:l0 level1 lfo1'><![if !supportLists]><span style='mso-list:Ignore'>1.<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp; </span></span><![endif]>Birds</p>
+<p class=MsoNormal style='margin-left:1.0in;text-indent:-.25in;mso-list:l0 level2 lfo1'><![if !supportLists]><span style='mso-list:Ignore'>1.1.<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp; </span></span><![endif]>Finch</p>
+<p class=MsoNormal style='margin-left:1.0in;text-indent:-.25in;mso-list:l0 level2 lfo1'><![if !supportLists]><span style='mso-list:Ignore'>1.2.<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp; </span></span><![endif]>Heron</p>
+<p class=MsoNormal style='margin-left:0.5in;text-indent:-.25in;mso-list:l0 level1 lfo1'><![if !supportLists]><span style='mso-list:Ignore'>2.<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp; </span></span><![endif]>Fish</p>
+<p class=MsoNormal>Between.</p>
+<p class=MsoNormal style='margin-left:0.5in;text-indent:-.25in;mso-list:l0 level1 lfo1'><![if !supportLists]><span style='mso-list:Ignore'>3.<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp; </span></span><![endif]>Trees</p>
+<p class=MsoNormal style='margin-left:1.0in;text-indent:-.25in;mso-list:l0 level2 lfo1'><![if !supportLists]><span style='mso-list:Ignore'>3.1.<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp; </span></span><![endif]>Oak</p>
+
+<p class=MsoNormal><br clear=all style='mso-special-character:line-break;page-break-before:always'></p>
+<p class=MsoNormal>Second page kite</p>
+</div>
+<b><span style='font-size:11.0pt'><br clear=all style='page-break-before:always;mso-break-type:section-break'></span></b>
+<div class=WordSection2><p class=MsoNormal>Wide page owl</p></div>
+<div style='mso-element:footnote-list'><![if !supportFootnotes]><br clear=all><hr align=left size=1 width="33%"><![endif]>
+<div style='mso-element:footnote' id=ftn1><p class=MsoFootnoteText><a style='mso-footnote-id:ftn1' href="#_ftnref1" name="_ftn1" title=""><span class=MsoFootnoteReference><span style='mso-special-character:footnote'><![if !supportFootnotes]><span class=MsoFootnoteReference>[1]</span><![endif]></span></span></a> Seen in May.</p></div></div>
+</body></html>
+
+------=_NextPart_01
+Content-Location: file:///C:/1/notes_files/header.htm
+Content-Transfer-Encoding: 8bit
+Content-Type: text/html; charset="utf-8"
+
+<html><head><meta http-equiv=Content-Type content="text/html; charset=utf-8"></head><body lang=EN-US><div style='mso-element:header' id=h1><p class=MsoHeader>Running head</p></div>
+<div style='mso-element:header' id=fh1><p class=MsoHeader>First head</p></div>
+<div style='mso-element:footer' id=f1><p class=MsoFooter>Page <!--[if supportFields]><span class=MsoPageNumber><span style='mso-element:field-begin'></span> PAGE <span style='mso-element:field-separator'></span></span><![endif]--><span class=MsoPageNumber>7</span><!--[if supportFields]><span class=MsoPageNumber><span style='mso-element:field-end'></span></span><![endif]--> of <!--[if supportFields]><span class=MsoPageNumber><span style='mso-element:field-begin'></span> NUMPAGES <span style='mso-element:field-separator'></span></span><![endif]--><span class=MsoPageNumber>9</span><!--[if supportFields]><span class=MsoPageNumber><span style='mso-element:field-end'></span></span><![endif]--></p></div></body></html>
+
+------=_NextPart_01--

@@ -1,0 +1,29 @@
+[package]
+name = "wordcraft-layout"
+version = "0.22.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "WordCraft layout: shaping, line breaking, tabs, lists, tables, pagination, headers/footers, with TagCraft's changes (see vendor/README.md)"
+
+[dependencies]
+wordcraft-geom = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7", features = ["image"] }
+wordcraft-doc = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7" }
+wordcraft-fonts = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7" }
+wordcraft-proof = { package = "craft-proof", git = "https://github.com/storytold/craft-libs", rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4", version = "=0.1.0" }
+craft-metafile = { git = "https://github.com/storytold/craft-libs", rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4", version = "=0.1.0" }
+kurbo = { version = "0.13", features = ["serde"] }
+unicode-bidi = "0.3"
+unicode-linebreak = "0.1"
+unicode-segmentation = "1"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+image = { version = "0.25", default-features = false }
+log = "0.4"
+# TagCraft: the outlines of ready-made shapes.
+word-shapes = { path = "../word-shapes" }
+# TagCraft: a font's own measures, which a line's height comes from.
+skrifa = "0.47"
+
+[dev-dependencies]
+wordcraft-doc = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7", features = ["test-support"] }
+wordcraft-fonts = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7", features = ["test-support"] }

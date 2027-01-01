@@ -24,6 +24,9 @@ crlf third_party/tesseract-5.5.4/LICENSE "$stage/licenses/tesseract-LICENSE.txt"
 crlf third_party/leptonica-1.87.0/leptonica-license.txt "$stage/licenses/leptonica-LICENSE.txt"
 crlf assets/icons/LICENSE.txt "$stage/licenses/phosphor-LICENSE.txt"
 crlf assets/fonts/LICENSE.txt "$stage/licenses/glyphless-font-LICENSE.txt"
+# WordCraft's code and the fonts and data it builds in (Word files; see vendor/README.md)
+mkdir -p "$stage/licenses/wordcraft"
+for f in vendor/wordcraft-licenses/*.txt; do crlf "$f" "$stage/licenses/wordcraft/$(basename "$f")"; done
 crlf packaging/windows/README.txt "$stage/README.txt"
 
 # Windows programs (7z, makensis) get Windows paths in Git Bash

@@ -795,7 +795,9 @@ pub(crate) fn links_into_tags(d: &mut PdfDoc) -> (usize, usize, usize) {
                     let size = b.font_size.max(it.font_size).max(1.0);
                     (it.bbox[0] - b.bbox[2]).abs() < 0.12 * size && (it.bbox[1] - b.bbox[1]).abs() < 0.5 * size && !b.text.ends_with(char::is_whitespace) && !it.text.starts_with(char::is_whitespace)
                 });
-                if before.is_some() && !joined {
+                if words.ends_with('\u{AD}') {
+                    words.pop(); // the hyphen of a word broken at the line's end
+                } else if before.is_some() && !joined {
                     words.push(' ');
                 }
                 before = Some(it);

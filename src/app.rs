@@ -35,6 +35,13 @@ It is built with these open-source parts, each under its own licence:\n\
 - lopdf (reading and writing PDF files): MIT\n\
 - hayro (drawing PDF pages, standard font widths): Apache-2.0 or MIT\n\
 - read-fonts (reading installed fonts for Embed Fonts): MIT or Apache-2.0\n\
+- WordCraft and its craft-libs libraries (reading Word files, laying out their pages, writing the PDF), copyright ArtCraft Team and the WordCraft contributors, with Krilla (writing PDF): MIT or Apache-2.0\n\
+- Hyphenation lists for Word files: English (Moby Hyphenator II, Grady Ward), public domain; German (Deutschsprachige Trennmustermannschaft), Italian (Claudio Beccari) and Polish (Hanna Kołodziejska, Bogusław Jackowski, Marek Ryćko), MIT; Portuguese (Pedro J. de Rezende, J. Joao Dias Almeida, Leonardo Araujo, Aline Benevides), BSD 3-clause\n\
+- TeX hyphenation patterns (hyphenation.org) for 35 more languages, by their authors: MIT, LPPL, BSD-style and free notices; Hungarian (Bence Nagy), MPL 1.1\n\
+- Carlito (Łukasz Dziedzic), for Word files set in Calibri on a computer without it: SIL Open Font License 1.1\n\
+- Caladea (Huerta Tipográfica), the same for Cambria: Apache-2.0\n\
+- resvg, usvg and tiny-skia (drawing the SVG pictures of Word files): MIT or Apache-2.0, BSD 3-clause\n\
+- Source Sans 3, Source Serif 4, Inter and JetBrains Mono (fonts built in with WordCraft, for text whose own font this computer lacks): SIL Open Font License 1.1\n\
 - Phosphor Icons (toolbar icons): MIT\n\
 - Tesseract OCR 5.5.4, built in, with its English language file and GlyphLessFont: Apache-2.0\n\
 - Leptonica 1.87.0 (image library used by Tesseract): BSD 2-clause\n\
@@ -49,6 +56,16 @@ enum Zoom {
     FitPage,
     FitWidth,
 }
+
+/// A Word file being made into a tagged PDF in the background.
+struct WordJob {
+    path: PathBuf,
+    rx: std::sync::mpsc::Receiver<Result<crate::word::Made, crate::word::WordError>>,
+}
+
+/// How long opening a Word file waits for the PDF before it shows that it is working: a short
+/// file opens with no progress window.
+const WORD_AT_ONCE: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// OCR running in the background: what it reads and how far it got.
 struct OcrJob {
@@ -127,6 +144,8 @@ enum Dialog {
     EmbedFonts { needs: Vec<crate::fontembed::Need>, choices: crate::fontembed::Choices, sel: usize, search: String, offered: Vec<(usize, String)>, offered_for: Option<(usize, String)> },
     /// Alternative text for a Figure just tagged.
     AltText { id: ObjectId, text: String },
+    /// The password of a Word file being opened, and whether one was tried that did not open it.
+    WordPassword { path: PathBuf, password: String, wrong: bool },
     /// A form field's name for screen readers, and whether it is required (the Content list
     /// entry's key).
     Field { key: (usize, usize), name: String, required: bool },
@@ -177,6 +196,11 @@ enum Row {
     Marked(ObjectId, usize, usize),
     /// a page object inside a marked-content section: (tag, kid index, object number, depth)
     Item(ObjectId, usize, usize, usize),
+}
+
+/// "1 page", "2 pages".
+pub(crate) fn counted(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 pub struct App {
@@ -236,6 +260,7 @@ pub struct App {
     tag_tool: bool,
     /// a running OCR job and a language download
     ocr_job: Option<OcrJob>,
+    word_job: Option<WordJob>,
     ocr_dl: Option<(String, std::sync::mpsc::Receiver<Result<PathBuf, String>>)>,
     /// the File menu is open
     file_menu: bool,
@@ -530,7 +555,7 @@ impl App {
             report_rev: 0,
             check_opts: checks::Options::default(),
             cycle: HashMap::new(),
-            status: "Open a PDF document to begin.".into(),
+            status: "Open a PDF or Word document to begin.".into(),
             dialog: None,
             props: PropBuf::default(),
             settings: SettingsBuf::default(),
@@ -542,6 +567,7 @@ impl App {
             hover_elem: None,
             tag_tool: false,
             ocr_job: None,
+            word_job: None,
             ocr_dl: None,
             file_menu: false,
             help_menu: false,
@@ -758,7 +784,7 @@ impl App {
                 self.page_box = "1".into();
                 self.selected.clear();
                 self.expanded = d.tree.roots.iter().copied().collect();
-                self.set_status(format!("Opened {} ({} pages, {} tags).", d.title_for_window(), d.pages.len(), d.tree.nodes.len()));
+                self.set_status(format!("Opened {} ({}, {}).", d.title_for_window(), counted(d.pages.len(), "page"), counted(d.tree.nodes.len(), "tag")));
                 self.doc = Some(d);
                 self.settings.loaded = false;
                 self.rolemap_rows = None;
@@ -772,10 +798,132 @@ impl App {
     }
 
     fn open_path(&mut self, p: PathBuf) {
+        if crate::word::is_word(&p) {
+            if let Some(d) = self.open_word(p, None) {
+                self.dialog = Some(d);
+            }
+            return;
+        }
         match std::fs::read(&p) {
             Ok(b) => self.load_bytes(b, Some(p)),
             Err(e) => self.dialog = Some(Dialog::Message { title: "Error".into(), text: format!("The file could not be read.\n\n{e}") }),
         }
+    }
+
+    /// Opens a Word file as the tagged PDF made from it: a document with no file of its own yet,
+    /// that Save offers to put beside the Word file. The PDF is made in the background, so the
+    /// window stays alive and says that it is working on a long file (see `word_poll`). Gives
+    /// the dialog to show when there is one at once: the one that asks for the file's password,
+    /// what went wrong, or the fonts that had to be replaced.
+    fn open_word(&mut self, p: PathBuf, password: Option<String>) -> Option<Dialog> {
+        let error = |text: String| Some(Dialog::Message { title: "Error".into(), text });
+        let bytes = match std::fs::read(&p) {
+            Ok(b) => b,
+            Err(e) => return error(format!("The file could not be read.\n\n{e}")),
+        };
+        // known from the file's first bytes: asked before any work is done
+        if password.is_none() && crate::word::needs_password(&bytes) {
+            return Some(Dialog::WordPassword { path: p, password: String::new(), wrong: false });
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::word::make(&bytes, password.as_deref()));
+        });
+        // a picture of the window (--screenshot) waits for the PDF, so it always shows it
+        let first = if self.screenshot.is_some() { rx.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected) } else { rx.recv_timeout(WORD_AT_ONCE) };
+        match first {
+            Ok(made) => self.word_made(p, made),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                self.set_status(format!("Making a tagged PDF from {}…", file_name(&p)));
+                self.word_job = Some(WordJob { path: p, rx });
+                None
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => error(WORD_FAILED.into()),
+        }
+    }
+
+    /// Follows a Word file being made into a PDF: a progress window with Cancel, then the PDF.
+    fn word_poll(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.word_job else { return };
+        match job.rx.try_recv() {
+            Ok(made) => {
+                let job = self.word_job.take().unwrap();
+                if let Some(d) = self.word_made(job.path, made) {
+                    self.dialog = Some(d);
+                }
+            }
+            // the work stopped without an answer
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.word_job = None;
+                self.dialog = Some(Dialog::Message { title: "Error".into(), text: WORD_FAILED.into() });
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                let name = file_name(&job.path);
+                let mut cancel = false;
+                // a modal dialog while the PDF is made, with focus on Cancel
+                let pid = egui::Id::unique("tagcraft-word-progress");
+                egui::Modal::new(pid).area(egui::Modal::default_area(pid).accessible_name("Opening Word file")).show(ctx, |ui| {
+                    dialog_heading(ui, "Opening Word file");
+                    ui.label(format!("Making a tagged PDF from {name}…"));
+                    let c = ui.button("Cancel");
+                    if !c.has_focus() {
+                        c.request_focus();
+                    }
+                    cancel = c.clicked();
+                });
+                if cancel {
+                    // the work goes on unseen until it ends; its PDF is dropped
+                    self.word_job = None;
+                    self.set_status(format!("Stopped: {name} was not opened."));
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+
+    /// The PDF made from a Word file, opened; or the dialog that says why there is none.
+    fn word_made(&mut self, p: PathBuf, made: Result<crate::word::Made, crate::word::WordError>) -> Option<Dialog> {
+        use crate::word::WordError;
+        let error = |text: String| Some(Dialog::Message { title: "Error".into(), text });
+        let made = match made {
+            Ok(made) => made,
+            Err(WordError::Password) => return Some(Dialog::WordPassword { path: p, password: String::new(), wrong: false }),
+            Err(WordError::WrongPassword) => {
+                // said at once, and the dialog that asks again is titled "Wrong password"
+                self.set_status("That password did not open the file.");
+                return Some(Dialog::WordPassword { path: p, password: String::new(), wrong: true });
+            }
+            Err(WordError::Other(e)) => return error(format!("{WORD_FAILED}\n\n{e}")),
+        };
+        // Fonts of other widths change the lines and pages: said in a message of its own. Fonts of
+        // the same widths only look a little different: said in the status bar.
+        // So are the parts of a master document, which are files of their own.
+        let fonts = made.fonts_message().filter(|_| made.lines_may_differ());
+        let notice = match (made.files_message(), fonts) {
+            (Some(files), Some(fonts)) => Some(("Parts in other files, and fonts not on this computer", format!("{files}\n\n{fonts}"))),
+            (Some(files), None) => Some(("Parts in other files", files)),
+            (None, fonts) => fonts.map(|text| ("Fonts not on this computer", text)),
+        };
+        let fonts_line = if made.lines_may_differ() { None } else { made.fonts_line() };
+        let before = self.doc_gen;
+        self.load_bytes(made.pdf, None);
+        if self.doc_gen == before {
+            // the PDF did not open: load_bytes has said why
+            return self.dialog.take();
+        }
+        if let Some(d) = self.doc.as_mut() {
+            let from = file_name(&p);
+            // the PDF is new and saved nowhere: closing it asks first
+            d.made_from = Some(p);
+            d.dirty = true;
+            let mut made = format!("Made a tagged PDF from {from} ({}, {}). It is not saved yet: Save puts it beside the Word file.", counted(d.pages.len(), "page"), counted(d.tree.nodes.len(), "tag"));
+            if let Some(line) = fonts_line {
+                made.push(' ');
+                made.push_str(&line);
+            }
+            self.set_status(made);
+        }
+        notice.map(|(title, text)| Dialog::Message { title: title.into(), text })
     }
 
     fn guarded(&mut self, then: After) {
@@ -789,7 +937,7 @@ impl App {
     fn do_after(&mut self, then: After) {
         match then {
             After::Open => {
-                if let Some(p) = rfd::FileDialog::new().set_title("Open PDF file").add_filter("PDF documents", &["pdf", "PDF"]).pick_file() {
+                if let Some(p) = rfd::FileDialog::new().set_title("Open PDF or Word file").add_filter("PDF and Word documents", &open_endings()).add_filter("PDF documents", &["pdf", "PDF"]).pick_file() {
                     self.open_path(p);
                 }
             }
@@ -817,6 +965,14 @@ impl App {
                     dlg = dlg.set_directory(dir);
                 }
                 if let Some(f) = p.file_name() {
+                    dlg = dlg.set_file_name(f.to_string_lossy());
+                }
+            } else if let Some(offer) = d.save_as_offer() {
+                // a PDF made from a Word file: beside the Word file, under its name
+                if let Some(dir) = offer.parent() {
+                    dlg = dlg.set_directory(dir);
+                }
+                if let Some(f) = offer.file_name() {
                     dlg = dlg.set_file_name(f.to_string_lossy());
                 }
             } else {
@@ -1077,7 +1233,8 @@ impl App {
                 pages && i.consume_key(Modifiers::NONE, Key::PageDown),
             )
         });
-        if self.dialog.is_some() {
+        // not behind a dialog, nor while a Word file is being opened
+        if self.dialog.is_some() || self.word_job.is_some() {
             return;
         }
         if open {
@@ -4304,14 +4461,15 @@ impl App {
                     ui.add_space(ui.available_height() * 0.3);
                     ui.label(RichText::new("Open a PDF to check and repair its accessibility").size(20.0).color(pal().soft));
                     ui.add_space(10.0);
-                    if ui.button(RichText::new("Open PDF…").size(16.0)).clicked() {
+                    if ui.button(RichText::new("Open PDF or Word file…").size(16.0)).clicked() {
                         self.guarded(After::Open);
                     }
                     if ui.button("Open the sample document").clicked() {
                         self.guarded(After::Sample);
                     }
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Tip: drop a PDF file onto this window.").small().color(pal().soft));
+                    ui.label(RichText::new("A Word file opens as the tagged PDF TagCraft makes from it.").small().color(pal().soft));
+                    ui.label(RichText::new("Tip: drop a PDF or Word file onto this window.").small().color(pal().soft));
                 });
                 return;
             };
@@ -4492,6 +4650,9 @@ impl App {
             Dialog::NotSaved { .. } => "TagCraft".into(),
             Dialog::Message { title, .. } => title.clone(),
             Dialog::AltText { .. } => "Alternative Text".into(),
+            // The dialog that asks again says why in its title, which every screen reader says
+            // when it opens (VoiceOver does not say the status line as the dialog opens).
+            Dialog::WordPassword { wrong, .. } => if *wrong { "Wrong password" } else { "Password" }.into(),
             Dialog::Field { .. } => "Form Field".into(),
             Dialog::Blanks { keys, .. } => if keys.len() == 1 { "Make a Form Field".into() } else { "Make Form Fields".into() },
             Dialog::About => "Product Information".into(),
@@ -5367,6 +5528,21 @@ impl App {
                         }
                     }
                 }
+                Dialog::WordPassword { path, password, wrong } => {
+                    let name = file_name(path);
+                    if *wrong {
+                        ui.label("That password did not open the file. Check it and try again.");
+                    }
+                    ui.label(format!("{name} is protected with a password. TagCraft uses the password only to read the file: the PDF it makes has none."));
+                    let l = caption(ui, "Password");
+                    let field = ui.add(egui::TextEdit::singleline(password).password(true).desired_width(f32::INFINITY)).labelled_by(l.id);
+                    // Enter in the field is OK, as it is wherever a password is asked for
+                    let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ok_cancel(ui, &mut keep) || entered {
+                        keep = false;
+                        next = self.open_word(path.clone(), Some(password.clone()));
+                    }
+                }
                 Dialog::About => {
                     ui.label(RichText::new("TagCraft").strong().size(18.0));
                     ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
@@ -5924,6 +6100,19 @@ fn chosen(ui: &mut egui::Ui) {
     ui.ctx().request_repaint();
 }
 
+/// A file's name without its folder, as it is shown and said.
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Said when making a PDF from a Word file ended without one and without a reason.
+const WORD_FAILED: &str = "The Word file could not be made into a PDF.";
+
+/// The file name endings the Open dialog shows: PDF's and Word's, in small and in capital letters.
+fn open_endings() -> Vec<String> {
+    std::iter::once("pdf").chain(crate::word::ENDINGS).flat_map(|e| [e.to_string(), e.to_uppercase()]).collect()
+}
+
 fn ok_cancel(ui: &mut egui::Ui, keep: &mut bool) -> bool {
     let mut ok = false;
     ui.add_space(6.0);
@@ -6040,8 +6229,15 @@ impl eframe::App for App {
         self.screenshot_tick(&ctx);
         // dropped files
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
-        if let Some(p) = dropped.into_iter().next() {
+        if let Some(p) = dropped.into_iter().next().filter(|_| self.word_job.is_none()) {
             self.guarded(After::OpenPath(p));
+        }
+        // a file opened from the Finder; one that comes while a Word file is being read waits
+        #[cfg(target_os = "macos")]
+        if self.word_job.is_none() {
+            if let Some(p) = crate::macopen::opened(&ctx) {
+                self.guarded(After::OpenPath(p));
+            }
         }
         // closing with unsaved changes
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
@@ -6104,6 +6300,7 @@ impl eframe::App for App {
         });
         self.status_bar(ui, status_rect);
         self.ocr_poll(&ctx);
+        self.word_poll(&ctx);
         self.dialogs(&ctx);
         self.manual.ui(&ctx);
         crate::keys::restore_after_escape(&ctx, false);

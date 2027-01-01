@@ -26,3 +26,5 @@ install -Dm644 third_party/tesseract-5.5.4/LICENSE "$lic/tesseract-LICENSE"
 install -Dm644 third_party/leptonica-1.87.0/leptonica-license.txt "$lic/leptonica-LICENSE"
 install -Dm644 assets/icons/LICENSE.txt "$lic/phosphor-LICENSE"
 install -Dm644 assets/fonts/LICENSE.txt "$lic/glyphless-font-LICENSE"
+# WordCraft's code and the fonts and data it builds in (Word files; see vendor/README.md)
+install -Dm644 -t "$lic/wordcraft" vendor/wordcraft-licenses/*.txt

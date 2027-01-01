@@ -1,7 +1,7 @@
 TagCraft - PDF accessibility editor
 
-Start TagCraft.exe. Open a PDF with File > Open (Ctrl+O), or right-click a PDF in
-File Explorer and choose Open with > TagCraft.
+Start TagCraft.exe. Open a PDF or a Word file with File > Open (Ctrl+O), or right-click it
+in File Explorer and choose Open with > TagCraft.
 
 The Getting Started manual is docs\MANUAL.html (in TagCraft: ? > User Manual).
 

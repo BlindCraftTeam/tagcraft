@@ -5,6 +5,10 @@ run PDF/UA, WCAG and quality checks, use the repair tools, read scanned pages wi
 save. Every page's content can be read, tagged and made into an accessible form from the
 keyboard with a screen reader.
 
+Open a Word file (.docx or .doc) and TagCraft makes a tagged PDF from it itself, with no other
+program: headings, lists, tables, notes, links, pictures with their alternative text, languages
+and form fields come across as tags.
+
 **Features:** [docs/FEATURES.md](docs/FEATURES.md) lists every command and where it is.
 
 **Accessibility:** how TagCraft works with screen readers and the keyboard, what is still
@@ -61,7 +65,7 @@ Build (uses the Rust toolchain kept in `.toolchain/`, run on the host system):
     ./cargo.sh test
 
 Install for your user (no sudo; builds first if needed): `sh packaging/install.sh` — then start
-TagCraft from the application menu, use Open With on a PDF, or run `~/.local/bin/tagcraft file.pdf`.
+TagCraft from the application menu, use Open With on a PDF or a Word file, or run `~/.local/bin/tagcraft file.pdf`.
 Remove with `sh packaging/install.sh --uninstall`. `./run.sh [file.pdf]` starts the project's build
 as you, outside the Craft Anything sandbox.
 
@@ -101,4 +105,10 @@ TagCraft is licensed under the Apache License 2.0 (see [LICENSE](LICENSE)). Bund
 third-party parts keep their own licenses: Tesseract (Apache-2.0) and Leptonica (BSD-2-Clause)
 in `third_party/`, the Phosphor icon fonts (MIT, `assets/icons/LICENSE.txt`) and the English
 Tesseract language data (Apache-2.0, `assets/tessdata/`). Where each came from is listed in
-[third_party/README.md](third_party/README.md).
+[third_party/README.md](third_party/README.md). Word files are read, laid out and written as PDF
+with WordCraft's code (MIT or Apache-2.0), six crates of it with TagCraft's changes in `vendor/`:
+see [vendor/README.md](vendor/README.md). WordCraft builds in the Source Sans 3, Source Serif 4,
+Inter and JetBrains Mono fonts (SIL Open Font License 1.1), and TagCraft adds Carlito (the same
+license) and Caladea (Apache-2.0) for files set in Calibri and Cambria; the lists it breaks long
+words by are in `vendor/craft-i18n/` (public domain, MIT and BSD 3-clause). Its licence texts and
+notices are in `vendor/wordcraft-licenses/`.

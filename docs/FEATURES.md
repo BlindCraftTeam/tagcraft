@@ -82,6 +82,61 @@ keeps the window size chosen with Ctrl and plus. See
   tools, tag content from the Content list and fix forms: see [MCP.md](MCP.md).
 - The User Manual is inside the app (? → User Manual).
 
+## Word files
+
+- Open takes Word files as well as PDFs: .docx, .docm, .dotx and .dotm, the older .doc and .dot,
+  from the first Word for Windows to Word 2003, rich text (.rtf) and Word XML documents (.xml). A web
+  page or rich text under a Word file's name opens too, with the page size, headers, footers, lists
+  and page numbers Word saved in it. Dropping a file on the window, the command line and the MCP
+  server work the same way. TagCraft reads the Word file itself; no other program is needed, and
+  the Word file is not changed.
+- The Word file opens as a tagged PDF, set page by page with the fonts, line breaks and page
+  breaks of the document: headings (H1 to H6, never skipping a level), paragraphs, bulleted and
+  numbered lists with their sublists, tables with the header rows Word marks, the table of
+  contents with its links, footnotes and endnotes with their numbers, links, text boxes, and
+  pictures with the alternative text given in Word, SVG ones too. Headers, footers and page numbers are
+  artifacts.
+- The document's title and language come from the Word file, and so does the language of each
+  paragraph or part of one that is in another language.
+- The PDF is made in the background: a long Word file shows a progress window with Cancel, and the
+  window stays alive.
+- Files set in Calibri or Cambria keep their lines and pages on a computer without those fonts: TagCraft
+  brings Carlito and Caladea, which have the same widths.
+- Fonts of the Word file that are not on the computer, in its text, charts, pictures and equations,
+  are named with the font drawn instead: in
+  the status bar when the stand-in has the same widths, and in a message when lines and pages can
+  break in other places than they do in Word. Text set in Times, Helvetica or Courier is drawn in
+  Times New Roman, Arial or Courier New where the computer has those.
+- A Word form's fields become PDF form fields that can be filled in: text fields, check boxes, option
+  buttons and drop-down lists, from Word's older form fields, its content controls and the Control
+  Toolbox, each named from its help text, its title or the words beside it, in a Form tag
+  where it stands in its paragraph.
+- Equations, Word's ready-made shapes, WordArt and drawings are drawn as they are in Word, and
+  equations are tagged as formulas. Page counts and other fields show what Word printed, and a field
+  for today's date shows today's.
+- Charts are drawn as charts, with their axes, legends, labels and titles: columns, bars, lines, pies,
+  areas, points, bubbles, radars, surfaces and share prices, flat and in 3-D, and Word 2016's kinds. A
+  map chart is a list of its values.
+- Text deleted with tracked changes is left out, with the rows, columns and list numbers that went
+  with it; inserted text is in.
+- Borders of pages, paragraphs, tables and pictures are drawn with their double, thick and thin
+  and shaded lines or their little pictures (apples, stars), tables have their styles, and pictures
+  are cut to the shapes Word cuts them to. Shadows, glows, soft edges, reflections, bevels and 3-D
+  turns of pictures and shapes are drawn, and are decoration to a screen reader.
+- SmartArt is drawn as shapes, and its words are tagged as text, with its bullets and numbers as lists.
+- Page colours, fades, patterns and background pictures are drawn when the Word file shows them. They
+  are decoration, so screen readers skip them.
+- Where the Word file asks for automatic hyphenation, long words are broken at the ends of lines by
+  the rules of their language: most languages of Europe, Turkish, Turkmen, Mongolian, Georgian,
+  Armenian, Afrikaans, Indonesian, Malay and the languages of India. A screen reader gets each word
+  whole. Words in other languages are not broken.
+- A file set up as a booklet, or with two pages on a sheet, gets a PDF page for each of its pages,
+  in reading order.
+- A Word file protected with a password asks for it; the PDF has none.
+- The PDF is new and not saved: Save offers the Word file's name and folder.
+- `tagcraft --word in.docx [out.pdf]` makes the PDF without opening a window, and
+  `tagcraft --check in.docx` checks it.
+
 ## Files and pages
 
 - TagCraft opens and saves PDF files, writing tags, properties, the role map, metadata,

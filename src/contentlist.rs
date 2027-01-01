@@ -138,12 +138,7 @@ fn join_text(pc: &PageContent, items: &[usize]) -> String {
         if it.text.is_empty() {
             continue;
         }
-        if let Some(p) = prev {
-            if crate::content::needs_space(p, it) && !s.ends_with(char::is_whitespace) && !it.text.starts_with(char::is_whitespace) {
-                s.push(' ');
-            }
-        }
-        s.push_str(&it.text);
+        crate::content::join(&mut s, &it.text, prev.is_some_and(|p| crate::content::needs_space(p, it)));
         prev = Some(it);
     }
     s.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -164,7 +159,10 @@ fn bbox_of(pc: &PageContent, items: &[usize]) -> [f64; 4] {
 
 fn text_entry(page: usize, pc: &PageContent, state: State, lines: Vec<Vec<usize>>) -> Entry {
     let items: Vec<usize> = lines.iter().flatten().copied().collect();
-    let text = if lines.len() > 1 { lines.iter().map(|l| join_text(pc, l)).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ") } else { join_text(pc, &items) };
+    let mut text = String::new();
+    for line in &lines {
+        crate::content::join(&mut text, &join_text(pc, line), true);
+    }
     let inked: Vec<&Item> = items.iter().map(|i| &pc.items[*i]).filter(|it| !blank(&it.text)).collect();
     let size = inked.iter().map(|it| it.font_size).fold(0.0, f64::max);
     let bold = !inked.is_empty() && inked.iter().all(|it| it.bold);

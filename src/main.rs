@@ -1,5 +1,5 @@
 //! TagCraft: a PDF accessibility editor (tag tree, properties, PDF/UA + WCAG checker,
-//! structure repair tools). Usage: tagcraft [file.pdf] [--screenshot out.png]
+//! structure repair tools). Usage: tagcraft [file.pdf or Word file] [--screenshot out.png]
 
 // Windows: a windowed program, so no console window opens beside it
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -29,6 +29,8 @@ mod keys;
 mod look;
 mod langcodes;
 #[cfg(target_os = "macos")]
+mod macopen;
+#[cfg(target_os = "macos")]
 mod macquit;
 mod manual;
 mod mcp;
@@ -44,6 +46,16 @@ mod tip;
 mod tools;
 mod util;
 mod voiceover;
+mod word;
+mod wordgone;
+mod wordeq;
+mod wordfields;
+mod wordink;
+mod wordkinds;
+mod wordrtf;
+mod wordshown;
+mod wordsvg;
+mod wordweb;
 #[cfg(test)]
 mod tests;
 
@@ -51,6 +63,12 @@ use std::path::PathBuf;
 
 /// The size the window opens at, in points.
 const FIRST_SIZE: [f32; 2] = [1360.0, 880.0];
+
+/// The password for a Word file given on the command line: the TAGCRAFT_WORD_PASSWORD
+/// environment variable, so that it is not in the command line others can see.
+fn word_password() -> Option<String> {
+    std::env::var("TAGCRAFT_WORD_PASSWORD").ok()
+}
 
 fn main() -> eframe::Result {
     if std::env::args().len() > 1 {
@@ -81,6 +99,25 @@ fn main() -> eframe::Result {
                 let path = args.next().map(PathBuf::from).unwrap_or_default();
                 match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| model::PdfDoc::load(b, Some(path.clone()))) {
                     Ok(d) => print!("{}", contentlist::text(&d)),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                }
+                return Ok(());
+            }
+            "--word" => {
+                // a Word file made into a tagged PDF: --word in.docx out.pdf
+                let input = args.next().map(PathBuf::from).unwrap_or_default();
+                let output = args.next().map(PathBuf::from).unwrap_or_else(|| input.with_extension("pdf"));
+                let made = std::fs::read(&input).map_err(|e| e.to_string()).and_then(|b| word::make(&b, word_password().as_deref()).map_err(|e| e.to_string()));
+                match made.and_then(|made| std::fs::write(&output, &made.pdf).map(|()| made).map_err(|e| e.to_string())) {
+                    Ok(made) => {
+                        println!("PDF written to {}", output.display());
+                        for message in [made.files_message(), made.fonts_message()].into_iter().flatten() {
+                            println!("\n{message}");
+                        }
+                    }
                     Err(e) => {
                         eprintln!("{e}");
                         std::process::exit(1);
@@ -135,7 +172,7 @@ fn main() -> eframe::Result {
                 return Ok(());
             }
             "-h" | "--help" => {
-                println!("tagcraft [file.pdf] [--screenshot out.png] [--check] [--mcp] [--manual] [--write-manual out.html [MANUAL.md]]");
+                println!("tagcraft [file.pdf or Word file] [--screenshot out.png] [--check] [--word in.docx [out.pdf]] [--mcp] [--manual] [--write-manual out.html [MANUAL.md]]");
                 return Ok(());
             }
             _ => open = Some(PathBuf::from(a)),
@@ -146,6 +183,17 @@ fn main() -> eframe::Result {
         let bytes = match &open {
             Some(p) => std::fs::read(p).unwrap_or_default(),
             None => sample::sample_pdf(),
+        };
+        // a Word file is checked as the PDF made from it
+        let bytes = match &open {
+            Some(p) if word::is_word(p) => match word::to_pdf(&bytes, word_password().as_deref()) {
+                Ok(pdf) => pdf,
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            },
+            _ => bytes,
         };
         match model::PdfDoc::load(bytes, open.clone()) {
             Ok(d) => {
@@ -181,5 +229,7 @@ fn main() -> eframe::Result {
         }
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
+    #[cfg(target_os = "macos")]
+    macopen::watch();
     eframe::run_native("TagCraft", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open, screenshot, look)))))
 }

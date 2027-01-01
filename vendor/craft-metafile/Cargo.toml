@@ -1,0 +1,18 @@
+[package]
+name = "craft-metafile"
+description = "Windows Metafile (WMF), Enhanced Metafile (EMF), EMF+, QuickDraw PICT and binary CGM reader into a neutral vector model, with TagCraft's change: EMF+ and GDI drawing each keep their own scale (see vendor/README.md)"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+# The EMF, WMF and PICT writers.
+write = []
+
+[dependencies]
+kurbo = "0.13"
+thiserror = "2"
+# The Windows code pages of 8-bit text.
+encoding_rs = "0.8"
+# JPEG and PNG bitmaps (BI_JPEG, BI_PNG) and the image files EMF+ carries.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "tiff", "bmp"] }

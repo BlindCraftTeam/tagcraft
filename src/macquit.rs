@@ -9,27 +9,27 @@ use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::OnceLock;
 
-type Obj = *mut c_void;
+pub(crate) type Obj = *mut c_void;
 
 #[link(name = "objc")]
 extern "C" {
-    fn objc_getClass(name: *const c_char) -> Obj;
-    fn object_getClass(obj: Obj) -> Obj;
+    pub(crate) fn objc_getClass(name: *const c_char) -> Obj;
+    pub(crate) fn object_getClass(obj: Obj) -> Obj;
     fn sel_registerName(name: *const c_char) -> Obj;
-    fn class_addMethod(class: Obj, sel: Obj, imp: *const c_void, types: *const c_char) -> bool;
-    fn objc_msgSend();
+    pub(crate) fn class_addMethod(class: Obj, sel: Obj, imp: *const c_void, types: *const c_char) -> bool;
+    pub(crate) fn objc_msgSend();
 }
 
 static UNSAVED: AtomicBool = AtomicBool::new(false);
 static ASKED: AtomicBool = AtomicBool::new(false);
 static CTX: OnceLock<egui::Context> = OnceLock::new();
 
-fn sel(name: &CStr) -> Obj {
+pub(crate) fn sel(name: &CStr) -> Obj {
     unsafe { sel_registerName(name.as_ptr()) }
 }
 
 /// Sends a message without arguments that returns an object.
-unsafe fn get(obj: Obj, name: &CStr) -> Obj {
+pub(crate) unsafe fn get(obj: Obj, name: &CStr) -> Obj {
     let send: unsafe extern "C" fn(Obj, Obj) -> Obj = std::mem::transmute(objc_msgSend as *const c_void);
     send(obj, sel(name))
 }

@@ -3,3 +3,8 @@
 [target.x86_64-pc-windows-msvc]
 # /IGNORE:4099: Microsoft's runtime libraries reference debug files (.pdb) that aren't shipped
 rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/IGNORE:4099"]
+
+# The word lists and patterns WordCraft's layout breaks words by (vendor/craft-i18n), built into the
+# program for Word files that ask for automatic hyphenation.
+[env]
+CRAFT_I18N_DIR = { value = "vendor/craft-i18n", relative = true }

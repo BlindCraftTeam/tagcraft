@@ -10,6 +10,11 @@
 //!   summed and divided by the number of samples taken; below 0.45 the text object fails
 //!   (once per text object).
 //!
+//! Fully see-through text stands for letters drawn as shapes (WordArt), which the page without its
+//! text still shows: samples in the text's own colour are the letters and don't count, the
+//! grid reaches the edges of each letter's box, and the text object fails when less than a
+//! quarter of the others reach the ratio.
+//!
 //! Glyph boxes: this program measures whole text runs, so a run's box is split evenly among
 //! its characters.
 
@@ -30,6 +35,8 @@ pub const LARGE_BOLD_PT: f64 = 14.0;
 pub const RATIO_LARGE: f64 = 3.0;
 pub const RATIO_NORMAL: f64 = 4.5;
 pub const MIN_COVERAGE: f64 = 0.45;
+/// Below this a sample is the drawn letter itself.
+const OWN: f64 = 1.1;
 /// 3x3 sample grid: (dx in quarter widths, dy in quarter heights, weight).
 pub const SAMPLES: [(f64, f64, u32); 9] = [(-1.0, 1.0, 1), (0.0, 1.0, 2), (1.0, 1.0, 1), (-1.0, 0.0, 2), (0.0, 0.0, 3), (1.0, 0.0, 2), (-1.0, -1.0, 1), (0.0, -1.0, 2), (1.0, -1.0, 1)];
 
@@ -128,6 +135,8 @@ pub fn low_contrast(d: &PdfDoc) -> Vec<(usize, usize)> {
             let n = chars.len().max(1) as f64;
             let gw = (it.bbox[2] - it.bbox[0]) / n;
             let gh = it.bbox[3] - it.bbox[1];
+            let (mut seen, mut enough) = (0u32, 0u32);
+            let apart = if it.clear { 2.0 } else { 4.0 };
             for (k, ch) in chars.iter().enumerate() {
                 if ch.is_whitespace() {
                     continue;
@@ -135,7 +144,13 @@ pub fn low_contrast(d: &PdfDoc) -> Vec<(usize, usize)> {
                 let (cx, cy) = (it.bbox[0] + gw * (k as f64 + 0.5), it.bbox[1] + gh / 2.0);
                 let (mut sum, mut count) = (0u32, 0u32);
                 for (dx, dy, wgt) in SAMPLES {
-                    if let Some(c) = bg(cx + dx * gw / 4.0, cy + dy * gh / 4.0) {
+                    if let Some(c) = bg(cx + dx * gw / apart, cy + dy * gh / apart) {
+                        if it.clear {
+                            let ratio = contrast(c, it.fill);
+                            seen += u32::from(ratio >= OWN);
+                            enough += u32::from(ratio >= need);
+                            continue;
+                        }
                         count += 1;
                         if contrast(c, it.fill) >= need {
                             sum += wgt;
@@ -146,6 +161,9 @@ pub fn low_contrast(d: &PdfDoc) -> Vec<(usize, usize)> {
                     low += 1;
                     break;
                 }
+            }
+            if it.clear && enough * 4 < seen.max(1) {
+                low += 1;
             }
         }
         if low > 0 {

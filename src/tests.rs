@@ -297,6 +297,28 @@ fn contrast_check() {
 }
 
 #[test]
+fn words_of_drawn_letters_are_measured_against_what_is_round_them() {
+    use crate::measure::{build, el, mc};
+    // see-through words over the bars that draw their letters, on white
+    let low = |grey: f64| {
+        let bars: String = (0..20).map(|i| format!("{} 700 6 20 re f ", 50 + i * 12)).collect();
+        let c = format!("/Artifact BMC {grey} g {bars} EMC /P <</MCID 0>> BDC q /Clear gs BT /F1 30 Tf {grey} g 50 700 Td (Drawn letters) Tj ET Q EMC");
+        let mut d = build(&[&c], Some(vec![el("Document", vec![mc("P", 0, 0)])]), Some("en-US"));
+        let page = d.pages[0];
+        let clear = lopdf::dictionary! { "Clear" => lopdf::dictionary! { "ca" => 0 } };
+        let resources = d.doc.get_dictionary(page).and_then(|p| p.get(b"Resources")).cloned().expect("resources");
+        let mut own = match resources {
+            lopdf::Object::Reference(id) => d.doc.get_dictionary(id).expect("resources").clone(),
+            o => o.as_dict().expect("resources").clone(),
+        };
+        own.set("ExtGState", clear);
+        d.doc.get_dictionary_mut(page).expect("the page").set("Resources", own);
+        crate::contrast::low_contrast(&reload(&mut d)).len()
+    };
+    assert_eq!((low(0.0), low(0.8)), (0, 1));
+}
+
+#[test]
 fn numbered_artifacts_are_not_untagged_content() {
     // Some producers (the IRS forms, for one) give artifacts an MCID too. An artifact is never
     // structure content, so it isn't missing from the tree; a real MCID with no tag still is.

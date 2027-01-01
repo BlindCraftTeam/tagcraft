@@ -1,0 +1,22 @@
+[package]
+name = "wordcraft-pdf"
+version = "0.22.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "WordCraft PDF export (craft-pdf / Krilla), with TagCraft's changes to its tagging (see vendor/README.md)"
+
+[dependencies]
+# TagCraft: the pages' gradient, as the readers keep it.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+word-shapes = { path = "../word-shapes" }
+wordcraft-doc = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7" }
+wordcraft-geom = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7", features = ["image"] }
+wordcraft-fonts = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7" }
+wordcraft-layout = { git = "https://github.com/storytold/wordcraft", rev = "71e02ef64b78030fd424117db49b35d6500227a7" }
+craft-metafile = { git = "https://github.com/storytold/craft-libs", rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4", version = "=0.1.0" }
+craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4", version = "=0.1.0", default-features = false, features = ["write"] }
+kurbo = { version = "0.13", features = ["serde"] }
+image = { version = "0.25", default-features = false }
+thiserror = "2"
+log = "0.4"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }

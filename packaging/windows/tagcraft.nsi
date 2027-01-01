@@ -80,12 +80,23 @@ Section "TagCraft" SecMain
   ; Start menu
   CreateShortCut "$SMPROGRAMS\TagCraft.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\${EXE}" 0 SW_SHOWNORMAL "" "PDF accessibility editor"
 
-  ; "Open with" for PDF files (does not change the default PDF program)
+  ; "Open with" for PDF and Word files (does not change the default program of either)
   WriteRegStr HKCU "Software\Classes\Applications\${EXE}" "FriendlyAppName" "TagCraft"
   WriteRegStr HKCU "Software\Classes\Applications\${EXE}\DefaultIcon" "" "$INSTDIR\${EXE},0"
   WriteRegStr HKCU "Software\Classes\Applications\${EXE}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
   WriteRegStr HKCU "Software\Classes\Applications\${EXE}\SupportedTypes" ".pdf" ""
   WriteRegStr HKCU "Software\Classes\.pdf\OpenWithList\${EXE}" "" ""
+  !macro WordType EXT
+    WriteRegStr HKCU "Software\Classes\Applications\${EXE}\SupportedTypes" "${EXT}" ""
+    WriteRegStr HKCU "Software\Classes\${EXT}\OpenWithList\${EXE}" "" ""
+  !macroend
+  !insertmacro WordType ".docx"
+  !insertmacro WordType ".docm"
+  !insertmacro WordType ".dotx"
+  !insertmacro WordType ".dotm"
+  !insertmacro WordType ".doc"
+  !insertmacro WordType ".dot"
+  !insertmacro WordType ".rtf"
 
   ; Settings > Apps
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "TagCraft"
@@ -105,6 +116,13 @@ Section "Uninstall"
   DeleteRegKey HKCU "Software\Classes\Applications\${EXE}"
   DeleteRegValue HKCU "Software\Classes\.pdf\OpenWithList\${EXE}" ""
   DeleteRegKey HKCU "Software\Classes\.pdf\OpenWithList\${EXE}"
+  DeleteRegKey HKCU "Software\Classes\.docx\OpenWithList\${EXE}"
+  DeleteRegKey HKCU "Software\Classes\.docm\OpenWithList\${EXE}"
+  DeleteRegKey HKCU "Software\Classes\.dotx\OpenWithList\${EXE}"
+  DeleteRegKey HKCU "Software\Classes\.dotm\OpenWithList\${EXE}"
+  DeleteRegKey HKCU "Software\Classes\.doc\OpenWithList\${EXE}"
+  DeleteRegKey HKCU "Software\Classes\.dot\OpenWithList\${EXE}"
+  DeleteRegKey HKCU "Software\Classes\.rtf\OpenWithList\${EXE}"
   DeleteRegKey HKCU "${UNINST_KEY}"
   DeleteRegKey HKCU "Software\TagCraft"
   Delete "$INSTDIR\${EXE}"

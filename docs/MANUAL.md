@@ -71,7 +71,7 @@ Download `tagcraft-<version>-linux-x86_64.flatpak` and run, in a terminal:
 
 This installs for your own user, with no administrator password. Flatpak downloads the
 freedesktop runtime from Flathub the first time. TagCraft then appears in your application
-menu and under **Open With** for PDF files; in a terminal it starts with
+menu and under **Open With** for PDF and Word files; in a terminal it starts with
 `flatpak run io.github.BlindCraftTeam.TagCraft file.pdf`. The Flatpak can read and write PDFs in
 your home folder and download OCR languages; it keeps its own files in
 `~/.var/app/io.github.BlindCraftTeam.TagCraft/`. Remove it with
@@ -90,7 +90,7 @@ password. In a terminal, in the folder you downloaded the file to:
 | Arch Linux, EndeavourOS, Manjaro | `sudo pacman -U tagcraft-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -R tagcraft` |
 
 The package manager also installs the libraries TagCraft needs. TagCraft then appears in your
-application menu and under **Open With** for PDF files, and starts in a terminal with
+application menu and under **Open With** for PDF and Word files, and starts in a terminal with
 `tagcraft file.pdf`. The program is `/usr/bin/tagcraft`; this manual is in
 `/usr/share/tagcraft/docs/`. Downloaded OCR languages are kept in
 `~/.local/share/tagcraft/tessdata`.
@@ -99,7 +99,7 @@ application menu and under **Open With** for PDF files, and starts in a terminal
 
 Download `tagcraft-<version>-windows-x86_64-setup.exe` and run it. It installs for your user only
 (no administrator rights) into `%LOCALAPPDATA%\Programs\TagCraft`, adds TagCraft to the Start
-menu and to **Open with** for PDF files, and can be removed in **Settings › Apps**. Windows may
+menu and to **Open with** for PDF and Word files, and can be removed in **Settings › Apps**. Windows may
 show "Windows protected your PC" because the installer isn't signed; choose **More info** and
 then **Run anyway**.
 
@@ -121,9 +121,10 @@ press Return in the two warnings:** it presses **Move to Trash**, which removes 
 4. Type an administrator's name and password for this Mac, and choose **OK**.
 
 On macOS 14 and older you can instead Control-click TagCraft in Applications and choose **Open**.
-After that it starts like any other app.
+After that it starts like any other app. To open a PDF or a Word file from the Finder, Control-click it and
+choose **Open With › TagCraft**, or drop it on TagCraft in the Dock.
 
-Open PDFs with **File › Open** or by dragging them onto the window. Downloaded OCR languages are
+Open PDFs and Word files with **File › Open** or by dragging them onto the window. Downloaded OCR languages are
 kept in `~/Library/Application Support/TagCraft/tessdata`. Remove TagCraft by moving it from
 Applications to the Bin.
 
@@ -144,7 +145,7 @@ This builds the program (the first time takes a few minutes), then installs:
 **Start** – any of these:
 
 - Open your application menu and choose **TagCraft** (under Office).
-- In your file manager, right-click a PDF → **Open With** → **TagCraft**.
+- In your file manager, right-click a PDF or a Word file → **Open With** → **TagCraft**.
 - In a terminal: `tagcraft my-file.pdf` (or `~/.local/bin/tagcraft my-file.pdf`).
 - Without installing: `./run.sh my-file.pdf` from the TagCraft folder.
 
@@ -154,8 +155,9 @@ When TagCraft starts without a file you see the start screen:
 
 ![Start screen with no document open](images/start.png)
 
-Click **Open PDF…** (or press **Ctrl+O**), click **Open the sample document**, or simply
-drag a PDF file from your file manager onto the window.
+Click **Open PDF or Word file…** (or press **Ctrl+O**), click **Open the sample document**, or
+simply drag a PDF or Word file from your file manager onto the window. A Word file opens as the
+tagged PDF TagCraft makes from it ([Start from a Word file](#start-from-a-word-file)).
 
 ---
 
@@ -241,6 +243,85 @@ Spaces** fixes it):
 ![The Quality branch: a green check for each check that passed, a cross for missing bookmarks](images/quality.png)
 
 **Tip:** work through PDF/UA first. Most WCAG findings disappear with it.
+
+### Start from a Word file
+
+TagCraft also opens Word files and makes a tagged PDF from each one itself. You need no other
+program, and the Word file is not changed.
+
+1. Choose **File → Open** (**Ctrl+O**) and pick the Word file: a `.docx`, `.docm`, `.dotx` or
+   `.dotm` file, a `.doc` or `.dot` file from any Word for Windows up to Word 2003, a rich text file
+   (`.rtf`) or a Word XML document (`.xml`). Dropping the file on TagCraft's window does the same.
+   Some websites hand out web pages under a Word file's name (`.doc`); those open too.
+2. If the file is protected with a password, TagCraft asks for it. It uses the password only to
+   read the file; the PDF has none. After a password that does not open the file it asks again, in a
+   window named **Wrong password**.
+3. A long file takes a moment. While TagCraft works, a window named **Opening Word file**
+   says so; its **Cancel** button stops it and opens nothing.
+4. The status bar says *"Made a tagged PDF from … It is not saved yet"*. The PDF is in the
+   window like any other, already tagged, and the checker has run.
+5. Work through what the checker lists. These are things the Word file did not say: a picture
+   with no alternative text, a document with no title, a table with no header row.
+6. **File → Save** (**Ctrl+S**) offers the Word file's name and folder, ending in `.pdf`.
+
+![A Word file opened in TagCraft: its page, the tag tree with a heading, a paragraph, a note reference, a part in French and a link, and the status bar saying a tagged PDF was made from garden-notes.docx](images/word.png)
+
+What comes across from the Word file:
+
+- **Headings** as H1 to H6. The levels are counted from the first one, so the PDF starts at H1
+  and never skips a level, even where the Word file does.
+- **Paragraphs, bulleted and numbered lists** with their sublists, and the **table of
+  contents** with its links.
+- **Tables**, with merged cells. A row is tagged as headers when Word has it marked *Repeat as
+  header row at the top of each page*.
+- **Footnotes and endnotes**, each with its number and the number that points to it in the text.
+- **Links**, and **pictures** (SVG ones too) with the alternative text given in Word.
+- **The title** (the Title in the file's properties, else the paragraph in the Title style, else
+  the first heading) and **the language** of the document, and of each paragraph or part of one
+  written in another language.
+- **Form fields** (text fields, check boxes, option buttons and drop-down lists, from Word's older form
+  fields, its content controls and its Control Toolbox) as PDF fields that can be filled in. Each is named from its
+  help text or title in Word, else from the words beside it, and stands in a Form tag where it
+  is in its paragraph. In a file from Word 6.0 or Word 95, look at each check box: they
+  all come in not ticked.
+- **Equations**, tagged as formulas, and **drawings**: Word's ready-made shapes, WordArt and text
+  boxes, with the alternative text given in Word. Their shadows, glows, soft edges, bevels and 3-D
+  turns are drawn, and screen readers leave those out.
+- **SmartArt**, its words as text and its bullets and numbers as lists. In a file from Word 2007 the
+  boxes may stand a little differently than in Word, as that version saves no drawing of them.
+- **Charts**, drawn as charts and described with the alternative text given in Word. A map chart is drawn
+  as a list of its values.
+- **Headers, footers and page numbers** as artifacts, which screen readers leave out.
+- **Borders** of pages, paragraphs, tables and pictures, with their double and thick and thin
+  lines. A page border made of Word's little pictures (apples, stars) gets TagCraft's own drawings of
+  the same things.
+- **Fields** as Word prints them: a field for today's date (`DATE`, `TIME`) shows today's, and one for the
+  day the file was made or saved shows that day. A contents entry that points to a place no longer in
+  the file says *"Error! Bookmark not defined."*, as in Word.
+- **Master documents**: the parts that are files of their own are not in the PDF. TagCraft names them in a
+  message, **Parts in other files**, so that you can open each.
+- **Tracked changes** as if you had accepted them all: deleted text is left out, inserted text is in.
+- **Hyphenation**: where the Word file has *Automatic* hyphenation on, long words are broken at the
+  ends of lines by the rules of their language: most languages of Europe, Turkish, Turkmen, Mongolian, Georgian,
+  Armenian, Afrikaans, Indonesian, Malay and the languages of India. A screen reader gets each word
+  whole. Words in other languages are not broken.
+- **Booklets**: a file set up for *Book fold* or *2 pages per sheet* gets one PDF page for each
+  of its pages, in reading order, not two side by side on a sheet.
+
+The pages are set with the fonts the Word file names. Where one of them is not on your
+computer, another font takes its place and TagCraft names both:
+
+- A stand-in with the same widths keeps Word's line and page breaks. TagCraft brings two: Carlito for
+  Calibri and Caladea for Cambria, the fonts Word long set new files in. The status bar names the fonts after *"Made a tagged PDF from …"*.
+- With any other stand-in, lines and pages can break in other places than they do in Word. A
+  message, **Fonts not on this computer**, lists each font and the font drawn instead, with
+  the publisher's page for a font that is given away (**Copy** copies the message). To get
+  Word's own lines, install the fonts and open the Word file again.
+- Text set in the old font names Times, Helvetica and Courier is drawn in Times New Roman, Arial
+  and Courier New where your computer has those, as Word on Windows draws it. They have the
+  same widths, and TagCraft names no font as missing.
+- Some computers have only the bold and italic faces of Cambria or Calibri. TagCraft then draws
+  regular text in Caladea or Carlito, and names it as **Cambria Regular** or **Calibri Regular**.
 
 ---
 
@@ -876,7 +957,7 @@ checker results, the page view and every tag in the tree have spoken names, for 
 | Keys | Action |
 |---|---|
 | **Tab / Shift+Tab** | Move between controls |
-| **Ctrl+O** | Open a PDF |
+| **Ctrl+O** | Open a PDF or Word file |
 | **Ctrl+S** | Save |
 | **Ctrl+Shift+S** | Save as: asks for a name and place, and leaves the original as it was |
 | **Ctrl+Z** | Undo |
@@ -977,8 +1058,9 @@ start with **Content → OCR Text in Images** on all pages, so there is text to 
 
 | Command | What it does |
 |---|---|
-| `tagcraft file.pdf` | Opens the file. |
-| `tagcraft --check file.pdf` | Prints the checker's findings in the terminal and exits (no window). Handy for checking many files. |
+| `tagcraft file.pdf` | Opens the file. A Word file opens as the tagged PDF made from it. |
+| `tagcraft --check file.pdf` | Prints the checker's findings in the terminal and exits (no window). Handy for checking many files. A Word file is checked as the PDF made from it. |
+| `tagcraft --word file.docx [out.pdf]` | Makes a tagged PDF from a Word file and exits (no window). Without a second name the PDF is written beside the Word file. It names the fonts of the Word file that are not on this computer. For a file protected with a password, put the password in the `TAGCRAFT_WORD_PASSWORD` environment variable. |
 | `tagcraft --screenshot out.png [file.pdf]` | Draws the window and saves a picture of it. |
 | `tagcraft --mcp` | Runs TagCraft as an MCP server, so an AI assistant (Claude Code, Claude Desktop…) can check and fix PDFs with TagCraft's tools, tag content as the Content list does and fix forms. How to connect it: `docs/MCP.md` in the TagCraft folder, or `~/.local/share/doc/tagcraft/MCP.md` after installing. |
 | `tagcraft --help` | Shows these options. |
@@ -991,7 +1073,7 @@ path `~/.local/bin/tagcraft`, or start it from the menu.
 
 **A PDF won't open** – PDFs that need a password to open can't be loaded; remove the
 protection in the program that made the file first. TagCraft shows the reason in a
-message.
+message. (A Word file protected with a password does open: TagCraft asks for the password.)
 
 **Text on the page looks slightly different from my PDF viewer** – TagCraft's page view
 is for finding and selecting content; small font differences don't affect the tags.
@@ -1020,6 +1102,14 @@ TagCraft is built with open-source parts that keep their own licences:
 | egui and eframe | The user interface | MIT or Apache-2.0 |
 | lopdf | Reading and writing PDF files | MIT |
 | hayro | Drawing PDF pages, standard font widths | Apache-2.0 or MIT |
+| read-fonts | Reading installed fonts for Embed Fonts | MIT or Apache-2.0 |
+| WordCraft and its craft-libs libraries (ArtCraft Team and the WordCraft contributors), with Krilla | Reading Word files, laying out their pages and writing the PDF | MIT or Apache-2.0 |
+| Hyphenation lists: English (Moby Hyphenator II, Grady Ward), German (Deutschsprachige Trennmustermannschaft), Italian (Claudio Beccari), Polish (Hanna Kołodziejska, Bogusław Jackowski, Marek Ryćko), Portuguese (Pedro J. de Rezende, J. Joao Dias Almeida, Leonardo Araujo, Aline Benevides) | Breaking a Word file's long words at the ends of lines | English: public domain; German, Italian, Polish: MIT; Portuguese: BSD 3-clause |
+| TeX hyphenation patterns (hyphenation.org) for 35 more languages, by the authors named in `vendor/wordcraft-licenses/hyphenation-LICENSES.txt` | The same | MIT, LPPL, BSD-style and free notices; Hungarian (Bence Nagy): MPL 1.1 |
+| resvg, usvg and tiny-skia | Drawing the SVG pictures of Word files | MIT or Apache-2.0, BSD 3-clause |
+| Carlito (Łukasz Dziedzic) | Built-in font for Word files set in Calibri, on a computer without it | SIL Open Font License 1.1 |
+| Caladea (Huerta Tipográfica) | The same for Cambria | Apache-2.0 |
+| Source Sans 3, Source Serif 4, Inter and JetBrains Mono | Fonts built in with WordCraft, for text whose own font this computer lacks | SIL Open Font License 1.1 |
 | Phosphor Icons | Toolbar pictures | MIT |
 | Tesseract OCR 5.5.4, its English language file and GlyphLessFont | OCR Text in Images | Apache-2.0 |
 | Leptonica 1.87.0 | Image library used by Tesseract | BSD 2-clause |
