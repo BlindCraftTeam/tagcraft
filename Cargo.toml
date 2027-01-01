@@ -71,3 +71,4 @@ craft-metafile = { path = "vendor/craft-metafile" }
 
 [patch."https://github.com/storytold/wordcraft"]
 wordcraft-layout = { path = "vendor/wordcraft-layout" }
+wordcraft-fonts = { path = "vendor/wordcraft-fonts" }

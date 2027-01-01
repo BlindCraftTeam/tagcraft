@@ -456,6 +456,16 @@ TagCraft's changes:
   their descriptions, default tab stops of nothing and over 16 bits, a line height below zero as an exact
   one, and spacing in lines, none included.
 
+## wordcraft-fonts: the fonts
+
+`wordcraft-fonts` 0.22.0 (`crates/fonts` of WordCraft, with the built-in fonts it holds in `assets/`),
+patched in for every crate that uses it. TagCraft's change:
+
+- **The font of placeholders** (`src/fontdb/catalog.rs`): macOS comes with LastResort, a font that has
+  every character there is and draws each as the sign of its block. It is left out. Upstream takes it
+  for a character no other font has, and from then on for letters of other scripts too: Thai numbers
+  were all drawn and read as the same one.
+
 ## wordcraft-layout: the page layout
 
 `wordcraft-layout` 0.22.0 (`crates/layout` of WordCraft), patched in for every crate that uses it.

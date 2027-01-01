@@ -6000,7 +6000,6 @@ dependencies = [
 [[package]]
 name = "wordcraft-fonts"
 version = "0.22.0"
-source = "git+https://github.com/storytold/wordcraft?rev=71e02ef64b78030fd424117db49b35d6500227a7#71e02ef64b78030fd424117db49b35d6500227a7"
 dependencies = [
  "brotli-decompressor 5.0.3",
  "harfrust 0.15.0",
