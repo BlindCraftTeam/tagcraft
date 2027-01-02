@@ -276,6 +276,19 @@ fn a_map_is_drawn_from_the_outlines_the_file_has() {
 }
 
 #[test]
+fn a_name_wider_than_its_region_can_still_be_read() {
+    let show = r#"<cx:regionLabelLayout val="showAll"/>"#;
+    let of = |name: &str| map_of(&OPEN.replace("Finch", name), &[name], &[9.0], show);
+    // A name of many words goes on lines and needs nothing behind it.
+    let many = "Finch ".repeat(30);
+    let items = of(many.trim());
+    assert!(texts(&items).len() > texts(&of("Finch")).len());
+    assert_eq!(fills(&items, RED), fills(&of("Finch"), RED));
+    // One long word reaches past the region, on the region's colour.
+    assert_eq!(fills(&of(&"Finch".repeat(30)), RED), fills(&of("Finch"), RED) + 1);
+}
+
+#[test]
 fn outlines_that_are_not_packed_are_read_and_broken_ones_leave_the_list() {
     assert!(filled(&map_of(OPEN, &["Finch"], &[9.0], ""), RED).is_some());
     let cut = PACKED.replace("</cx:binary>", "").replace("</cx:geoCache>", "");

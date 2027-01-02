@@ -4,7 +4,7 @@
 
 use craft_drawingml::chart::{Chart as Sums, Series as SumSeries, TreeNode, box_stats_by};
 
-use super::canvas::{Entry, Ground, Key, LegendLook, Rect, clip_text, fill, legend, rect_segs, seg, widest};
+use super::canvas::{Entry, Ground, Key, LegendLook, Rect, clip_text, fill, legend, rect_segs, seg, widest, wrap_all};
 use super::ink::{Face, Ink, Paint, TextFmt, fill_with, mix};
 use super::labels::draw_data_labels;
 use super::model::{Axis, Blanks, Cross, DataLabel, Form, Grouping, Joins, Kind, LabelLook, LabelOpts, LabelPos, PointFmt, Pos, Series};
@@ -1276,7 +1276,7 @@ fn name_patches(out: &mut Vec<GraphicItem>, page: &Page, mut ser: Ser, atlas: &g
     let mut labels = Vec::new();
     for p in patches {
         let Some(main) = p.rings.iter().max_by(|a, b| geo::area(a).abs().total_cmp(&geo::area(b).abs())) else { continue };
-        let Some((x, y, room)) = heart(main) else { continue };
+        let Some((x, y, room)) = heart(main, &p.rings, page.face.line()) else { continue };
         let region = &atlas.regions[p.region];
         let name = p.point.and_then(|i| ser.names(i).first().map(ToString::to_string)).filter(|n| !n.is_empty()).unwrap_or_else(|| label(&region.name));
         let fits = |w: f32, h: f32| w <= room && geo::inside(main, (f64::from(x), f64::from(y - h / 2.0))) && geo::inside(main, (f64::from(x), f64::from(y + h / 2.0)));
@@ -1292,43 +1292,88 @@ fn name_patches(out: &mut Vec<GraphicItem>, page: &Page, mut ser: Ser, atlas: &g
             words = if named && !t.text.contains(&name) { format!("{words}\n{}", t.text) } else { t.text };
         }
         if !words.is_empty() {
-            // White on a dark region.
-            let Rgb(r, g, b) = p.point.and_then(|i| colours[i]).unwrap_or(NO_VALUE);
-            let dark = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b) < 140.0;
+            // White where that is easier to read on the region; black where neither it nor the
+            // chart's own colour is easy to read.
+            let under = p.point.and_then(|i| colours[i]).unwrap_or(NO_VALUE);
+            let (own, white) = (contrast(page.face.color, under), contrast(Rgb::WHITE, under));
+            let dark = white > own;
             let mut l = plain(x, y, words, dark);
             (l.look, l.pos) = (look, LabelPos::Center);
+            if own.max(white) < 4.5 && l.look.text.color.is_none() && contrast(Rgb::BLACK, under) > own.max(white) {
+                (l.look.text.color, l.look.text.alpha) = (Some(Rgb::BLACK), 1.0);
+            }
+            // Words wider than their region go on lines; any that still reach past it stand on
+            // its colour, so that they can be read there too.
+            let face = l.look.text.on(&page.face);
+            if l.text.lines().any(|t| face.w(t) > room) {
+                l.text = l.text.lines().flat_map(|t| wrap_all(t, room, &face)).collect::<Vec<_>>().join("\n");
+                if l.text.lines().any(|t| face.w(t) > room) && l.look.fill.is_none() && l.look.paint.is_none() {
+                    l.look.fill = Some(under);
+                }
+            }
             labels.push(l);
         }
     }
     draw_data_labels(out, &labels, &page.face, false, page.size);
 }
 
-/// A good place for words in `ring`, with how wide it is there: the middle of the widest stretch
-/// of a line across it, near its own middle.
-fn heart(ring: &[geo::Place]) -> Option<(f32, f32, f32)> {
-    let (top, foot) = ring.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |b, p| (b.0.min(p.1), b.1.max(p.1)));
-    let mut best: Option<(f64, f64, f64, f64)> = None;
-    for step in 1..16 {
-        let t = f64::from(step) / 16.0;
-        let y = top + (foot - top) * t;
-        let mut cross: Vec<f64> = Vec::new();
-        let mut a = ring.last().copied()?;
+/// How well `a` shows on `b`, from 1 to 21 (WCAG's contrast ratio).
+fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let light = |Rgb(r, g, b): Rgb| {
+        let part = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * part(r) + 0.7152 * part(g) + 0.0722 * part(b)
+    };
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The stretches of the line at `y` that are inside `rings`, holes left out.
+fn stretches(rings: &[Vec<geo::Place>], y: f64) -> Vec<(f64, f64)> {
+    let mut cross: Vec<f64> = Vec::new();
+    for ring in rings {
+        let Some(mut a) = ring.last().copied() else { continue };
         for &b in ring {
             if (a.1 > y) != (b.1 > y) {
                 cross.push(a.0 + (b.0 - a.0) * (y - a.1) / (b.1 - a.1));
             }
             a = b;
         }
-        cross.sort_by(f64::total_cmp);
-        for w in cross.chunks_exact(2) {
-            let wide = w[1] - w[0];
-            let worth = wide * (1.0 - (t - 0.5).abs());
-            if best.is_none_or(|b| worth > b.3) {
-                best = Some((f64::midpoint(w[0], w[1]), y, wide, worth));
+    }
+    cross.sort_by(f64::total_cmp);
+    cross.chunks_exact(2).map(|w| (w[0], w[1])).collect()
+}
+
+/// A good place for a line of words `tall` points high in the region of `rings`, near the middle
+/// of its largest part `main`, with how wide it is there: the widest stretch that is inside from
+/// the top of the words to their foot, or at their middle when the region is too small for that.
+fn heart(main: &[geo::Place], rings: &[Vec<geo::Place>], tall: f32) -> Option<(f32, f32, f32)> {
+    let (top, foot) = main.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |b, p| (b.0.min(p.1), b.1.max(p.1)));
+    let (left, right) = main.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |b, p| (b.0.min(p.0), b.1.max(p.0)));
+    for half in [f64::from(tall) / 2.0, 0.0] {
+        let mut best: Option<(f64, f64, f64, f64)> = None;
+        for step in 1..16 {
+            let t = f64::from(step) / 16.0;
+            let y = top + (foot - top) * t;
+            let mut free = vec![(left, right)];
+            for at in [y - half, y, y + half] {
+                let here = stretches(rings, at);
+                free = free.iter().flat_map(|f| here.iter().map(|h| (f.0.max(h.0), f.1.min(h.1)))).filter(|f| f.1 > f.0).collect();
+            }
+            for (a, b) in free {
+                let worth = (b - a) * (1.0 - (t - 0.5).abs());
+                if best.is_none_or(|b| worth > b.3) {
+                    best = Some((f64::midpoint(a, b), y, b - a, worth));
+                }
             }
         }
+        if let Some((x, y, wide, _)) = best {
+            return Some((x as f32, y as f32, wide as f32));
+        }
     }
-    best.map(|(x, y, w, _)| (x as f32, y as f32, w as f32))
+    None
 }
 
 /// The line under a map that says whose it is, as Office has it.
