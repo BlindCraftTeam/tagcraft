@@ -664,6 +664,7 @@ pub(super) fn legend_look(chart: &El, theme: &[Rgb], face: &Face) -> LegendLook 
         face: TextFmt::of(l.child("c:txPr"), theme).on(face),
         over: flag(l, "c:overlay") == Some(true),
         corner: val(l, "c:legendPos") == Some("tr"),
+        lean: 0.5,
         gone: gone.filter_map(|e| val(e, "c:idx").and_then(int).and_then(|i| usize::try_from(i).ok())).collect(),
         fill: sp.and_then(|p| fill_colour(p, theme)),
         paint: Paint::of(sp, theme),

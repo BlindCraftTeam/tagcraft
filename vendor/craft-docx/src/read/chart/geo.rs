@@ -49,14 +49,15 @@ pub(super) struct Atlas {
 }
 
 fn rank(kind: &str) -> u8 {
-    match kind {
-        "Planet" | "Ocean" | "Continent" | "Region" => 0,
-        "CountryRegion" => 1,
-        "AdminDistrict" => 2,
-        "AdminDistrict2" => 3,
-        "AdminDistrict3" => 4,
-        "Locality" => 5,
-        "PostalCode" => 6,
+    // Office writes them with a small letter first; the format's own text with a capital.
+    match kind.to_ascii_lowercase().as_str() {
+        "planet" | "ocean" | "continent" | "region" | "countryregions" => 0,
+        "countryregion" => 1,
+        "admindistrict" => 2,
+        "admindistrict2" => 3,
+        "admindistrict3" => 4,
+        "locality" => 5,
+        "postalcode" => 6,
         _ => 7,
     }
 }

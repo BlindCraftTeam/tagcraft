@@ -302,12 +302,12 @@ impl Made {
         if self.missing.is_empty() {
             return None;
         }
-        let mut scripts: Vec<(&str, Vec<char>)> = Vec::new();
+        let mut scripts: Vec<(String, Vec<char>)> = Vec::new();
         for &c in &self.missing {
             let name = match c.script() {
-                Script::Common | Script::Inherited | Script::Unknown => "Signs",
-                Script::Han => "Chinese characters",
-                script => script.full_name(),
+                Script::Common | Script::Inherited | Script::Unknown => "Signs".to_string(),
+                Script::Han => "Chinese characters".to_string(),
+                script => script.full_name().replace('_', " "),
             };
             match scripts.iter_mut().find(|(n, _)| *n == name) {
                 Some((_, all)) => all.push(c),

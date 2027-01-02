@@ -23,12 +23,14 @@ fn file(language: &str, cyrillic: bool) -> Option<&'static str> {
         "cy" => tex!("cy"),
         "da" => tex!("da"),
         "el" => tex!("el-monoton"),
+        "eo" => tex!("eo"),
         "es" | "ast" => tex!("es"),
         "et" => tex!("et"),
         "eu" => tex!("eu"),
         "fi" => tex!("fi"),
         "fr" => tex!("fr"),
         "fur" => tex!("fur"),
+        "ga" => tex!("ga"),
         "gl" => tex!("gl"),
         "grc" => tex!("grc"),
         "hr" => tex!("hr"),
@@ -37,6 +39,7 @@ fn file(language: &str, cyrillic: bool) -> Option<&'static str> {
         "ia" => tex!("ia"),
         "is" => tex!("is"),
         "ka" => tex!("ka"),
+        "kk" => tex!("kk"),
         "ku" | "kmr" => tex!("kmr"),
         "la" => tex!("la"),
         "lt" => tex!("lt"),
@@ -46,7 +49,9 @@ fn file(language: &str, cyrillic: bool) -> Option<&'static str> {
         "oc" => tex!("oc"),
         "pms" => tex!("pms"),
         "rm" => tex!("rm"),
+        "sk" => tex!("sk"),
         "sl" => tex!("sl"),
+        "sq" => tex!("sq"),
         "sv" => tex!("sv"),
         "tk" => tex!("tk"),
         "uk" => tex!("uk"),
@@ -73,32 +78,18 @@ const NONE: Syllables = Syllables { vowels: "", pairs: &[], vowel_pairs: &[], ri
 
 fn syllables(language: &str) -> Option<&'static Syllables> {
     static CZECH: Syllables = Syllables { vowels: "aáeéěiíoóuúůyý", pairs: &["ch"], vowel_pairs: &["ou", "au", "eu"], ringing: "rl", second: "rlř", ..NONE };
-    static SLOVAK: Syllables = Syllables {
-        vowels: "aáäeéiíoóôuúyý",
-        pairs: &["ch", "dz", "dž"],
-        vowel_pairs: &["ia", "ie", "iu", "ou", "au", "eu"],
-        ringing: "rlŕĺ",
-        ..NONE
-    };
-    static ESPERANTO: Syllables = Syllables { vowels: "aeiou", vowel_pairs: &["aŭ", "eŭ"], ..NONE };
-    static ALBANIAN: Syllables = Syllables { vowels: "aeëiouy", pairs: &["dh", "gj", "ll", "nj", "rr", "sh", "th", "xh", "zh"], ..NONE };
     static ARMENIAN: Syllables = Syllables { vowels: "աեէըիոօև", vowel_pairs: &["ու"], second: "", first: "", ..NONE };
     static INDONESIAN: Syllables = Syllables { vowels: "aeiou", pairs: &["kh", "ng", "ny", "sy"], ..NONE };
-    static IRISH: Syllables = Syllables { vowels: "aáeéiíoóuú", pairs: &["bh", "ch", "dh", "fh", "gh", "mh", "ph", "sh", "th"], ..NONE };
     static LATVIAN: Syllables = Syllables { vowels: "aāeēiīoōuū", pairs: &["dz", "dž"], ..NONE };
     static MACEDONIAN: Syllables = Syllables { vowels: "аеиоуѐѝ", ringing: "р", second: "рл", first: "бвгдкптфхц", ..NONE };
     static ROMANIAN: Syllables = Syllables { vowels: "aăâeiîou", pairs: &["ch", "gh"], ..NONE };
     Some(match language {
         "cs" => &CZECH,
-        "eo" => &ESPERANTO,
-        "ga" => &IRISH,
         "hy" => &ARMENIAN,
         "id" | "ms" => &INDONESIAN,
         "lv" => &LATVIAN,
         "mk" => &MACEDONIAN,
         "ro" | "mo" => &ROMANIAN,
-        "sk" => &SLOVAK,
-        "sq" => &ALBANIAN,
         _ => return None,
     })
 }
@@ -151,6 +142,34 @@ struct Rules {
     right: usize,
 }
 
+/// A pattern file without its shorthands: Esperanto's names the endings of its words once
+/// (`\\def\\ver#1{#1as. #1i.}`) and uses them for many words (`\\ver{1a2d}`).
+fn written_out(text: &str) -> String {
+    let Some((head, rest)) = text.split_once("\\patterns{") else { return text.to_string() };
+    let mut short: Vec<(String, String)> = Vec::new();
+    for line in head.lines() {
+        let Some((name, body)) = line.split_once("def\\").and_then(|(_, d)| d.split_once("#1{")) else { continue };
+        let body = written(body.strip_suffix('}').unwrap_or(body), &short);
+        short.push((format!("\\{name}{{"), body));
+    }
+    if short.is_empty() { text.to_string() } else { format!("{head}\\patterns{{{}", written(rest, &short)) }
+}
+
+fn written(text: &str, short: &[(String, String)]) -> String {
+    let mut text = text.to_string();
+    for (name, body) in short {
+        let mut parts = text.split(name.as_str());
+        let mut out = parts.next().unwrap_or("").to_string();
+        for part in parts {
+            let (word, after) = part.split_once('}').unwrap_or((part, ""));
+            out.push_str(&body.replace("#1", word));
+            out.push_str(after);
+        }
+        text = out;
+    }
+    text
+}
+
 impl Rules {
     fn read(text: &str) -> Rules {
         let head = text.split_once("typesetting:").map_or("", |(_, rest)| rest);
@@ -159,6 +178,7 @@ impl Rules {
             value.split_whitespace().next()?.parse::<usize>().ok()
         };
         let plain: String = text.lines().map(|l| l.split('%').next().unwrap_or("")).flat_map(|l| [l, "\n"]).collect();
+        let plain = written_out(&plain);
         let block = |name: &str| plain.split_once(name).and_then(|(_, rest)| rest.split_once('}')).map_or("", |(inside, _)| inside);
         let mut patterns = HashMap::new();
         for pattern in block("\\patterns{").split_whitespace() {
@@ -302,11 +322,14 @@ mod tests {
             ("cs-CZ", "od-po-věd-nost"),
             ("cs-CZ", "čtvr-tek"),
             ("sk-SK", "zod-po-ved-nosť"),
+            ("kk-KZ", "жа-уап-кер-ші-лік"),
+            ("sq-AL", "për-gje-gjë-si"),
+            ("ga-IE", "freag-racht"),
             ("ro-RO", "res-pon-sa-bi-li-ta-te"),
             ("id-ID", "ber-tang-gung"),
             ("lv-LV", "at-bil-dī-ba"),
             ("mk-MK", "од-го-вор-ност"),
-            ("eo", "res-pon-de-co"),
+            ("eo", "res-pon-d-eco"),
             ("fur-IT", "res-pon-sa-bi-li-tât"),
             ("grc", "ἄν-θρω-πος"),
         ] {

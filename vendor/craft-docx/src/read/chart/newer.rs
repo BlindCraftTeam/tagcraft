@@ -355,7 +355,8 @@ pub(super) fn items(space: &El, theme: &[Rgb], w: f32, h: f32) -> Option<Vec<Gra
     if let Some(t) = title(chart) {
         let el = chart.child("cx:title");
         let own = TextFmt::of(el.and_then(|e| e.find("cx:rich")), theme).over(&TextFmt::of(el.and_then(|e| e.child("cx:txPr")), theme));
-        let left = heading(&mut out, &t, area, &own.on(&Face { size: TITLE_SIZE, bold: true, ..face.clone() }), None, Ground::of(el.and_then(|e| e.child("cx:spPr")), theme).as_ref());
+        let own = own.on(&Face { size: TITLE_SIZE, bold: true, ..face.clone() });
+        let left = place_title(&mut out, &t, area, &own, el, Ground::of(el.and_then(|e| e.child("cx:spPr")), theme).as_ref());
         if !yes(el, "overlay").unwrap_or(false) {
             area = left;
         }
@@ -369,7 +370,7 @@ pub(super) fn items(space: &El, theme: &[Rgb], w: f32, h: f32) -> Option<Vec<Gra
         };
         let sp = l.child("cx:spPr");
         let look = LegendLook::plain(TextFmt::of(l.child("cx:txPr"), theme).on(&face));
-        (pos, LegendLook { over: yes(Some(l), "overlay").unwrap_or(false), fill: sp.and_then(|p| fill_colour(p, theme)), paint: Paint::of(sp, theme), line: Ink::given(sp, theme), ..look })
+        (pos, LegendLook { over: yes(Some(l), "overlay").unwrap_or(false), lean: lean(l), fill: sp.and_then(|p| fill_colour(p, theme)), paint: Paint::of(sp, theme), line: Ink::given(sp, theme), ..look })
     });
     let page = Page { theme, face, size: (w, h), plot: Some(plot), legend: key };
     match kind {
@@ -382,6 +383,46 @@ pub(super) fn items(space: &El, theme: &[Rgb], w: f32, h: f32) -> Option<Vec<Gra
         _ => map(&mut out, &page, all.swap_remove(0), area),
     }
     Some(out)
+}
+
+/// Where a title or a legend stands along its side (`align`): 0 at the start, 1 at the end.
+fn lean(e: &El) -> f32 {
+    match e.attr("align") {
+        Some("min") => 0.0,
+        Some("max") => 1.0,
+        _ => 0.5,
+    }
+}
+
+/// The title on the side of `area` its `pos` says, standing along it as its `align` does; returns
+/// the room it leaves.
+fn place_title(out: &mut Vec<GraphicItem>, t: &str, area: Rect, face: &Face, el: Option<&El>, ground: Option<&Ground>) -> Rect {
+    let (pos, lean) = (el.and_then(|e| e.attr("pos")).unwrap_or("t"), el.map_or(0.5, lean));
+    if pos == "t" && lean == 0.5 {
+        return heading(out, t, area, face, None, ground);
+    }
+    // At a side it is a column of a quarter of the chart at most.
+    let side = matches!(pos, "l" | "r");
+    let room = if side { Rect { w: area.w * 0.25, ..area } } else { area };
+    let left = heading(&mut Vec::new(), t, room, face, None, None);
+    let (tall, long) = (left.y - room.y, room.w * 0.8);
+    let lines = if face.w(t) > long { super::canvas::wrap_all(t, long, face) } else { vec![t.to_string()] };
+    let wide = lines.iter().map(|l| face.w(l)).fold(0.0, f32::max) + 4.0;
+    let along = |from: f32, all: f32, own: f32| from + ((all - own) * lean).max(0.0);
+    let at = match pos {
+        "l" => (area.x, along(area.y, area.h, tall)),
+        "r" => (area.right() - wide, along(area.y, area.h, tall)),
+        "b" => (along(area.x, area.w, wide), area.bottom() - tall + PAD),
+        _ => (along(area.x, area.w, wide), area.y),
+    };
+    heading(out, t, room, face, Some(at), ground);
+    let used = (wide + PAD).min(area.w - 1.0);
+    match pos {
+        "l" => Rect { x: area.x + used, w: area.w - used, ..area },
+        "r" => Rect { w: area.w - used, ..area },
+        "b" => Rect { h: left.h, ..area },
+        _ => left,
+    }
 }
 
 /// The chart's own ground: white where the file gives none, as other charts have.
@@ -1050,7 +1091,7 @@ impl Scale {
             let w = (bar + GAP + wide).max(named);
             let head = if name.is_empty() { 0.0 } else { lh + 2.0 };
             let h = (area.h * 0.45).clamp(lh * 2.0, 130.0).min((area.h - head).max(1.0));
-            let (x, y) = (if *pos == Pos::Left { area.x } else { area.right() - w }, area.y + ((area.h - h - head) / 2.0).max(0.0));
+            let (x, y) = (if *pos == Pos::Left { area.x } else { area.right() - w }, area.y + ((area.h - h - head) * look.lean).max(0.0));
             back(out, Rect { x, y, w, h: h + head });
             if head > 0.0 {
                 face.put(out, Rect { x, y, w: named, h: lh }, &name, TextAlign::Left, 0.0);
@@ -1072,7 +1113,7 @@ impl Scale {
         let (fw, tw) = (face.w(&foot) + 2.0, face.w(&top) + 2.0);
         let gap = if named > 0.0 { GAP } else { 0.0 };
         let w = named + gap + fw + GAP + bar + GAP + tw;
-        let (mut x, y) = (area.x + ((area.w - w) / 2.0).max(0.0), if *pos == Pos::Top { area.y } else { area.bottom() - lh });
+        let (mut x, y) = (area.x + ((area.w - w) * look.lean).max(0.0), if *pos == Pos::Top { area.y } else { area.bottom() - lh });
         back(out, Rect { x, y, w, h: lh });
         if named > 0.0 {
             face.put(out, Rect { x, y, w: named, h: lh }, &name, TextAlign::Left, 0.0);
@@ -1187,8 +1228,11 @@ fn map(out: &mut Vec<GraphicItem>, page: &Page, ser: Ser, area: Rect) {
     // The land at the south pole would take half the map: it is there when it has a value.
     let pole = |k: usize| atlas.regions[k].rings.iter().flatten().all(|p| p.1 < -59.0) && atlas.regions.len() > 1;
     let shown = |k: &usize| point_of[*k].is_some() || !(only || pole(*k));
+    // The regions stand from the largest kind to the smallest, so a continent or a country that the
+    // file has as well lies under its parts; those with a value lie over the others.
     let mut patches: Vec<Patch> =
         (0..atlas.regions.len()).filter(shown).map(|k| Patch { rings: atlas.regions[k].rings.clone(), point: point_of[k], region: k }).collect();
+    patches.sort_by_key(|p| p.point.is_some());
     let reach = |r: &[geo::Place], f: fn(&geo::Place) -> f64| r.iter().map(f).fold((f64::INFINITY, f64::NEG_INFINITY), |b, v| (b.0.min(v), b.1.max(v)));
     let spans: Vec<(f64, f64)> = patches.iter().flat_map(|p| &p.rings).map(|r| reach(r, |p| p.0)).collect();
     let centre = middle(&spans);
@@ -1209,7 +1253,7 @@ fn map(out: &mut Vec<GraphicItem>, page: &Page, ser: Ser, area: Rect) {
         Some("albers") => cone(),
         Some("mercator") => geo::Flat::Mercator,
         // Left to Office: states and counties of the United States on a cone, all else on Mercator's.
-        _ if atlas.regions.iter().all(|r| r.rank > 1) && states => cone(),
+        _ if patches.iter().filter(|p| p.point.is_some()).all(|p| atlas.regions[p.region].rank > 1) && states => cone(),
         _ => geo::Flat::Mercator,
     };
     let aside = match flat {

@@ -301,6 +301,8 @@ pub(super) struct LegendLook {
     pub(super) over: bool,
     /// In the top right corner.
     pub(super) corner: bool,
+    /// Where it stands along its side: 0 at the start, 1 at the end.
+    pub(super) lean: f32,
     /// Entries left out, by their number.
     pub(super) gone: Vec<usize>,
     pub(super) fill: Option<Rgb>,
@@ -311,7 +313,7 @@ pub(super) struct LegendLook {
 
 impl LegendLook {
     pub(super) fn plain(face: Face) -> LegendLook {
-        LegendLook { face, over: false, corner: false, gone: Vec::new(), fill: None, paint: None, line: None, place: None }
+        LegendLook { face, over: false, corner: false, lean: 0.5, gone: Vec::new(), fill: None, paint: None, line: None, place: None }
     }
 
     /// The box behind the entries, when the file gives it a look.
@@ -418,7 +420,7 @@ fn side_legend(out: &mut Vec<GraphicItem>, entries: &[Entry], left: bool, area: 
     let block_w = key + GAP + tw;
     let block_h = lh * entries.len() as f32;
     let x = if left { area.x } else { area.right() - block_w };
-    let y0 = area.y + if look.corner { 0.0 } else { ((area.h - block_h) / 2.0).max(0.0) };
+    let y0 = area.y + if look.corner { 0.0 } else { ((area.h - block_h) * look.lean).max(0.0) };
     look.ground(out, Rect { x, y: y0, w: block_w, h: block_h });
     // TagCraft: in a rectangle of its own they are spread over its height, as Word has them.
     let step = if look.corner { (area.h / entries.len() as f32).max(lh) } else { lh };
@@ -450,10 +452,10 @@ fn row_legend(out: &mut Vec<GraphicItem>, entries: &[Entry], top: bool, area: Re
     let y0 = if top { area.y } else { area.bottom() - lh * rows.len() as f32 };
     let wide = |row: &[(String, Key, f32)]| row.iter().map(|(_, _, w)| key + GAP + w).sum::<f32>() + SEP * row.len().saturating_sub(1) as f32;
     let widest = rows.iter().map(|r| wide(r)).fold(0.0, f32::max);
-    look.ground(out, Rect { x: area.x + ((area.w - widest) / 2.0).max(0.0), y: y0, w: widest, h: lh * rows.len() as f32 });
+    look.ground(out, Rect { x: area.x + ((area.w - widest) * look.lean).max(0.0), y: y0, w: widest, h: lh * rows.len() as f32 });
     let step = if look.corner { (area.h / rows.len() as f32).max(lh) } else { lh };
     for (r, row) in rows.iter().enumerate() {
-        let mut x = area.x + ((area.w - wide(row)) / 2.0).max(0.0);
+        let mut x = area.x + ((area.w - wide(row)) * look.lean).max(0.0);
         let y = y0 + step * r as f32 + (step - lh) / 2.0;
         for (s, c, w) in row {
             swatch(out, x, y, lh, key, c);

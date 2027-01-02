@@ -7,10 +7,10 @@ unchanged.
 English: the Moby Hyphenator II word list by Grady Ward (Project Gutenberg, public domain) and
 patterns made from it by the DesignCraft contributors (public domain, CC0 1.0).
 
-The patterns of 35 more languages are from the TeX hyphenation patterns (https://www.hyphenation.org),
+The patterns of 40 more languages are from the TeX hyphenation patterns (https://www.hyphenation.org),
 unchanged too; their source is in TagCraft's own source, in vendor/hyphenation.
 
-The heads of the other files, with their authors and licences, follow. The Italian and Polish files
+The heads of the other files, with their authors and licences, follow. The Italian, Polish and Irish files
 are used under the MIT licence, the Hungarian one under the Mozilla Public License 1.1
 (https://www.mozilla.org/MPL/1.1/), and those under the LPPL under that licence
 (https://www.latex-project.org/lppl/).
@@ -2381,3 +2381,260 @@ texlive:
         can be chosen at format-generation time.  The UTF-8 version only
         provides the default pattern set.  A mechanism similar to the one used
         for 8-bit patterns may be implemented in the future.
+
+==============================================================================
+Slovak (hyph-sk.tex, from the TeX hyphenation patterns, https://www.hyphenation.org)
+==============================================================================
+
+title: Hyphenation patterns for Slovak
+copyright: Copyright (C) 1992 Jana Chlebíková
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+version: 2.0 1992-04-24
+language:
+    name: Slovak
+    tag: sk
+authors:
+  -
+    name: Jana Chlebíková
+    affiliation: Department of Informatics Education, Comenius University, 842 15 Bratislava, Slovakia
+    contact: chlebikj (at) dcs.fmph.uniba.sk
+licence:
+    name: MIT
+    url: http://www.opensource.org/licenses/MIT
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 3
+texlive:
+    encoding: ec
+    babelname: slovak
+    legacy_patterns: skhyph.tex
+    message: Slovak hyphenation patterns
+    description: |-
+        Hyphenation patterns for Slovak in T1/EC and UTF-8 encodings.
+        Original patterns 'skhyphen' are still distributed in the 'csplain'
+        package and loaded with ISO Latin 2 encoding (IL2).
+
+==============================================================================
+Irish (hyph-ga.tex, from the TeX hyphenation patterns, https://www.hyphenation.org)
+==============================================================================
+
+title: Hyphenation patterns for Irish
+copyright: Copyright (C) 2004-2015 Kevin P. Scannell
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information on the package,
+    and http://borel.slu.edu/fleiscin/index.html for details on Irish hyphenation.
+language:
+    name: Irish
+    tag: ga
+version: 1.0 (2004-01-23:15:46:12 CST)
+authors:
+  -
+    name: Kevin P. Scannell
+    contact: scanell (at) slu.edu
+licence:
+    - This file available under any of these licences:
+    -
+        name: GPL
+        version: 2
+        or_later: true
+        url: http://www.gnu.org/licenses/gpl-2.0.html
+        text: >
+            This program is free software; you can redistribute it and/or
+            modify it under the terms of the GNU General Public License
+            as published by the Free Software Foundation; either version 2
+            of the License, or (at your option) any later version.
+
+            This program is distributed in the hope that it will be useful,
+            but WITHOUT ANY WARRANTY; without even the implied warranty of
+            MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+            GNU General Public License for more details.
+    -
+        name: MIT
+        url: https://opensource.org/licenses/MIT
+        text: >
+            Permission is hereby granted, free of charge, to any person
+            obtaining a copy of this software and associated documentation
+            files (the "Software"), to deal in the Software without
+            restriction, including without limitation the rights to use,
+            copy, modify, merge, publish, distribute, sublicense, and/or sell
+            copies of the Software, and to permit persons to whom the
+            Software is furnished to do so, subject to the following
+            conditions:
+
+            The above copyright notice and this permission notice shall be
+            included in all copies or substantial portions of the Software.
+
+            THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+            EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+            OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+            NONINFRINGEMENT.  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+            HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+            WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+            FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+            OTHER DEALINGS IN THE SOFTWARE.
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 3
+texlive:
+    encoding: ec
+    babelname: irish
+    legacy_patterns: gahyph.tex
+    message: Irish hyphenation patterns
+    description: Hyphenation patterns for Irish (Gaeilge) in T1/EC and UTF-8 encodings.
+
+==============================================================================
+Albanian (hyph-sq.tex, from the TeX hyphenation patterns, https://www.hyphenation.org)
+==============================================================================
+
+title: Hyphenation patterns for Albanian
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+
+version: 2025-01-10
+
+changes:
+    - 2020-09-21: Initial version
+    - 2025-01-10: Removed duplicates
+
+authors:
+    -
+        name: Claudio Beccari
+        contact: claudio.beccari@gmail.com
+    -
+        name: Sabina Koliqi
+        contact: sabina.kolici@enaip.piemonte.it
+    -
+        name: Arthur Rosendahl
+        contact: arthur@rosendahl.io
+
+copyright: >
+    Copyright (C) 2020 Claudio Beccari, Sabina Koliqi
+              (C) 2025 Arthur Rosendahl
+
+licence:
+    name: MIT
+    url:  http://opensource.org/licenses/mit-license.php
+    text: >
+          Permission is hereby granted, free of charge, to any person
+          obtaining a copy of this software and associated documentation
+          files (the “Software”), to deal in the Software without
+          restriction, including without limitation the rights to use,
+          copy, modify, merge, publish, distribute, sublicense, and/or
+          sell copies of the Software, and to permit persons to whom the
+          Software is furnished to do so, subject to the following
+          conditions:
+
+          The above copyright notice and this permission notice shall be
+          included in all copies or substantial portions of the Software.
+
+          THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND,
+          EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+          OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+          NONINFRINGEMENT.  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+          HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+          WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+          FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+          OTHER DEALINGS IN THE SOFTWARE.
+
+language:
+    name: Albanian
+    tag:  sq
+
+hyphenmins:
+    generation:
+        left:  1
+        right: 1
+    typesetting:
+        left:  2
+        right: 2
+
+texlive:
+    encoding: ec
+    babelname: albanian
+    message: Albanian hyphenation patterns
+    description: Hyphenation patterns for Albanian in UTF-8 and T1 encoding.
+
+=========================================================================
+
+\message{Albanian Hyphenation Patterns }
+
+==============================================================================
+Kazakh (hyph-kk.tex, from the TeX hyphenation patterns, https://www.hyphenation.org)
+==============================================================================
+
+title: Hyphenation patterns for Kazakh (hyph-kk.tex)
+copyright: Copyright (C) 2010 Mojca Miklavec, 2025 Robert Ermers, 2026 Arthur Rosendahl
+notice: This file is part of the hyph-utf8 package.
+    See https://www.hyphenation.org/tex for more information
+authors:
+  - name: Mojca Miklavec
+  - name: Robert Ermers
+  - name: Arthur Rosendahl
+language:
+    name: Kazakh
+    tag: kk
+licence:
+    name: Public domain
+version: 0.1 Date 7 june 2025
+texlive:
+    encoding: t2a
+    babelname: kazakh
+    message: Kazkakh hyphenation patterns
+    description: Hyphenation patterns for Kazakh in T2A and UTF-8 encodings.
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 2
+
+==========================================
+
+The file has been auto-generated from generate_patterns_kk.rb
+that is part of hyph-utf8.
+
+For more information about UTF-8 hyphenation patterns for TeX and
+links to this file see
+    http://www.tug.org/tex-hyphen/
+
+==============================================================================
+Esperanto (hyph-eo.tex, from the TeX hyphenation patterns, https://www.hyphenation.org)
+==============================================================================
+
+title: Hyphenation patterns for Esperanto
+copyright: Copyright (C) 1999 Sergei B. Pokrovsky (Sergio Pokrovskij)
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+language:
+    name: Esperanto
+    tag: eo
+version: 1.0 1999-08-10
+authors:
+  -
+    name: Sergei B. Pokrovsky
+    contact: pok (at) iis.nsk.su
+licence:
+    name: LPPL
+    version: 1
+    or_later: true
+    url: https://latex-project.org/lppl/
+changes:
+    - 1999-07-25  0.0  First try with the hyphenation patterns by Paul Peeraerts
+    - 1999-08-10  1.0  Complete redesign of the patterns by S.B. Pokrovsky
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 2
+texlive:
+    encoding: il3
+    babelname: esperanto
+    legacy_patterns: eohyph.tex
+    message: Esperanto hyphenation patterns
+    description: |-
+        Hyphenation patterns for Esperanto ISO Latin 3 and UTF-8 encodings.
+        Note that TeX distributions don't ship any suitable fonts in Latin 3
+        encoding, so unless you create your own font support or want to use
+        MlTeX, using native Unicode engines is highly recommended.
+==========================================
+More documentation can be found near the end of this file.

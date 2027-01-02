@@ -288,6 +288,36 @@ fn a_name_wider_than_its_region_can_still_be_read() {
     assert_eq!(fills(&of(&"Finch".repeat(30)), RED), fills(&of("Finch"), RED) + 1);
 }
 
+/// Office has the outline of a whole continent beside those of its countries, and writes the kinds
+/// of regions with a small letter.
+#[test]
+fn a_continent_lies_under_its_countries() {
+    let whole = r#"<cx:geoDataEntityQueryResult><cx:geoDataEntityQuery entityType="continent" entityId="c"/><cx:geoData entityName="Birds" entityId="c"><cx:geoPolygons><cx:geoPolygon polygonId="9" numPoints="4" pcaRings="1,gy4y10m6Bgy4y10m6Bg25v30m6Bgu31z0m6B"/></cx:geoPolygons></cx:geoData></cx:geoDataEntityQueryResult></cx:geoDataEntityQueryResults>"#;
+    let cache = OPEN.replace("CountryRegion", "countryRegion").replace("</cx:geoDataEntityQueryResults>", whole);
+    let items = map_of(&cache, &["Finch"], &[9.0], "");
+    let at = |c: Rgb| items.iter().position(|i| matches!(i, GraphicItem::Path { fill: Some(f), .. } if *f == c)).unwrap();
+    assert!(at(Rgb(217, 217, 217)) < at(RED));
+}
+
+#[test]
+fn titles_and_legends_stand_where_the_file_has_them() {
+    let at = |title: &str, legend: &str| {
+        let more = format!(r#"<cx:legend {legend}/>"#);
+        let space = format!(r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:lvl ptCount="2"><cx:pt idx="0">In</cx:pt><cx:pt idx="1">Out</cx:pt></cx:lvl></cx:strDim><cx:numDim type="val"><cx:lvl ptCount="2"><cx:pt idx="0">3</cx:pt><cx:pt idx="1">-1</cx:pt></cx:lvl></cx:numDim></cx:data></cx:chartData><cx:chart><cx:title {title}><cx:tx><cx:txData><cx:v>Birds</cx:v></cx:txData></cx:tx></cx:title><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="waterfall"><cx:dataId val="0"/></cx:series></cx:plotAreaRegion></cx:plotArea>{more}</cx:chart></cx:chartSpace>"#);
+        let el = crate::xml::parse(space.as_bytes()).unwrap();
+        let items = super::newer::items(&el, &THEME_COLORS, 400.0, 300.0).unwrap();
+        let place = |w: &str| items.iter().find_map(|i| match i {
+            GraphicItem::Text { rect: [x, y, wide, tall], text, .. } if text == w => Some([*x, *y, x + wide, y + tall]),
+            _ => None,
+        }).unwrap();
+        (place("Birds"), place("Increase"))
+    };
+    let (title, key) = at(r#"pos="t" align="min""#, r#"pos="r" align="min""#);
+    let (title2, key2) = at(r#"pos="b" align="max""#, r#"pos="r" align="max""#);
+    assert!(title[0] < 20.0 && title[1] < 20.0 && key[1] < 60.0, "{title:?} {key:?}");
+    assert!(title2[2] > 380.0 && title2[3] > 280.0 && key2[1] > 150.0, "{title2:?} {key2:?}");
+}
+
 #[test]
 fn outlines_that_are_not_packed_are_read_and_broken_ones_leave_the_list() {
     assert!(filled(&map_of(OPEN, &["Finch"], &[9.0], ""), RED).is_some());

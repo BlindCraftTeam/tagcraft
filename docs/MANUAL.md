@@ -302,7 +302,7 @@ What comes across from the Word file:
   message, **Parts in other files**, so that you can open each.
 - **Tracked changes** as if you had accepted them all: deleted text is left out, inserted text is in.
 - **Hyphenation**: where the Word file has *Automatic* hyphenation on, long words are broken at the
-  ends of lines by the rules of their language: most languages of Europe, Turkish, Turkmen, Mongolian, Georgian,
+  ends of lines by the rules of their language: most languages of Europe, Turkish, Turkmen, Kazakh, Mongolian, Georgian,
   Armenian, Afrikaans, Indonesian, Malay and the languages of India. A screen reader gets each word
   whole. Words in other languages are not broken.
 - **Booklets**: a file set up for *Book fold* or *2 pages per sheet* gets one PDF page for each
@@ -1108,7 +1108,7 @@ TagCraft is built with open-source parts that keep their own licences:
 | read-fonts | Reading installed fonts for Embed Fonts | MIT or Apache-2.0 |
 | WordCraft and its craft-libs libraries (ArtCraft Team and the WordCraft contributors), with Krilla | Reading Word files, laying out their pages and writing the PDF | MIT or Apache-2.0 |
 | Hyphenation lists: English (Moby Hyphenator II, Grady Ward), German (Deutschsprachige Trennmustermannschaft), Italian (Claudio Beccari), Polish (Hanna Kołodziejska, Bogusław Jackowski, Marek Ryćko), Portuguese (Pedro J. de Rezende, J. Joao Dias Almeida, Leonardo Araujo, Aline Benevides) | Breaking a Word file's long words at the ends of lines | English: public domain; German, Italian, Polish: MIT; Portuguese: BSD 3-clause |
-| TeX hyphenation patterns (hyphenation.org) for 35 more languages, by the authors named in `vendor/wordcraft-licenses/hyphenation-LICENSES.txt` | The same | MIT, LPPL, BSD-style and free notices; Hungarian (Bence Nagy): MPL 1.1 |
+| TeX hyphenation patterns (hyphenation.org) for 40 more languages, by the authors named in `vendor/wordcraft-licenses/hyphenation-LICENSES.txt` | The same | MIT, LPPL, BSD-style and free notices; Hungarian (Bence Nagy): MPL 1.1 |
 | resvg, usvg and tiny-skia | Drawing the SVG pictures of Word files | MIT or Apache-2.0, BSD 3-clause |
 | Carlito (Łukasz Dziedzic) | Built-in font for Word files set in Calibri, on a computer without it | SIL Open Font License 1.1 |
 | Caladea (Huerta Tipográfica) | The same for Cambria | Apache-2.0 |

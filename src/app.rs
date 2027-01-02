@@ -37,7 +37,7 @@ It is built with these open-source parts, each under its own licence:\n\
 - read-fonts (reading installed fonts for Embed Fonts): MIT or Apache-2.0\n\
 - WordCraft and its craft-libs libraries (reading Word files, laying out their pages, writing the PDF), copyright ArtCraft Team and the WordCraft contributors, with Krilla (writing PDF): MIT or Apache-2.0\n\
 - Hyphenation lists for Word files: English (Moby Hyphenator II, Grady Ward), public domain; German (Deutschsprachige Trennmustermannschaft), Italian (Claudio Beccari) and Polish (Hanna Kołodziejska, Bogusław Jackowski, Marek Ryćko), MIT; Portuguese (Pedro J. de Rezende, J. Joao Dias Almeida, Leonardo Araujo, Aline Benevides), BSD 3-clause\n\
-- TeX hyphenation patterns (hyphenation.org) for 35 more languages, by their authors: MIT, LPPL, BSD-style and free notices; Hungarian (Bence Nagy), MPL 1.1\n\
+- TeX hyphenation patterns (hyphenation.org) for 40 more languages, by their authors: MIT, LPPL, BSD-style and free notices; Hungarian (Bence Nagy), MPL 1.1\n\
 - Carlito (Łukasz Dziedzic), for Word files set in Calibri on a computer without it: SIL Open Font License 1.1\n\
 - Caladea (Huerta Tipográfica), the same for Cambria: Apache-2.0\n\
 - resvg, usvg and tiny-skia (drawing the SVG pictures of Word files): MIT or Apache-2.0, BSD 3-clause\n\
