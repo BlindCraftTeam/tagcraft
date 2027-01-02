@@ -147,6 +147,11 @@ fn inflate(text: &str) -> Option<Vec<u8>> {
 }
 
 impl Atlas {
+    /// An atlas of regions that don't come from the file.
+    pub(super) fn with(regions: Vec<Region>, copyrights: Vec<String>) -> Atlas {
+        Atlas { regions, copyrights, ..Atlas::default() }
+    }
+
     /// The outlines saved in a `cx:geography`; `None` when it has none.
     pub(super) fn of(geography: &El) -> Option<Atlas> {
         let mut out = Atlas::default();

@@ -1,6 +1,5 @@
 //! TagCraft: where words may be broken in the languages WordCraft has no rules for (it breaks their
-//! words as English ones). Most follow the patterns TeX uses (`vendor/hyphenation`); a few, whose
-//! patterns have a licence TagCraft can't take in or none, follow their syllables ([`Syllables`]).
+//! words as English ones): by patterns in the form TeX uses (`vendor/hyphenation`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -20,6 +19,7 @@ fn file(language: &str, cyrillic: bool) -> Option<&'static str> {
         "bs" | "sh" | "sr" | "cnr" if cyrillic => tex!("sh-cyrl"),
         "bs" | "sh" | "sr" | "cnr" => tex!("sh-latn"),
         "ca" => tex!("ca"),
+        "cs" => include_str!("../../../hyphenation/csskhyphen.pat"),
         "cy" => tex!("cy"),
         "da" => tex!("da"),
         "el" => tex!("el-monoton"),
@@ -36,19 +36,25 @@ fn file(language: &str, cyrillic: bool) -> Option<&'static str> {
         "hr" => tex!("hr"),
         "hsb" | "dsb" => tex!("hsb"),
         "hu" => tex!("hu"),
+        "hy" => tex!("hy"),
         "ia" => tex!("ia"),
+        "id" => tex!("id"),
         "is" => tex!("is"),
         "ka" => tex!("ka"),
         "kk" => tex!("kk"),
         "ku" | "kmr" => tex!("kmr"),
         "la" => tex!("la"),
         "lt" => tex!("lt"),
+        "lv" => tex!("lv"),
+        "mk" => tex!("mk"),
+        "ms" => tex!("ms"),
         "mn" => tex!("mn-cyrl"),
         "nb" | "nn" | "no" => tex!("no"),
         "nl" | "fy" => tex!("nl"),
         "oc" => tex!("oc"),
         "pms" => tex!("pms"),
         "rm" => tex!("rm"),
+        "ro" | "mo" => tex!("ro"),
         "sk" => tex!("sk"),
         "sl" => tex!("sl"),
         "sq" => tex!("sq"),
@@ -57,76 +63,6 @@ fn file(language: &str, cyrillic: bool) -> Option<&'static str> {
         "uk" => tex!("uk"),
         _ => return None,
     })
-}
-
-/// A language whose words break between syllables: before the last consonant between two vowels, or
-/// before the last two where they start a syllable together (`tr`, `pl`).
-struct Syllables {
-    vowels: &'static str,
-    /// Letters written together for one sound.
-    pairs: &'static [&'static str],
-    /// The pairs that are a vowel.
-    vowel_pairs: &'static [&'static str],
-    /// Consonants that are a syllable's middle between two others (`prst`).
-    ringing: &'static str,
-    /// Consonants another one goes before in one syllable, and those that go before them.
-    second: &'static str,
-    first: &'static str,
-}
-
-const NONE: Syllables = Syllables { vowels: "", pairs: &[], vowel_pairs: &[], ringing: "", second: "rl", first: "bcdfghkptv" };
-
-fn syllables(language: &str) -> Option<&'static Syllables> {
-    static CZECH: Syllables = Syllables { vowels: "aáeéěiíoóuúůyý", pairs: &["ch"], vowel_pairs: &["ou", "au", "eu"], ringing: "rl", second: "rlř", ..NONE };
-    static ARMENIAN: Syllables = Syllables { vowels: "աեէըիոօև", vowel_pairs: &["ու"], second: "", first: "", ..NONE };
-    static INDONESIAN: Syllables = Syllables { vowels: "aeiou", pairs: &["kh", "ng", "ny", "sy"], ..NONE };
-    static LATVIAN: Syllables = Syllables { vowels: "aāeēiīoōuū", pairs: &["dz", "dž"], ..NONE };
-    static MACEDONIAN: Syllables = Syllables { vowels: "аеиоуѐѝ", ringing: "р", second: "рл", first: "бвгдкптфхц", ..NONE };
-    static ROMANIAN: Syllables = Syllables { vowels: "aăâeiîou", pairs: &["ch", "gh"], ..NONE };
-    Some(match language {
-        "cs" => &CZECH,
-        "hy" => &ARMENIAN,
-        "id" | "ms" => &INDONESIAN,
-        "lv" => &LATVIAN,
-        "mk" => &MACEDONIAN,
-        "ro" | "mo" => &ROMANIAN,
-        _ => return None,
-    })
-}
-
-impl Syllables {
-    /// The places in `word`, lower case letters, before which a syllable starts.
-    fn points(&self, word: &[char]) -> Vec<usize> {
-        // its sounds: where each starts, its first letter when it is a single one, whether it is a vowel
-        let mut sounds: Vec<(usize, Option<char>, bool)> = Vec::with_capacity(word.len());
-        let mut at = 0;
-        while let Some(&c) = word.get(at) {
-            let pair: String = word.iter().skip(at).take(2).collect();
-            if self.vowel_pairs.contains(&pair.as_str()) || self.pairs.contains(&pair.as_str()) {
-                sounds.push((at, None, self.vowel_pairs.contains(&pair.as_str())));
-                at += 2;
-            } else {
-                sounds.push((at, Some(c), self.vowels.contains(c)));
-                at += 1;
-            }
-        }
-        for k in 1..sounds.len().saturating_sub(1) {
-            let alone = !sounds[k - 1].2 && !sounds[k + 1].2;
-            sounds[k].2 |= alone && sounds[k].1.is_some_and(|c| self.ringing.contains(c));
-        }
-        let vowels: Vec<usize> = (0..sounds.len()).filter(|k| sounds[*k].2).collect();
-        let mut out = Vec::new();
-        for (a, b) in vowels.iter().zip(vowels.iter().skip(1)) {
-            let between = b - a - 1;
-            if between == 0 {
-                continue;
-            }
-            let is = |k: usize, of: &str| sounds[k].1.is_some_and(|c| of.contains(c));
-            let two = between > 1 && is(b - 1, self.second) && is(b - 2, self.first);
-            out.push(sounds[b - if two { 2 } else { 1 }].0);
-        }
-        out
-    }
 }
 
 /// A language's patterns with the fewest letters its file leaves before and after a hyphen.
@@ -180,8 +116,10 @@ impl Rules {
         let plain: String = text.lines().map(|l| l.split('%').next().unwrap_or("")).flat_map(|l| [l, "\n"]).collect();
         let plain = written_out(&plain);
         let block = |name: &str| plain.split_once(name).and_then(|(_, rest)| rest.split_once('}')).map_or("", |(inside, _)| inside);
+        // the Czech file is its patterns alone
+        let all = if plain.contains("\\patterns{") { block("\\patterns{") } else { &plain };
         let mut patterns = HashMap::new();
-        for pattern in block("\\patterns{").split_whitespace() {
+        for pattern in all.split_whitespace() {
             let (mut letters, mut numbers) = (Vec::new(), vec![0u8]);
             for c in pattern.chars() {
                 match (c.to_digit(10), numbers.last_mut()) {
@@ -273,22 +211,13 @@ pub(super) fn points(word: &str, lang: ProofLang) -> Option<Vec<usize>> {
     let language = language(&lang)?;
     let letters: Vec<char> = word.chars().map(|c| if c == '\u{2019}' { '\'' } else { c.to_lowercase().next().unwrap_or(c) }).collect();
     let cyrillic = letters.iter().any(|c| ('\u{400}'..='\u{52f}').contains(c));
-    let by_file = file(language, cyrillic).map(rules);
-    let by_syllable = syllables(language);
-    if by_file.is_none() && by_syllable.is_none() {
-        return None;
-    }
+    let rules = rules(file(language, cyrillic)?);
     let mut out = Vec::new();
     let mut start = 0;
     // An article or an ending set off by an apostrophe is a word of its own.
     for part in letters.split(|c| *c == '\'') {
-        let (found, left, right) = match (&by_file, by_syllable) {
-            (Some(r), _) => (r.points(part), r.left, r.right),
-            (None, Some(s)) => (s.points(part), 2, 2),
-            (None, None) => (Vec::new(), 2, 2),
-        };
         if part.len() >= 5 {
-            out.extend(found.into_iter().filter(|p| *p >= left && *p + right <= part.len()).map(|p| start + p));
+            out.extend(rules.points(part).into_iter().filter(|p| *p >= rules.left && *p + rules.right <= part.len()).map(|p| start + p));
         }
         start += part.len() + 1;
     }
@@ -335,7 +264,7 @@ mod tests {
         ] {
             assert_eq!(broken(&word.replace('-', ""), tag), word, "{tag}");
         }
-        // the breaks of every other language with a file or syllables, looked at one by one
+        // the breaks of every other language with a file, looked at one by one
         for (tag, word) in [
             ("da-DK", "ansvarlighed"), ("nb-NO", "ansvarlighet"), ("nn-NO", "kjennskapen"), ("et-EE", "vastutustundlik"), ("lt-LT", "atsakomybė"),
             ("is-IS", "ábyrgðarfullur"), ("sl-SI", "odgovornost"), ("el-GR", "υπευθυνότητα"), ("uk-UA", "відповідальність"), ("be-BY", "адказнасць"),

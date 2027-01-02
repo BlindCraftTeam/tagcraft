@@ -82,6 +82,11 @@ fn is_connector(name: &str) -> bool {
     name.starts_with("bentConnector") || name.starts_with("curvedConnector")
 }
 
+/// How many adjust values preset `name` has.
+pub fn adjusts(name: &str) -> usize {
+    adjust_defaults(name).len()
+}
+
 impl Preset {
     pub fn new(name: &str) -> Preset {
         Preset { name: name.to_string(), adj: Vec::new(), flip_v: false }

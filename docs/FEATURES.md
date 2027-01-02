@@ -111,12 +111,14 @@ keeps the window size chosen with Ctrl and plus. See
   buttons and drop-down lists, from Word's older form fields, its content controls and the Control
   Toolbox, each named from its help text, its title or the words beside it, in a Form tag
   where it stands in its paragraph.
+- The parts of a master document that are files of their own are put in their places.
 - Equations, Word's ready-made shapes, WordArt and drawings are drawn as they are in Word, and
   equations are tagged as formulas. Page counts and other fields show what Word printed, and a field
   for today's date shows today's.
 - Charts are drawn as charts, with their axes, legends, labels and titles: columns, bars, lines, pies,
   areas, points, bubbles, radars, surfaces and share prices, flat and in 3-D, and Word 2016's kinds. A
-  map chart is drawn from the outlines saved in the file.
+  map chart is drawn from the outlines saved in the file, or from TagCraft's own of countries, states,
+  provinces, regions and the counties of the United States.
 - Text deleted with tracked changes is left out, with the rows, columns and list numbers that went
   with it; inserted text is in.
 - Borders of pages, paragraphs, tables and pictures are drawn with their double, thick and thin
@@ -124,10 +126,11 @@ keeps the window size chosen with Ctrl and plus. See
   are cut to the shapes Word cuts them to. Shadows, glows, soft edges, reflections, bevels and 3-D
   turns of pictures and shapes are drawn, and are decoration to a screen reader.
 - SmartArt is drawn as shapes, and its words are tagged as text, with its bullets and numbers as lists.
+  Where the file has no drawing of it, TagCraft lays it out by the rules the file has for it.
 - Page colours, fades, patterns and background pictures are drawn when the Word file shows them. They
   are decoration, so screen readers skip them.
 - Where the Word file asks for automatic hyphenation, long words are broken at the ends of lines by
-  the rules of their language: most languages of Europe, Turkish, Turkmen, Mongolian, Georgian,
+  the rules of their language: most languages of Europe, Turkish, Turkmen, Kazakh, Mongolian, Georgian,
   Armenian, Afrikaans, Indonesian, Malay and the languages of India. A screen reader gets each word
   whole. Words in other languages are not broken.
 - A file set up as a booklet, or with two pages on a sheet, gets a PDF page for each of its pages,

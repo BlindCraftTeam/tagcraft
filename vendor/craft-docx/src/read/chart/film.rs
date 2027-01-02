@@ -227,10 +227,9 @@ pub(super) fn stroke(out: &mut Vec<GraphicItem>, segs: &[PathSeg], color: Rgb, a
     finite(segs) && on_film(out, alpha < 0.999, |f| f.stroke(segs, rgb(color), alpha, width))
 }
 
-/// The faces that draw `s` in `face`, each with its share: the font's own, and another's for
-/// letters it hasn't.
-fn width(face: &Face, font: &str, s: &str) -> f32 {
-    let own = word::resolve(face.font.as_deref().unwrap_or(font), face.bold, face.italic).face;
+/// How wide `s` is in letters of one point: in the font's own, and in another's for those it hasn't.
+pub(crate) fn width(font: &str, bold: bool, italic: bool, s: &str) -> f32 {
+    let own = word::resolve(font, bold, italic).face;
     let mut runs: Vec<(bool, String)> = Vec::new();
     for c in s.chars() {
         let has = own.covers(c);
@@ -244,7 +243,7 @@ fn width(face: &Face, font: &str, s: &str) -> f32 {
         (sum / f.upem.max(1.0)) as f32
     };
     let of = |(has, s): &(bool, String)| {
-        let other = if *has { None } else { FontDb::global().fallback_for_run(&s.chars().collect::<Vec<_>>(), own.id(), face.bold, face.italic) };
+        let other = if *has { None } else { FontDb::global().fallback_for_run(&s.chars().collect::<Vec<_>>(), own.id(), bold, italic) };
         other.map_or_else(|| wide(own.get(), s), |f| wide(&f, s))
     };
     runs.iter().map(of).sum()
@@ -258,7 +257,7 @@ pub(super) fn measured(face: &Face, s: &str) -> Option<f32> {
         if let Some(w) = r.widths.get(&key) {
             return Some(w * face.size);
         }
-        let w = width(face, &r.stock.font, s);
+        let w = width(face.font.as_deref().unwrap_or(&r.stock.font), face.bold, face.italic, s);
         let w = if w.is_finite() { w } else { return None };
         if r.widths.len() < MAX_WIDTHS {
             r.widths.insert(key, w);

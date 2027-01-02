@@ -7,13 +7,19 @@ unchanged.
 English: the Moby Hyphenator II word list by Grady Ward (Project Gutenberg, public domain) and
 patterns made from it by the DesignCraft contributors (public domain, CC0 1.0).
 
-The patterns of 40 more languages are from the TeX hyphenation patterns (https://www.hyphenation.org),
+The patterns of 41 more languages are from the TeX hyphenation patterns (https://www.hyphenation.org),
 unchanged too; their source is in TagCraft's own source, in vendor/hyphenation.
 
 The heads of the other files, with their authors and licences, follow. The Italian, Polish and Irish files
 are used under the MIT licence, the Hungarian one under the Mozilla Public License 1.1
 (https://www.mozilla.org/MPL/1.1/), and those under the LPPL under that licence
-(https://www.latex-project.org/lppl/).
+(https://www.latex-project.org/lppl/). The Latvian one is used under the GNU Lesser General Public License 2.1,
+whose text is in hyphenation-Latvian-LGPL-2.1.txt beside this file.
+
+The patterns of Armenian, Indonesian, Macedonian, Malay and Romanian were made for TagCraft from the
+hyphenated words of the English Wiktionary (https://en.wiktionary.org, by its authors), as
+https://kaikki.org gives them. They are under the Creative Commons Attribution-ShareAlike 4.0 licence
+(https://creativecommons.org/licenses/by-sa/4.0/).
 
 ----------------------------------------------------------------------
 German
@@ -2638,3 +2644,62 @@ texlive:
         MlTeX, using native Unicode engines is highly recommended.
 ==========================================
 More documentation can be found near the end of this file.
+
+==============================================================================
+Czech (csskhyphen.pat, https://github.com/ondrejsojka/cshyphen)
+==============================================================================
+
+Authors: Petr Sojka <sojka@fi.muni.cz>, Ondrej Sojka <454904 (at) mail.muni.cz>
+
+Version: 2021-07-21
+Czechoslovak hyphenation patterns
+Generated with correct optimized parameters (cs-sojka-correctoptimized.par)
+For further information, see TUGboat issue with proceedings of TUG 2021
+For source code, see github.com/tensojka/cshyphen
+
+
+MIT License
+Copyright (c) 2019 Sojka
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+==============================================================================
+Latvian (hyph-lv.tex, from the TeX hyphenation patterns, https://www.hyphenation.org)
+==============================================================================
+
+title: Hyphenation patterns for Latvian
+copyright: Copyright (C) 2004-2005 Janis Vilims
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+source: >
+    Latvian Lingucomponents for OpenOffice,
+    http://sourceforge.net/projects/openoffice-lv
+language:
+    name: Latvian
+    tag: lv
+version: 0.3, 2005-09-14
+authors:
+  -
+    name: Janis Vilims
+    contact: jvilims (at) apollo.lv
+licence:
+    - This file is available under any of the following licences, at your option:
+    -
+        name: LGPL
+        version: 2.1
+        url: http://www.gnu.org/copyleft/lesser.txt
+    -
+        name: GPL
+        version: 2
+        or_later: true
+        url: http://www.gnu.org/licenses/gpl.html
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 2
+texlive:
+    encoding: l7x
+    babelname: latvian
+    message: Latvian hyphenation patterns
+    description: Hyphenation patterns for Latvian in L7X and UTF-8 encodings.
+

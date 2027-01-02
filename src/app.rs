@@ -37,7 +37,10 @@ It is built with these open-source parts, each under its own licence:\n\
 - read-fonts (reading installed fonts for Embed Fonts): MIT or Apache-2.0\n\
 - WordCraft and its craft-libs libraries (reading Word files, laying out their pages, writing the PDF), copyright ArtCraft Team and the WordCraft contributors, with Krilla (writing PDF): MIT or Apache-2.0\n\
 - Hyphenation lists for Word files: English (Moby Hyphenator II, Grady Ward), public domain; German (Deutschsprachige Trennmustermannschaft), Italian (Claudio Beccari) and Polish (Hanna Kołodziejska, Bogusław Jackowski, Marek Ryćko), MIT; Portuguese (Pedro J. de Rezende, J. Joao Dias Almeida, Leonardo Araujo, Aline Benevides), BSD 3-clause\n\
-- TeX hyphenation patterns (hyphenation.org) for 40 more languages, by their authors: MIT, LPPL, BSD-style and free notices; Hungarian (Bence Nagy), MPL 1.1\n\
+- TeX hyphenation patterns (hyphenation.org) for 41 more languages, by their authors: MIT, LPPL, BSD-style and free notices; Hungarian (Bence Nagy), MPL 1.1; Latvian (Janis Vilims), LGPL 2.1\n\
+- Map outlines from Natural Earth (naturalearthdata.com): public domain\n\
+- Czech hyphenation patterns (Petr and Ondřej Sojka): MIT\n\
+- Armenian, Indonesian, Macedonian, Malay and Romanian hyphenation patterns, made from the words of the English Wiktionary by its authors: CC BY-SA 4.0\n\
 - Carlito (Łukasz Dziedzic), for Word files set in Calibri on a computer without it: SIL Open Font License 1.1\n\
 - Caladea (Huerta Tipográfica), the same for Cambria: Apache-2.0\n\
 - resvg, usvg and tiny-skia (drawing the SVG pictures of Word files): MIT or Apache-2.0, BSD 3-clause\n\
@@ -826,8 +829,9 @@ impl App {
             return Some(Dialog::WordPassword { path: p, password: String::new(), wrong: false });
         }
         let (tx, rx) = std::sync::mpsc::channel();
+        let from = p.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(crate::word::make(&bytes, password.as_deref()));
+            let _ = tx.send(crate::word::make_at(&bytes, password.as_deref(), Some(&from)));
         });
         // a picture of the window (--screenshot) waits for the PDF, so it always shows it
         let first = if self.screenshot.is_some() { rx.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected) } else { rx.recv_timeout(WORD_AT_ONCE) };

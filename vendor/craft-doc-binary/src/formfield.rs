@@ -8,6 +8,9 @@
 //! (`sprmCFData`); that character's `sprmCPicLocation` is where the data is in the Data stream,
 //! as a NilPICFAndBinData (§2.9.157).
 //!
+//! Word 6.0 and Word 95 keep the same data, in the WordDocument stream, in an older form no public
+//! specification describes ([`parse_old`]).
+//!
 //! [`InlineObject::Field`]: craft_wordmodel::para::InlineObject::Field
 
 use crate::sprm;
@@ -28,8 +31,8 @@ pub(crate) fn is_field_data(chpx: &[u8]) -> bool {
 }
 
 /// The `w:ffData` element of the form field data at `fc` in the Data stream; `None` when what is
-/// there is not form field data.
-pub(crate) fn xml(data: &[u8], fc: u32) -> Option<String> {
+/// there is not form field data. `old`: the file is a Word 6.0/95 one, whose texts are in this code page.
+pub(crate) fn xml(data: &[u8], fc: u32, old: Option<u16>) -> Option<String> {
     let at = fc as usize;
     let head = data.get(at..at.checked_add(6)?)?;
     let lcb = i32::from_le_bytes([head[0], head[1], head[2], head[3]]);
@@ -38,7 +41,27 @@ pub(crate) fn xml(data: &[u8], fc: u32) -> Option<String> {
     if cb_header < 6 || lcb <= cb_header {
         return None;
     }
-    parse(data.get(at.checked_add(cb_header)?..at.checked_add(lcb)?)?)
+    let bin = data.get(at.checked_add(cb_header)?..at.checked_add(lcb)?)?;
+    match old {
+        Some(code_page) => parse_old(bin, code_page),
+        None => parse(bin),
+    }
+}
+
+/// What a form field's data says, whichever version wrote it.
+#[derive(Default)]
+struct Form {
+    /// The data's first bits (FFDataBits), the same in every version.
+    bits: u16,
+    max_len: u16,
+    half_points: u16,
+    name: String,
+    default_text: String,
+    default_value: u16,
+    format: String,
+    help: String,
+    status: String,
+    entries: Vec<String>,
 }
 
 struct Reader<'a> {
@@ -61,6 +84,21 @@ impl Reader<'_> {
         Some(char::decode_utf16(units).filter_map(Result::ok).filter(|c| !c.is_control()).collect())
     }
 
+    /// A text of one-byte characters after its length in one byte.
+    fn short_text(&mut self, code_page: u16) -> Option<String> {
+        let n = usize::from(*self.bytes.get(self.at)?);
+        let b = self.bytes.get(self.at + 1..(self.at + 1).checked_add(n)?)?;
+        self.at += 1 + n;
+        Some(crate::piece::bytes_text(code_page, b).chars().filter(|c| !c.is_control()).collect())
+    }
+
+    /// The same with a null after it.
+    fn short_textz(&mut self, code_page: u16) -> Option<String> {
+        let text = self.short_text(code_page)?;
+        self.at += 1;
+        Some(text)
+    }
+
     /// An Xstz: a length, that many characters, and a null.
     fn xstz(&mut self) -> Option<String> {
         let n = usize::from(self.u16()?);
@@ -75,25 +113,17 @@ fn parse(bin: &[u8]) -> Option<String> {
     if (r.u16()?, r.u16()?) != (0xFFFF, 0xFFFF) {
         return None;
     }
-    let bits = r.u16()?;
-    let kind = bits & 3;
-    let result = (bits >> 2) & 0x1F;
-    let (own_help, own_status, protected, exact_size) = (bits & 0x80 != 0, bits & 0x100 != 0, bits & 0x200 != 0, bits & 0x400 != 0);
-    let (text_type, recalc) = ((bits >> 11) & 7, bits & 0x4000 != 0);
-    let max_len = r.u16()?;
-    let half_points = r.u16()?;
-    let name = r.xstz()?;
-    let (default_text, default_value) = match kind {
-        0 => (r.xstz()?, 0),
-        1 | 2 => (String::new(), r.u16()?),
+    let mut f = Form { bits: r.u16()?, max_len: r.u16()?, half_points: r.u16()?, name: r.xstz()?, ..Form::default() };
+    match f.bits & 3 {
+        0 => f.default_text = r.xstz()?,
+        1 | 2 => f.default_value = r.u16()?,
         _ => return None,
-    };
+    }
     // The rest may be cut short in a damaged file: what is missing is empty.
-    let format = r.xstz().unwrap_or_default();
-    let help = r.xstz().unwrap_or_default();
-    let status = r.xstz().unwrap_or_default();
-    let mut entries: Vec<String> = Vec::new();
-    if kind == 2 {
+    f.format = r.xstz().unwrap_or_default();
+    f.help = r.xstz().unwrap_or_default();
+    f.status = r.xstz().unwrap_or_default();
+    if f.bits & 3 == 2 {
         // the macros run on entry and on exit, then the list's entries (an STTB)
         let _ = (r.xstz(), r.xstz());
         if r.u16() == Some(0xFFFF)
@@ -102,73 +132,114 @@ fn parse(bin: &[u8]) -> Option<String> {
             for _ in 0..usize::from(count).min(MAX_ENTRIES) {
                 let Some(text) = r.u16().and_then(|n| r.text(usize::from(n))) else { break };
                 r.at = r.at.saturating_add(usize::from(extra));
-                entries.push(text);
+                f.entries.push(text);
             }
         }
     }
+    Some(f.xml())
+}
 
-    let val = |element: &str, value: &str| format!("<w:{element} w:val=\"{}\"/>", escape(value));
-    let said = |element: &str, text: &str, own: bool| {
-        if text.is_empty() { String::new() } else { format!("<w:{element} w:type=\"{}\" w:val=\"{}\"/>", if own { "text" } else { "autoText" }, escape(text)) }
-    };
-    let mut out = String::from("<w:ffData>");
-    out.push_str(&val("name", &name));
-    out.push_str(if protected { "<w:enabled w:val=\"0\"/>" } else { "<w:enabled/>" });
-    out.push_str(&val("calcOnExit", if recalc { "1" } else { "0" }));
-    out.push_str(&said("helpText", &help, own_help));
-    out.push_str(&said("statusText", &status, own_status));
-    match kind {
-        0 => {
-            out.push_str("<w:textInput>");
-            let of_type = match text_type {
-                1 => "number",
-                2 => "date",
-                3 => "currentDate",
-                4 => "currentTime",
-                5 => "calculated",
-                _ => "",
-            };
-            if !of_type.is_empty() {
-                out.push_str(&val("type", of_type));
-            }
-            if !default_text.is_empty() {
-                out.push_str(&val("default", &default_text));
-            }
-            if max_len > 0 {
-                out.push_str(&val("maxLength", &max_len.to_string()));
-            }
-            if !format.is_empty() {
-                out.push_str(&val("format", &format));
-            }
-            out.push_str("</w:textInput>");
-        }
-        1 => {
-            out.push_str("<w:checkBox>");
-            if exact_size && half_points > 0 {
-                out.push_str(&val("size", &half_points.to_string()));
-            } else {
-                out.push_str("<w:sizeAuto/>");
-            }
-            out.push_str(&val("default", if default_value != 0 { "1" } else { "0" }));
-            if result != NO_RESULT {
-                out.push_str(&val("checked", if result != 0 { "1" } else { "0" }));
-            }
-            out.push_str("</w:checkBox>");
-        }
-        _ => {
-            out.push_str("<w:ddList>");
-            if result != NO_RESULT {
-                out.push_str(&val("result", &result.to_string()));
-            }
-            out.push_str(&val("default", &default_value.to_string()));
-            for e in &entries {
-                out.push_str(&val("listEntry", e));
-            }
-            out.push_str("</w:ddList>");
+/// The data as Word 6.0 and Word 95 write it: no version before the bits, two more bytes after a
+/// check box's size, and texts of one-byte characters. The layout is that of the form fields of 24
+/// real files, each of whose data it reads to the last byte; that of a list's entries is from
+/// LibreOffice's reader (version 3.3), for none of those files has a list.
+fn parse_old(bin: &[u8], code_page: u16) -> Option<String> {
+    let mut r = Reader { bytes: bin, at: 0 };
+    let mut f = Form { bits: r.u16()?, max_len: r.u16()?, half_points: r.u16()?, ..Form::default() };
+    r.u16()?;
+    f.name = r.short_textz(code_page)?;
+    match f.bits & 3 {
+        0 => f.default_text = r.short_textz(code_page)?,
+        1 | 2 => f.default_value = r.u16()?,
+        _ => return None,
+    }
+    f.format = r.short_textz(code_page).unwrap_or_default();
+    f.help = r.short_textz(code_page).unwrap_or_default();
+    f.status = r.short_textz(code_page).unwrap_or_default();
+    if f.bits & 3 == 2 {
+        let _ = (r.short_textz(code_page), r.short_textz(code_page));
+        // the list's size, then its count twice, 0, 10, a number for each entry, and the entries
+        let _ = r.u16();
+        let count = r.u16().map_or(0, usize::from);
+        if r.u16().map(usize::from) == Some(count) && (r.u16(), r.u16()) == (Some(0), Some(10)) {
+            r.at = r.at.saturating_add(count * 2);
+            f.entries = std::iter::from_fn(|| r.short_text(code_page)).take(count.min(MAX_ENTRIES)).collect();
         }
     }
-    out.push_str("</w:ffData>");
-    Some(out)
+    Some(f.xml())
+}
+
+impl Form {
+    /// The `w:ffData` element that says the same.
+    fn xml(&self) -> String {
+        let Form { bits, max_len, half_points, name, default_text, default_value, format, help, status, entries } = self;
+        let (bits, max_len, half_points, default_value) = (*bits, *max_len, *half_points, *default_value);
+        let (kind, result) = (bits & 3, (bits >> 2) & 0x1F);
+        let (own_help, own_status, protected, exact_size) = (bits & 0x80 != 0, bits & 0x100 != 0, bits & 0x200 != 0, bits & 0x400 != 0);
+        let (text_type, recalc) = ((bits >> 11) & 7, bits & 0x4000 != 0);
+        let val = |element: &str, value: &str| format!("<w:{element} w:val=\"{}\"/>", escape(value));
+        let said = |element: &str, text: &str, own: bool| {
+            if text.is_empty() { String::new() } else { format!("<w:{element} w:type=\"{}\" w:val=\"{}\"/>", if own { "text" } else { "autoText" }, escape(text)) }
+        };
+        let mut out = String::from("<w:ffData>");
+        out.push_str(&val("name", name));
+        out.push_str(if protected { "<w:enabled w:val=\"0\"/>" } else { "<w:enabled/>" });
+        out.push_str(&val("calcOnExit", if recalc { "1" } else { "0" }));
+        out.push_str(&said("helpText", help, own_help));
+        out.push_str(&said("statusText", status, own_status));
+        match kind {
+            0 => {
+                out.push_str("<w:textInput>");
+                let of_type = match text_type {
+                    1 => "number",
+                    2 => "date",
+                    3 => "currentDate",
+                    4 => "currentTime",
+                    5 => "calculated",
+                    _ => "",
+                };
+                if !of_type.is_empty() {
+                    out.push_str(&val("type", of_type));
+                }
+                if !default_text.is_empty() {
+                    out.push_str(&val("default", default_text));
+                }
+                if max_len > 0 {
+                    out.push_str(&val("maxLength", &max_len.to_string()));
+                }
+                if !format.is_empty() {
+                    out.push_str(&val("format", format));
+                }
+                out.push_str("</w:textInput>");
+            }
+            1 => {
+                out.push_str("<w:checkBox>");
+                if exact_size && half_points > 0 {
+                    out.push_str(&val("size", &half_points.to_string()));
+                } else {
+                    out.push_str("<w:sizeAuto/>");
+                }
+                out.push_str(&val("default", if default_value != 0 { "1" } else { "0" }));
+                if result != NO_RESULT {
+                    out.push_str(&val("checked", if result != 0 { "1" } else { "0" }));
+                }
+                out.push_str("</w:checkBox>");
+            }
+            _ => {
+                out.push_str("<w:ddList>");
+                if result != NO_RESULT {
+                    out.push_str(&val("result", &result.to_string()));
+                }
+                out.push_str(&val("default", &default_value.to_string()));
+                for e in entries {
+                    out.push_str(&val("listEntry", e));
+                }
+                out.push_str("</w:ddList>");
+            }
+        }
+        out.push_str("</w:ffData>");
+        out
+    }
 }
 
 /// Text as an XML attribute value.
@@ -245,7 +316,7 @@ mod tests {
         let bin = ffdata(0x0180, 40, 0, "FullName", Some("Ada & \"Co\""), 0, ["", "Help <me>", "Your full name"], &[]);
         let stream = in_stream(17, &bin);
         assert_eq!(
-            xml(&stream, 17).as_deref(),
+            xml(&stream, 17, None).as_deref(),
             Some(concat!(
                 "<w:ffData><w:name w:val=\"FullName\"/><w:enabled/><w:calcOnExit w:val=\"0\"/>",
                 "<w:helpText w:type=\"text\" w:val=\"Help &lt;me&gt;\"/><w:statusText w:type=\"text\" w:val=\"Your full name\"/>",
@@ -283,14 +354,51 @@ mod tests {
         );
     }
 
+    /// A text of a Word 6.0/95 form field.
+    fn short(text: &[u8]) -> Vec<u8> {
+        [&[text.len() as u8][..], text, &[0]].concat()
+    }
+
+    #[test]
+    fn a_form_field_of_word_95_gives_the_same() {
+        // as real files hold them: a check box whose default is ticked, and one ticked by hand
+        let check = |bits: u16, default: u16| {
+            let numbers: Vec<u8> = [bits, 0, 20, 0].iter().flat_map(|n| n.to_le_bytes()).collect();
+            [numbers, short(b"Check5"), default.to_le_bytes().to_vec(), short(b"").repeat(5)].concat()
+        };
+        let of = |bin: &[u8]| {
+            let mut stream = in_stream(7, bin);
+            // these versions' header has 58 bytes
+            stream.drain(7 + 6..7 + 16);
+            stream[7..13].copy_from_slice(&[(58 + bin.len()) as u8, 0, 0, 0, 58, 0]);
+            xml(&stream, 7, Some(1252)).unwrap()
+        };
+        let by_default = of(&check(0x65, 1));
+        assert!(by_default.contains("w:val=\"Check5\"") && by_default.contains("<w:default w:val=\"1\"/>") && !by_default.contains("w:checked"), "{by_default}");
+        assert!(of(&check(0x65, 0)).contains("<w:default w:val=\"0\"/></w:checkBox>"));
+        assert!(of(&check(0x05, 0)).contains("<w:checked w:val=\"1\"/>"));
+        // a text field's texts are in the file's code page
+        let text = [vec![0; 8], short(b"Text1"), short(b"Caf\xE9"), short(b"").repeat(5)].concat();
+        assert!(of(&text).contains("<w:default w:val=\"Café\"/>"));
+        // a list and its entries
+        let list: Vec<u8> = [2u16 | 1 << 2, 0, 0, 0].iter().flat_map(|n| n.to_le_bytes()).collect();
+        let counts: Vec<u8> = [30u16, 2, 2, 0, 10, 0, 0].iter().flat_map(|n| n.to_le_bytes()).collect();
+        let list = [list, short(b"Bird"), vec![0, 0], short(b"").repeat(5), counts, b"\x04Wren\x05Finch".to_vec()].concat();
+        assert!(of(&list).contains("<w:result w:val=\"1\"/><w:default w:val=\"0\"/><w:listEntry w:val=\"Wren\"/><w:listEntry w:val=\"Finch\"/>"));
+        // cut short, it is refused or keeps what there is
+        for end in 0..list.len() {
+            let _ = parse_old(&list[..end], 1252);
+        }
+    }
+
     #[test]
     fn what_is_not_form_field_data_is_refused() {
         // a picture's header in place of the data's, a location past the stream's end, data cut short
         assert_eq!(parse(&[0x44, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]), None);
         let stream = in_stream(0, &ffdata(0, 0, 0, "A", Some(""), 0, ["", "", ""], &[]));
-        assert_eq!(xml(&stream, 4000), None);
-        assert_eq!(xml(&stream[..80], 0), None);
-        assert_eq!(xml(&[], 0), None);
+        assert_eq!(xml(&stream, 4000, None), None);
+        assert_eq!(xml(&stream[..80], 0, None), None);
+        assert_eq!(xml(&[], 0, None), None);
         // a text field whose texts after the name are missing still gives its name
         let short = ffdata(0, 0, 0, "Only", Some("x"), 0, ["", "", ""], &[]);
         let cut = &short[..short.len() - 20];

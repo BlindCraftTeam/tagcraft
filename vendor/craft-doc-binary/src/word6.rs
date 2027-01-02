@@ -200,6 +200,8 @@ fn fib(word: &[u8]) -> Result<(Fib, Head), DocbinError> {
 
 /// Everything the walk needs from a Word 6.0/95 file besides its text stream.
 pub(crate) struct Content {
+    /// TagCraft: the code page of what no run's font or language gives one.
+    pub(crate) code_page: u16,
     pub(crate) fib: Fib,
     pub(crate) pieces: PieceTable,
     /// Character formatting, translated to Word 97 grpprls.
@@ -321,6 +323,7 @@ pub(crate) fn content(word: &[u8]) -> Result<Content, DocbinError> {
     );
     let bookmarks = pascal_strings(word, table(pair::STTBF_BKMK)).map(|s| crate::piece::bytes_text(default_code_page, s)).collect();
     Ok(Content {
+        code_page: default_code_page,
         pieces,
         chpx,
         papx,

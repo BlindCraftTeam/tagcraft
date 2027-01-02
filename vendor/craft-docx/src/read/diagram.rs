@@ -1,5 +1,10 @@
 //! SmartArt diagrams: the ready-made drawing (`dsp:drawing`) Word keeps beside the diagram data,
-//! converted to [`GraphicItem`]s. The diagram's layout isn't run; the saved drawing is the picture.
+//! converted to [`GraphicItem`]s. A diagram's layout is run (by [`crate::diagram`]) only where a file has
+//! no saved drawing of it.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use craft_wordmodel::graphic::{GraphicItem, PathSeg, TextAlign};
 use craft_wordmodel::para::ShapeKind;
@@ -530,6 +535,39 @@ pub(crate) fn wrap(text: &str, size: f32, width: f32, max: usize) -> Vec<String>
     lines
 }
 
+/// TagCraft: the letters a diagram is laid out with.
+struct Letters<'a> {
+    /// The font of words that name none.
+    theme: &'a str,
+    seen: RefCell<HashMap<(String, bool, String), f64>>,
+    lines: RefCell<HashMap<String, f64>>,
+}
+
+impl Letters<'_> {
+    /// The font `name` means: a theme's are named for their place in it.
+    fn named<'a>(&'a self, name: Option<&'a str>) -> &'a str {
+        name.filter(|n| !n.is_empty() && !n.starts_with('+')).unwrap_or(self.theme)
+    }
+}
+
+impl crate::diagram::Measure for Letters<'_> {
+    fn width(&self, font: Option<&str>, bold: bool, words: &str) -> f64 {
+        let font = self.named(font);
+        let key = (font.to_string(), bold, words.to_string());
+        *self.seen.borrow_mut().entry(key).or_insert_with(|| f64::from(super::chart::words_width(font, bold, false, words)))
+    }
+
+    fn line(&self, font: Option<&str>) -> f64 {
+        let font = self.named(font);
+        *self.lines.borrow_mut().entry(font.to_string()).or_insert_with(|| {
+            let own = wordcraft_fonts::word::resolve(font, false, false).face;
+            let (up, down) = wordcraft_fonts::word::line_metrics(own.get());
+            // in the font's own units
+            (up + down) / own.get().upem.max(1.0)
+        })
+    }
+}
+
 impl Reader<'_> {
     /// The drawing part of a SmartArt diagram (`a:graphicData` with `dgm:relIds`): the one its
     /// data part names, else the drawing numbered like the data part. `None` when there's none.
@@ -545,6 +583,32 @@ impl Reader<'_> {
             rels.list.iter().filter(is_drawing).find(|r| !n.is_empty() && num(&r.target) == n)
         });
         drawing.map(|r| r.target.clone())
+    }
+
+    /// TagCraft: the drawing of a SmartArt diagram that has none saved, laid out `w` × `h` points large
+    /// from its parts, and the relationships its pictures are named in. Without a layout to go by, its
+    /// texts in the nearest of our own.
+    pub(super) fn diagram_made(&mut self, gd: &El, rels: &Rels, w: f32, h: f32) -> Option<(Arc<El>, Rels)> {
+        let ids = gd.child("dgm:relIds")?;
+        let mut part = |id: &str, kind: &str| ids.attr(id).and_then(|id| super::part_of(rels, id, kind)).and_then(|p| Some((self.graphic_part(&p)?, p)));
+        let (data, path) = part("r:dm", rt::DIAGRAM_DATA)?;
+        let (layout, style, colors) = (part("r:lo", rt::DIAGRAM_LAYOUT), part("r:qs", rt::DIAGRAM_QUICK_STYLE), part("r:cs", rt::DIAGRAM_COLORS));
+        let set = &self.doc.settings;
+        let theme = &set.theme_colors;
+        let look = |e: &El| {
+            let (c, clear) = super::drawing_color::color_alpha(e, theme, None)?;
+            Some([f64::from(c.0) / 255.0, f64::from(c.1) / 255.0, f64::from(c.2) / 255.0, 1.0 - f64::from(clear) / 100.0])
+        };
+        let fonts = Letters { theme: if set.minor_font.is_empty() { "Calibri" } else { &set.minor_font }, seen: RefCell::default(), lines: RefCell::default() };
+        let made = layout.and_then(|(layout, _)| {
+            let parts = crate::diagram::Parts { data: &data, layout: &layout, style: style.as_ref().map(|s| &*s.0), colors: colors.as_ref().map(|c| &*c.0) };
+            crate::diagram::drawing(&parts, w, h, &fonts, &look)
+        });
+        if let Some(made) = made.filter(|d| d.find("dsp:sp").is_some()) {
+            return Some((Arc::new(made), self.pkg.rels(&path)));
+        }
+        let spec = crate::smart_art::nearest(&data)?;
+        Some((Arc::new(crate::xml::parse(crate::smart_art::drawing_xml(&spec, w, h).as_bytes()).ok()?), Rels::default()))
     }
 
     /// The id of the relationship to a SmartArt diagram's drawing part, as its data part names it

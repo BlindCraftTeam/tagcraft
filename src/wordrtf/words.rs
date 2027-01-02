@@ -2,7 +2,7 @@
 
 use super::shapes::Shape;
 use super::story::{CellDef, RowDef};
-use super::tables::{Letters, Para, el};
+use super::tables::{Letters, Para, decode, el, escaped};
 use super::{Dest, End, Form, Level, List, OldList, Override, Picture, Reader, Round, Section, on};
 
 /// Kinds of line and their names in a .docx.
@@ -937,6 +937,12 @@ impl Reader<'_> {
                 self.put(&format!(r#"<w:br w:clear="{clear}"/>"#));
             }
             "page" => self.put(r#"<w:br w:type="page"/>"#),
+            // a part of a master document: the file of this number
+            "subdocument" => {
+                if let Some(file) = files(self.b, self.ansi).get(&n) {
+                    self.between(&format!(r#"<w:bookmarkStart w:id="part{n}" w:name="{}{}"/>"#, crate::wordparts::MARK, escaped(file)));
+                }
+            }
             "column" => self.put(r#"<w:br w:type="column"/>"#),
             "cell" => self.end_cell(1),
             "nestcell" => self.end_cell(deep),
@@ -1261,4 +1267,61 @@ fn pattern(w: &str, before: &str) -> Option<&'static str> {
         "dkdcross" => "diagCross",
         _ => return None,
     })
+}
+
+/// The names of the files the document refers to (`\\filetbl`), by their numbers, each from where its
+/// path begins in the folder of the document if it says so.
+fn files(b: &[u8], page: i32) -> std::collections::HashMap<i32, String> {
+    let mut out = std::collections::HashMap::new();
+    let table = br"{\*\filetbl";
+    let Some(start) = b.windows(table.len()).position(|w| w == table) else { return out };
+    let (mut number, mut relative, mut name, mut depth) = (None, 0, Vec::new(), 0);
+    let mut at = start;
+    while let Some(&c) = b.get(at) {
+        at += 1;
+        match c {
+            b'{' => depth += 1,
+            b'}' => {
+                let text = decode(page, &name);
+                let text = text.trim().trim_end_matches(';');
+                if let (Some(n), false) = (number.take(), text.is_empty()) {
+                    out.insert(n, text.get(relative..).filter(|t| !t.is_empty()).unwrap_or(text).to_string());
+                }
+                (relative, depth) = (0, depth - 1);
+                name.clear();
+                if depth == 0 {
+                    break;
+                }
+            }
+            b'\\' => match b.get(at) {
+                Some(b'\'') => {
+                    let code = b.get(at + 1..at + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+                    name.extend(code);
+                    at += 3;
+                }
+                Some(c) if !c.is_ascii_alphabetic() => {
+                    if *c != b'*' {
+                        name.push(*c);
+                    }
+                    at += 1;
+                }
+                _ => {
+                    let letters = b[at..].iter().take_while(|c| c.is_ascii_alphabetic()).count();
+                    let word = &b[at..at + letters];
+                    at += letters;
+                    let digits = b[at..].iter().take_while(|c| c.is_ascii_digit()).count();
+                    let value = std::str::from_utf8(&b[at..at + digits]).ok().and_then(|d| d.parse::<i32>().ok());
+                    at += digits + usize::from(b.get(at + digits) == Some(&b' '));
+                    match word {
+                        b"fid" => number = value,
+                        b"frelative" => relative = value.unwrap_or(0) as usize,
+                        _ => {}
+                    }
+                }
+            },
+            b'\r' | b'\n' => {}
+            c => name.push(c),
+        }
+    }
+    out
 }

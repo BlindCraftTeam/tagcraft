@@ -48,7 +48,8 @@ pub fn needs_password(bytes: &[u8]) -> bool {
     wordcraft_docx::is_encrypted(bytes) || (is_binary(bytes) && wordcraft_docbin::is_encrypted(bytes))
 }
 
-fn read(bytes: &[u8], password: Option<&str>) -> Result<wordcraft_doc::Document, WordError> {
+/// The Word file as it is, its own text and no more ([`read`]).
+pub(crate) fn parse(bytes: &[u8], password: Option<&str>) -> Result<wordcraft_doc::Document, WordError> {
     if needs_password(bytes) && password.is_none() {
         return Err(WordError::Password);
     }
@@ -64,11 +65,20 @@ fn read(bytes: &[u8], password: Option<&str>) -> Result<wordcraft_doc::Document,
         kind => wordkinds::read(kind, bytes),
     };
     // Both readers say these two things in the same words.
-    let mut doc = doc.map_err(|e| match e.as_str() {
+    doc.map_err(|e| match e.as_str() {
         wordcraft_docx::PASSWORD_REQUIRED => WordError::Password,
         wordcraft_docx::WRONG_PASSWORD => WordError::WrongPassword,
         _ => WordError::Other(e),
-    })?;
+    })
+}
+
+/// The Word file at `path`, with the parts that are other files in their places, and the names of those
+/// that could not be read.
+fn read(bytes: &[u8], password: Option<&str>, path: Option<&Path>) -> Result<(wordcraft_doc::Document, Vec<String>), WordError> {
+    let mut doc = parse(bytes, password)?;
+    let open = path.map(|p| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    let mut parts = crate::wordparts::Parts { password, open: open.into_iter().map(|p| p.canonicalize().unwrap_or(p)).collect(), read: 0, missing: Vec::new() };
+    parts.bring_in(&mut doc);
     font_table(&mut doc);
     gutter_at_top(&mut doc);
     sheets_and_columns(&mut doc);
@@ -76,7 +86,7 @@ fn read(bytes: &[u8], password: Option<&str>) -> Result<wordcraft_doc::Document,
     crate::wordgone::leave_out(&mut doc);
     crowded_boxes(&mut doc);
     crate::wordsvg::draw(&mut doc);
-    Ok(doc)
+    Ok((doc, parts.missing))
 }
 
 /// What the file says of its fonts besides their names, from the readers' note: the layout goes by it
@@ -253,15 +263,8 @@ pub struct Made {
     pub replaced_fonts: Vec<ReplacedFont>,
     /// The characters no font of this computer has, which the page shows as empty boxes.
     pub missing: Vec<char>,
-    /// The other files a master document is made of, which are not in the PDF.
+    /// The other files a master document is made of that could not be read: they are not in the PDF.
     pub other_files: Vec<String>,
-}
-
-/// The names of the other files a master document is made of, from the reader's note.
-fn other_files(doc: &mut wordcraft_doc::Document) -> Vec<String> {
-    let Some(note) = doc.passthrough.remove("tagcraft:sub-documents") else { return vec![] };
-    let note = String::from_utf8_lossy(&note).replace("%20", " ");
-    note.lines().map(|l| l.rsplit(['/', '\\']).next().unwrap_or(l).to_string()).filter(|l| !l.is_empty()).collect()
 }
 
 impl Made {
@@ -286,11 +289,11 @@ impl Made {
         if self.other_files.is_empty() {
             return None;
         }
-        let mut text = String::from("This Word file is a master document: parts of it are in other files, and those parts are not in the PDF:\n");
+        let mut text = String::from("This Word file is a master document: parts of it are in other files. TagCraft could not open these, so they are not in the PDF:\n");
         for f in &self.other_files {
             text.push_str(&format!("\n- {f}"));
         }
-        text.push_str("\n\nOpen each of these files in TagCraft to make a PDF from it. To get one PDF of them all, use Expand Subdocuments and then Unlink in Word's Outline view, save the file and open it again.");
+        text.push_str("\n\nPut them in the same folder as the Word file and open it again.");
         Some(text)
     }
 
@@ -356,10 +359,14 @@ pub fn to_pdf(bytes: &[u8], password: Option<&str>) -> Result<Vec<u8>, WordError
 
 /// The Word file's bytes as a tagged PDF, with the fonts that were replaced.
 pub fn make(bytes: &[u8], password: Option<&str>) -> Result<Made, WordError> {
+    make_at(bytes, password, None)
+}
+
+/// The same for the file at `path`: the other files it is made of are looked for from its folder.
+pub fn make_at(bytes: &[u8], password: Option<&str>, path: Option<&Path>) -> Result<Made, WordError> {
     // what a file that failed half way left
     wordcraft_pdf::take_substituted_in_drawings();
-    let mut doc = read(bytes, password)?;
-    let other_files = other_files(&mut doc);
+    let (mut doc, other_files) = read(bytes, password, path)?;
     wordcraft_pdf::settle_letters(&mut doc);
     wordcraft_pdf::settle_side_frames(&mut doc);
     settle_language(&mut doc);

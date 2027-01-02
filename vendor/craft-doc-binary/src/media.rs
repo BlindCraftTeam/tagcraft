@@ -68,6 +68,8 @@ pub(crate) struct Pictures {
     /// TagCraft: whether the file is a Word 6.0/95 one: an inline picture's header says how it is
     /// cropped, and place 0 (the start of the file) is no picture's.
     pub(crate) word6: bool,
+    /// TagCraft: the code page of such a file's own texts.
+    pub(crate) code_page: u16,
     /// TagCraft: holds the text of WordArt that stands in a line of text, as parts numbered from
     /// [`ART_PARTS`] in the document.
     pub(crate) art: craft_wordmodel::Document,
@@ -90,6 +92,7 @@ impl Default for Pictures {
             limit: MAX_MEDIA_BYTES,
             work: officeart::Decode::new(MAX_DECODE_WORK),
             word6: false,
+            code_page: 1252,
             art: craft_wordmodel::Document::new(),
             dropped: 0,
             placeholders: 0,

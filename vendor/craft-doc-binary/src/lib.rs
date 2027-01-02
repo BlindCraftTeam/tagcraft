@@ -364,7 +364,7 @@ pub fn read_with_limits(bytes: &[u8], password: Option<&str>, limits: Limits) ->
             lists: None,
             // Bookmark CPs are in the whole document's CP space, so every story walk gets them and
             // emits those in its own range: a header's bookmarks lie in the header subdocument.
-            marks: notes::parse_bookmarks(&table, &fib),
+            marks: notes::with_parts(notes::parse_bookmarks(&table, &fib), &table, &fib),
             revs,
             sects,
             headers,
@@ -661,6 +661,7 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, mut word: Vec<u8>, password: O
     let content = word6::content(&word)?;
     let mut pics = media::Pictures::for_input(word.len());
     pics.word6 = true;
+    pics.code_page = content.code_page;
     for id in &content.objects {
         pics.add_object(comp, *id);
     }
@@ -1219,7 +1220,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 // TagCraft: in a field's instruction, a form field's data ([`formfield`]).
                 if formfield::is_field_data(chpx)
                     && let Some(slot) = fields.form_slot()
-                    && let Some(form) = fc_pic.and_then(|at| formfield::xml(ctx.data, at))
+                    && let Some(form) = fc_pic.and_then(|at| formfield::xml(ctx.data, at, pics.word6.then_some(pics.code_page)))
                 {
                     *slot = form;
                     cp = cp.saturating_add(units);

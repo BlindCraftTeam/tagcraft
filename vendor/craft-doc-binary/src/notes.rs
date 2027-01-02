@@ -103,6 +103,41 @@ pub(crate) fn bookmarks_named(table: &[u8], fib: &crate::fib::Fib, names: &[Stri
     out
 }
 
+/// TagCraft: `marks` with the places of a master document's parts ([MS-DOC] §2.8.34, PlcfWKB), each a
+/// bookmark that names the part's file: the string of the SttbFnm (§2.9.288) with the same FNPI, from
+/// where its path begins in the folder of the document if it says so.
+pub(crate) fn with_parts(mut marks: Vec<(u32, Mark)>, table: &[u8], fib: &crate::fib::Fib) -> Vec<(u32, Mark)> {
+    const WKB: usize = 12;
+    let of = |i: usize| fib.pair(i).and_then(|(fc, lcb)| table.get(fc as usize..(fc as usize).checked_add(lcb as usize)?)).unwrap_or_default();
+    let u16_at = |b: &[u8], at: usize| b.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let plc = of(crate::fib::pair::PLCF_WKB);
+    if plc.len() < 4 + 4 + WKB || (plc.len() - 4) % (4 + WKB) != 0 {
+        return marks;
+    }
+    let names = of(crate::fib::pair::STTB_FNM);
+    let mut files: Vec<(u16, String)> = Vec::new();
+    if (u16_at(names, 0), u16_at(names, 4)) == (Some(0xFFFF), Some(8)) {
+        let mut at = 6;
+        while let Some(n) = u16_at(names, at).map(usize::from).filter(|_| files.len() < MAX) {
+            let (Some(text), Some(fnif)) = (names.get(at + 2..at + 2 + 2 * n), names.get(at + 2 + 2 * n..at + 10 + 2 * n)) else { break };
+            let units: Vec<u16> = text.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+            let from = if fnif[2] == 0xFF { 0 } else { usize::from(fnif[2]) };
+            files.push((u16::from_le_bytes([fnif[0], fnif[1]]), String::from_utf16_lossy(units.get(from..).filter(|u| !u.is_empty()).unwrap_or(&units))));
+            at += 10 + 2 * n;
+        }
+    }
+    let n = (plc.len() - 4) / (4 + WKB);
+    for i in 0..n.min(MAX) {
+        let cp = plc.get(4 * i..4 * i + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        let fnpi = u16_at(plc, 4 * (n + 1) + WKB * i + 6);
+        if let Some((_, file)) = files.iter().find(|(f, _)| Some(*f) == fnpi) {
+            marks.push((cp, Mark::Start(format!("tagcraft:part:{file}"))));
+        }
+    }
+    marks.sort_by_key(|(cp, _)| *cp);
+    marks
+}
+
 /// Strings of an STTB: extended (fExtend = 0xFFFF, 2-byte length and UTF-16 chars) or not
 /// (1-byte length and Windows-1252 chars). `cbExtra` bytes after each string are skipped.
 /// Names are kept to 40 characters, but the reader always advances by the stored length.

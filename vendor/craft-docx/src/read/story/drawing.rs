@@ -319,12 +319,8 @@ impl Reader<'_> {
         let saved = self.diagram_part(gd, rels).and_then(|path| Some((self.graphic_part(&path)?, self.pkg.rels(&path))));
         let (root, own) = match saved.filter(|(root, _)| root.find("dsp:sp").is_some()) {
             Some(saved) => saved,
-            // Word 2007 saves none: its texts, laid out much the same.
-            None => {
-                let data = crate::read::part_of(rels, gd.child("dgm:relIds")?.attr("r:dm")?, rt::DIAGRAM_DATA)?;
-                let spec = crate::smart_art::nearest(self.graphic_part(&data)?.as_ref())?;
-                (Arc::new(crate::xml::parse(crate::smart_art::drawing_xml(&spec, w, h).as_bytes()).ok()?), Rels::default())
-            }
+            // Word 2007 saves none: laid out from its parts.
+            None => self.diagram_made(gd, rels, w, h)?,
         };
         let tree = root.find("dsp:spTree")?;
         let fit = crate::read::diagram::fit(tree, w, h);

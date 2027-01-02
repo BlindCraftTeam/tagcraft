@@ -52,6 +52,7 @@ mod wordeq;
 mod wordfields;
 mod wordink;
 mod wordkinds;
+mod wordparts;
 mod wordrtf;
 mod wordshown;
 mod wordsvg;
@@ -110,7 +111,7 @@ fn main() -> eframe::Result {
                 // a Word file made into a tagged PDF: --word in.docx out.pdf
                 let input = args.next().map(PathBuf::from).unwrap_or_default();
                 let output = args.next().map(PathBuf::from).unwrap_or_else(|| input.with_extension("pdf"));
-                let made = std::fs::read(&input).map_err(|e| e.to_string()).and_then(|b| word::make(&b, word_password().as_deref()).map_err(|e| e.to_string()));
+                let made = std::fs::read(&input).map_err(|e| e.to_string()).and_then(|b| word::make_at(&b, word_password().as_deref(), Some(&input)).map_err(|e| e.to_string()));
                 match made.and_then(|made| std::fs::write(&output, &made.pdf).map(|()| made).map_err(|e| e.to_string())) {
                     Ok(made) => {
                         println!("PDF written to {}", output.display());

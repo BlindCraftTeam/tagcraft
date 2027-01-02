@@ -597,7 +597,7 @@ impl Server {
                 let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
                 let (d, msg) = if crate::word::is_word(&path) {
                     // a Word file opens as the tagged PDF made from it
-                    let made = crate::word::make(&bytes, args["password"].as_str()).map_err(|e| match e {
+                    let made = crate::word::make_at(&bytes, args["password"].as_str(), Some(&path)).map_err(|e| match e {
                         crate::word::WordError::Password => format!("{e} Give it as password."),
                         _ => e.to_string(),
                     })?;

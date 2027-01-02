@@ -44,8 +44,9 @@ mod space;
 mod stage;
 mod style;
 mod surface;
+mod world;
 
-pub(crate) use film::{Pictures, Stock, name as film_name, shoot};
+pub(crate) use film::{Pictures, Stock, name as film_name, shoot, width as words_width};
 pub(crate) use overlay::{frames_over, moved};
 #[cfg(test)]
 use canvas::SWATCH;

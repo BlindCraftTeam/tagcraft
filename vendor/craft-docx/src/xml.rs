@@ -81,8 +81,15 @@ const STRICT: &[(&str, &str)] = &[
     ("r", "http://purl.oclc.org/ooxml/officeDocument/relationships"),
     ("wp", "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing"),
     ("a", "http://purl.oclc.org/ooxml/drawingml/main"),
+    ("c", "http://purl.oclc.org/ooxml/drawingml/chart"),
+    ("dgm", "http://purl.oclc.org/ooxml/drawingml/diagram"),
+    ("lc", "http://purl.oclc.org/ooxml/drawingml/lockedCanvas"),
     ("pic", "http://purl.oclc.org/ooxml/drawingml/picture"),
     ("m", "http://purl.oclc.org/ooxml/officeDocument/math"),
+    ("b", "http://purl.oclc.org/ooxml/officeDocument/bibliography"),
+    ("ep", "http://purl.oclc.org/ooxml/officeDocument/extendedProperties"),
+    ("op", "http://purl.oclc.org/ooxml/officeDocument/customProperties"),
+    ("vt", "http://purl.oclc.org/ooxml/officeDocument/docPropsVTypes"),
 ];
 
 fn prefix_for(uri: &[u8], extra: &[(&'static str, &str)]) -> &'static str {

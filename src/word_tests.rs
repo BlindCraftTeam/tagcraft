@@ -810,6 +810,16 @@ const FORM_DOC: &[u8] = include_bytes!("testdata/word/form.doc");
 const GARDEN_DOC: &[u8] = include_bytes!("testdata/word/garden.doc");
 const GRANT_DOC: &[u8] = include_bytes!("testdata/word/grant-form.doc");
 
+const NASA_DOC: &[u8] = include_bytes!("testdata/word/nasa-form-word6.doc");
+
+#[test]
+fn the_check_boxes_of_a_word_95_form_are_ticked_as_they_were() {
+    let d = open(NASA_DOC);
+    let boxes: Vec<bool> = crate::forms::fields(&d).into_iter().flatten().filter_map(|f| f.checked).collect();
+    assert_eq!(boxes.iter().filter(|on| **on).count(), 8, "{boxes:?}");
+    assert!(boxes.len() > 8, "{boxes:?}");
+}
+
 fn said(d: &PdfDoc) -> Vec<String> {
     crate::forms::fields(d)
         .into_iter()
@@ -2012,6 +2022,32 @@ fn a_smart_art_diagram_with_no_drawing_saved_still_shows_all_its_words() {
     let tags = outline(&d);
     assert!(tags.find("Head") < tags.find("Left") && tags.find("Left") < tags.find("Right"), "{tags}");
     assert_eq!(fails(&d), Vec::<String>::new());
+}
+
+#[test]
+fn a_smart_art_diagram_with_no_drawing_saved_is_laid_out_as_its_layout_says() {
+    let point = |id: u8, text: &str| format!(r#"<dgm:pt modelId="{id}"><dgm:t><a:bodyPr/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></dgm:t></dgm:pt>"#);
+    let join = |to: u8| format!(r#"<dgm:cxn srcId="0" destId="{to}" srcOrd="{to}" destOrd="0"/>"#);
+    let points = [point(1, "Dig"), point(2, "Plant"), point(3, "Water")].concat();
+    // three boxes one under the other, half a box's height apart
+    let layout = format!(
+        r#"<dgm:layoutDef xmlns:dgm="{DIAGRAM}"><dgm:layoutNode name="all"><dgm:alg type="lin"><dgm:param type="linDir" val="fromT"/></dgm:alg><dgm:shape/>
+        <dgm:constrLst><dgm:constr type="w" for="ch" forName="box" refType="w" fact="0.5"/><dgm:constr type="h" for="ch" forName="box" refType="h"/><dgm:constr type="h" for="ch" forName="gap" refType="h" refFor="ch" refForName="box" fact="0.5"/></dgm:constrLst>
+        <dgm:forEach axis="ch" ptType="node"><dgm:layoutNode name="box" styleLbl="node1"><dgm:alg type="tx"/><dgm:shape type="rect"/><dgm:presOf axis="self" ptType="node"/><dgm:ruleLst><dgm:rule type="primFontSz" val="5" fact="NaN" max="NaN"/></dgm:ruleLst></dgm:layoutNode>
+        <dgm:forEach axis="followSib" ptType="sibTrans" cnt="1"><dgm:layoutNode name="gap"><dgm:alg type="sp"/><dgm:shape/></dgm:layoutNode></dgm:forEach></dgm:forEach></dgm:layoutNode></dgm:layoutDef>"#
+    );
+    let ids = format!(r#"<dgm:relIds xmlns:dgm="{DIAGRAM}" r:dm="part0" r:lo="part1"/>"#);
+    let parts = || [("word/diagrams/data1.xml", "diagramData", diagram_data(&points, &[join(1), join(2), join(3)].concat())), ("word/diagrams/layout1.xml", "diagramLayout", layout.clone())];
+    // a file saved as Strict Open XML has other names for the same things
+    for space in [DIAGRAM, "http://purl.oclc.org/ooxml/drawingml/diagram"] {
+        let parts = parts().map(|(path, kind, xml)| (path, kind, xml.replace(DIAGRAM, space)));
+        let d = open(&docx_with(&[drawing("", space, &ids.replace(DIAGRAM, space)), para(&run("After it"))].concat(), "Steps", styles(), "", &parts));
+        let at: Vec<(f32, f32)> = ["Dig", "Plant", "Water"].iter().map(|w| place_of(&d, 0, w)).collect();
+        assert!((at[0].1 - at[1].1 - (at[1].1 - at[2].1)).abs() < 0.5 && at[0].1 - at[1].1 > 10.0, "as far from each other: {at:?}");
+        let tags = outline(&d);
+        assert!(tags.find("Dig") < tags.find("Plant") && tags.find("Plant") < tags.find("Water") && tags.find("Water") < tags.find("After it"), "{tags}");
+        assert_eq!(fails(&d), Vec::<String>::new());
+    }
 }
 
 #[test]

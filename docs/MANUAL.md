@@ -282,15 +282,18 @@ What comes across from the Word file:
 - **Form fields** (text fields, check boxes, option buttons and drop-down lists, from Word's older form
   fields, its content controls and its Control Toolbox) as PDF fields that can be filled in. Each is named from its
   help text or title in Word, else from the words beside it, and stands in a Form tag where it
-  is in its paragraph. In a file from Word 6.0 or Word 95, look at each check box: they
-  all come in not ticked.
+  is in its paragraph.
 - **Equations**, tagged as formulas, and **drawings**: Word's ready-made shapes, WordArt and text
   boxes, with the alternative text given in Word. Their shadows, glows, soft edges, bevels and 3-D
   turns are drawn, and screen readers leave those out.
-- **SmartArt**, its words as text and its bullets and numbers as lists. In a file from Word 2007 the
-  boxes may stand a little differently than in Word, as that version saves no drawing of them.
+- **SmartArt**, its words as text and its bullets and numbers as lists. Word 2007 saves no drawing of
+  it: TagCraft then lays the boxes out by the rules the file has for them. In a diagram with many boxes
+  moved by hand some may stand a little differently than in Word.
 - **Charts**, drawn as charts and described with the alternative text given in Word. A map chart
-  is drawn from the outlines Word saved in the file; a file without them gets a list of the map's values.
+  is drawn from the outlines Word saved in the file. Where the file has none, TagCraft uses its own, of
+  the world's countries, their states, provinces and regions, and the counties of the United States; a
+  line under the map names any place that has no outline. A map of towns or postal codes saved without
+  outlines becomes a list of its places and their values.
 - **Headers, footers and page numbers** as artifacts, which screen readers leave out.
 - **Borders** of pages, paragraphs, tables and pictures, with their double and thick and thin
   lines. A page border made of Word's little pictures (apples, stars) gets TagCraft's own drawings of
@@ -298,8 +301,9 @@ What comes across from the Word file:
 - **Fields** as Word prints them: a field for today's date (`DATE`, `TIME`) shows today's, and one for the
   day the file was made or saved shows that day. A contents entry that points to a place no longer in
   the file says *"Error! Bookmark not defined."*, as in Word.
-- **Master documents**: the parts that are files of their own are not in the PDF. TagCraft names them in a
-  message, **Parts in other files**, so that you can open each.
+- **Master documents**: the parts that are files of their own are put in their places. Keep them where the
+  Word file says they are, or in the same folder as it. TagCraft names those it could not open in a message,
+  **Parts in other files**.
 - **Tracked changes** as if you had accepted them all: deleted text is left out, inserted text is in.
 - **Hyphenation**: where the Word file has *Automatic* hyphenation on, long words are broken at the
   ends of lines by the rules of their language: most languages of Europe, Turkish, Turkmen, Kazakh, Mongolian, Georgian,
@@ -1108,7 +1112,10 @@ TagCraft is built with open-source parts that keep their own licences:
 | read-fonts | Reading installed fonts for Embed Fonts | MIT or Apache-2.0 |
 | WordCraft and its craft-libs libraries (ArtCraft Team and the WordCraft contributors), with Krilla | Reading Word files, laying out their pages and writing the PDF | MIT or Apache-2.0 |
 | Hyphenation lists: English (Moby Hyphenator II, Grady Ward), German (Deutschsprachige Trennmustermannschaft), Italian (Claudio Beccari), Polish (Hanna Kołodziejska, Bogusław Jackowski, Marek Ryćko), Portuguese (Pedro J. de Rezende, J. Joao Dias Almeida, Leonardo Araujo, Aline Benevides) | Breaking a Word file's long words at the ends of lines | English: public domain; German, Italian, Polish: MIT; Portuguese: BSD 3-clause |
-| TeX hyphenation patterns (hyphenation.org) for 40 more languages, by the authors named in `vendor/wordcraft-licenses/hyphenation-LICENSES.txt` | The same | MIT, LPPL, BSD-style and free notices; Hungarian (Bence Nagy): MPL 1.1 |
+| TeX hyphenation patterns (hyphenation.org) for 41 more languages, by the authors named in `vendor/wordcraft-licenses/hyphenation-LICENSES.txt` | The same | MIT, LPPL, BSD-style and free notices; Hungarian (Bence Nagy): MPL 1.1; Latvian (Janis Vilims): LGPL 2.1 |
+| Czech hyphenation patterns (Petr and Ondřej Sojka) | The same | MIT |
+| Map outlines from Natural Earth (naturalearthdata.com) | Drawing the map charts of Word files | Public domain |
+| Armenian, Indonesian, Macedonian, Malay and Romanian hyphenation patterns, made from the words of the English Wiktionary by its authors | The same | CC BY-SA 4.0 |
 | resvg, usvg and tiny-skia | Drawing the SVG pictures of Word files | MIT or Apache-2.0, BSD 3-clause |
 | Carlito (Łukasz Dziedzic) | Built-in font for Word files set in Calibri, on a computer without it | SIL Open Font License 1.1 |
 | Caladea (Huerta Tipográfica) | The same for Cambria | Apache-2.0 |

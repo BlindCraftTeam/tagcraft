@@ -17,6 +17,7 @@ mod bibliography;
 mod chart_spec;
 mod crypt;
 mod custom;
+mod diagram;
 mod flat;
 mod fonts;
 mod package;

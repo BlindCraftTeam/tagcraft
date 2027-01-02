@@ -293,6 +293,79 @@ fn the_files_a_master_document_is_made_of_are_named() {
     assert!(make(&docx(&para(&run("Wren")), "Birds"), None).unwrap().files_message().is_none());
 }
 
+/// A folder for the files of the test `name`, empty.
+fn folder(name: &str) -> std::path::PathBuf {
+    let at = std::env::temp_dir().join(format!("tagcraft-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&at);
+    std::fs::create_dir_all(at.join("Parts")).unwrap();
+    at
+}
+
+/// A master document with a part at each of `places`, after and before words of its own.
+fn master(places: &[&str]) -> Vec<u8> {
+    let links: String = places.iter().enumerate().map(|(k, at)| format!(r#"<Relationship Id="s{k}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/subDocument" Target="{at}" TargetMode="External"/>"#)).collect();
+    let marks: String = (0..places.len()).map(|k| format!(r#"<w:p><w:subDoc r:id="s{k}"/></w:p>"#)).collect();
+    let mut parts = read_zip(&docx(&[para(&run("Wren")), marks, para(&run("Kestrel"))].concat(), "Birds"));
+    for (_, body) in parts.iter_mut().filter(|(name, _)| name == "word/_rels/document.xml.rels") {
+        *body = body.replace("</Relationships>", &(links.clone() + "</Relationships>"));
+    }
+    zip(&parts.iter().map(|(n, b)| (n.as_str(), b.clone())).collect::<Vec<_>>())
+}
+
+#[test]
+fn a_master_document_has_its_parts_in_their_places() {
+    let at = folder("master");
+    // one in the folder it is said to be in, one only beside the master and in other letters, one that is
+    // a master document itself and names the first as its own part, and one that is nowhere
+    std::fs::write(at.join("Parts/Chapter one.docx"), docx(&para(&run("Finch")), "One")).unwrap();
+    std::fs::write(at.join("TWO.docx"), docx(&para(&run("Robin")), "Two")).unwrap();
+    std::fs::write(at.join("Three.docx"), master(&["Parts/Chapter%20one.docx", "Birds.docx"])).unwrap();
+    let birds = master(&["Parts/Chapter%20one.docx", r"file:///C:\old\two.docx", "Three.docx", "Four.docx"]);
+    let file = at.join("Birds.docx");
+    std::fs::write(&file, &birds).unwrap();
+    let made = super::make_at(&birds, None, Some(&file)).unwrap();
+    // the one that names the master is not read into itself
+    assert_eq!(made.other_files, ["Birds.docx", "Four.docx"]);
+    let order = outline(&PdfDoc::load(made.pdf, None).unwrap());
+    let words: Vec<&str> = order.split(|c: char| !c.is_alphabetic()).filter(|w| ["Wren", "Finch", "Robin", "Kestrel"].contains(w)).collect();
+    assert_eq!(words, ["Wren", "Finch", "Robin", "Wren", "Finch", "Kestrel", "Kestrel"], "{order}");
+    // without its folder it can only name them
+    assert_eq!(make(&birds, None).unwrap().other_files.len(), 4);
+    std::fs::remove_dir_all(at).unwrap();
+}
+
+#[test]
+fn a_part_keeps_its_own_pages_and_headers_but_its_last_page_is_the_masters() {
+    let at = folder("master-pages");
+    let header = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr {W}>{}</w:hdr>"#, para(&run("Heron")));
+    let end = para_with("", &section_end("nextPage", "", r#"<w:headerReference w:type="default" r:id="part0"/>"#));
+    let part = docx_with(&[para(&run("Finch")), end, para(&run("Robin"))].concat(), "Part", styles(), &mode(15, ""), &[("word/header1.xml", "header", header)]);
+    std::fs::write(at.join("Part.docx"), part).unwrap();
+    let birds = master(&["Part.docx"]);
+    let d = PdfDoc::load(super::make_at(&birds, None, Some(&at.join("Birds.docx"))).unwrap().pdf, None).unwrap();
+    assert_eq!(d.pages.len(), 2);
+    let text = |n: usize| d.content[n].items.iter().map(|i| i.text.as_str()).collect::<String>();
+    assert!(text(0).contains("Heron") && text(0).contains("Finch"), "{}", text(0));
+    assert!(text(1).contains("Robin") && text(1).contains("Kestrel"), "{}", text(1));
+    std::fs::remove_dir_all(at).unwrap();
+}
+
+#[test]
+fn rich_text_and_word_2003_xml_name_their_parts_too() {
+    let at = folder("master-kinds");
+    std::fs::write(at.join("Parts/one.rtf"), br"{\rtf1 Finch\par}").unwrap();
+    let rtf = br"{\rtf1{\*\filetbl{\file\fid3\frelative7\fvaliddos C:\\old\\Parts\\one.rtf}}Wren\par\subdocument3\par Kestrel\par}";
+    let xml = r#"<?xml version="1.0"?><?mso-application progid="Word.Document"?><w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml"><w:body><w:p><w:r><w:t>Wren</w:t></w:r></w:p><w:p><w:subDoc w:link="Parts\one.rtf"/></w:p><w:p><w:r><w:t>Kestrel</w:t></w:r></w:p></w:body></w:wordDocument>"#;
+    for (name, bytes) in [("birds.rtf", &rtf[..]), ("birds.xml", xml.as_bytes())] {
+        let made = super::make_at(bytes, None, Some(&at.join(name))).unwrap();
+        assert!(made.other_files.is_empty(), "{name}: {:?}", made.other_files);
+        let order = outline(&PdfDoc::load(made.pdf, None).unwrap());
+        let places: Vec<_> = ["Wren", "Finch", "Kestrel"].iter().map(|w| order.find(w).unwrap_or_else(|| panic!("{name}: {order}"))).collect();
+        assert!(places.is_sorted(), "{name}: {order}");
+    }
+    std::fs::remove_dir_all(at).unwrap();
+}
+
 /// `body` under a header that holds `header`, as a file of the mode given.
 fn headed(header: &str, body: &str, m: u32) -> PdfDoc {
     let part = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr {W}>{header}</w:hdr>"#);
@@ -836,6 +909,11 @@ fn a_justified_line_takes_a_little_more_where_the_file_asks_for_wordperfects_way
 
 /// A file whose chart "Wren" has `member` laid over it, and "Finch" as the chart `member` may name.
 fn laid_over(member: &str, inner: &str) -> Vec<u8> {
+    laid_over_as(member, inner, str::to_string)
+}
+
+/// [`laid_over`], the charts and what is laid over them written as `as_saved` has them.
+fn laid_over_as(member: &str, inner: &str, as_saved: fn(&str) -> String) -> Vec<u8> {
     const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
     const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     let chart = |name: &str, over: &str| {
@@ -847,13 +925,13 @@ fn laid_over(member: &str, inner: &str) -> Vec<u8> {
     );
     let to = |kind: &str, target: &str| format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/{kind}" Target="{target}"/></Relationships>"#);
     let own: &[(&'static str, &str, String)] = &[
-        ("word/charts/chart1.xml", "chart", chart("Wren", r#"<c:userShapes r:id="rId1"/>"#)),
+        ("word/charts/chart1.xml", "chart", as_saved(&chart("Wren", r#"<c:userShapes r:id="rId1"/>"#))),
         ("word/charts/_rels/chart1.xml.rels", "none", to("chartUserShapes", "../drawings/drawing1.xml")),
-        ("word/drawings/drawing1.xml", "none", laid),
+        ("word/drawings/drawing1.xml", "none", as_saved(&laid)),
         ("word/drawings/_rels/drawing1.xml.rels", "none", to("chart", inner)),
-        ("word/charts/chart2.xml", "none", chart("Finch", "")),
+        ("word/charts/chart2.xml", "none", as_saved(&chart("Finch", ""))),
     ];
-    docx_with(&drawing("Birds seen", C, &format!(r#"<c:chart xmlns:c="{C}" r:id="part0"/>"#)), "Birds", styles(), "", own)
+    docx_with(&drawing("Birds seen", &as_saved(C), &as_saved(&format!(r#"<c:chart xmlns:c="{C}" r:id="part0"/>"#))), "Birds", styles(), "", own)
 }
 
 const CHART_FRAME: &str = r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rId1"/></a:graphicData></a:graphic>"#;
@@ -862,6 +940,13 @@ const CHART_FRAME: &str = r#"<a:graphic><a:graphicData uri="http://schemas.openx
 fn a_chart_laid_over_a_chart_is_drawn_and_one_laid_over_itself_ends() {
     let member = format!("<d:graphicFrame>{CHART_FRAME}</d:graphicFrame>");
     let d = open(&laid_over(&member, "../charts/chart2.xml"));
+    assert_eq!((times(&d, "Wren"), times(&d, "Finch")), (1, 1), "{}", outline(&d));
+    // a file saved as Strict Open XML has other names for the same things
+    let strict = |xml: &str| {
+        xml.replace("http://schemas.openxmlformats.org/drawingml/2006/", "http://purl.oclc.org/ooxml/drawingml/")
+            .replace("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "http://purl.oclc.org/ooxml/officeDocument/relationships")
+    };
+    let d = open(&laid_over_as(&member, "../charts/chart2.xml", strict));
     assert_eq!((times(&d, "Wren"), times(&d, "Finch")), (1, 1), "{}", outline(&d));
     let itself = open(&laid_over(&member, "../charts/chart1.xml"));
     assert_eq!(times(&itself, "Wren"), 1);

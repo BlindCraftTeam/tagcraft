@@ -233,10 +233,10 @@ fn boxes_funnels_and_maps_are_drawn() {
     assert_eq!((dots, fills(&items, THEME_COLORS[4])), (1, 1), "one outlier and one box");
     let items = newer(&[(&[&["In", "Out"]], &[8.0, 4.0])], r#"<cx:series layoutId="funnel"><cx:dataId val="0"/></cx:series>"#);
     assert_eq!(fills(&items, THEME_COLORS[4]), 2);
-    // Without outlines a map names its regions, and says that it isn't drawn as a map.
-    let items = newer(&[(&[&["Ohio", "Utah"]], &[11.0, 3.0])], r#"<cx:series layoutId="regionMap"><cx:dataId val="0"/></cx:series>"#);
+    // A map of towns names them, and says that it isn't drawn as a map.
+    let items = newer(&[(&[&["Kettering", "Moab"]], &[11.0, 3.0])], r#"<cx:series layoutId="regionMap"><cx:dataId val="0"/></cx:series>"#);
     let t = texts(&items);
-    assert!(t.contains(&"Ohio") && t.contains(&"11") && t.iter().any(|t| t.starts_with("Map shown as a list")), "{t:?}");
+    assert!(t.contains(&"Kettering") && t.contains(&"11") && t.iter().any(|t| t.starts_with("Map shown as a list")), "{t:?}");
 }
 
 /// Three countries packed as Office packs them, its stream left open at the end: Wren, ten degrees
@@ -273,6 +273,20 @@ fn a_map_is_drawn_from_the_outlines_the_file_has() {
         assert!(t.contains(&s), "{s}: {t:?}");
     }
     assert!(!t.contains(&"Kestrel") && !t.iter().any(|t| t.starts_with("Map shown")), "{t:?}");
+}
+
+#[test]
+fn a_map_without_outlines_in_the_file_is_drawn_with_our_own() {
+    let of = |more: &str| map_of("", &["Ohio", "Texas", "Atlantis"], &[1.0, 9.0, 5.0], more);
+    let items = of("");
+    let (ohio, texas) = (filled(&items, Rgb(0, 0, 255)).unwrap().0, filled(&items, RED).unwrap().0);
+    assert!(ohio[0] > texas[0] && ohio[3] < texas[1] && texas[2] - texas[0] > 30.0, "{ohio:?} {texas:?}");
+    let items = of(r#"<cx:regionLabelLayout val="showAll"/>"#);
+    let t = texts(&items);
+    for s in ["Texas", "Made with Natural Earth", "Not on the map: Atlantis 5"] {
+        assert!(t.contains(&s), "{s}: {t:?}");
+    }
+    assert!(!t.contains(&"By whom"), "the outlines are not whose the file says");
 }
 
 #[test]

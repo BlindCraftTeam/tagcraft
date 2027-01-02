@@ -93,11 +93,11 @@ impl Reader<'_> {
                 let end_props = pb.runs.last().map(|r| r.props.clone()).unwrap_or(props);
                 pb.push_obj(InlineObject::ControlEnd, &end_props);
             }
-            // TagCraft: a part of a master document is another file: noted, to be told to the person.
+            // TagCraft: a part of a master document is another file: its place is marked by a bookmark.
             "w:subDoc" => {
                 if let Some(r) = k.attr("r:id").and_then(|id| rels.by_id(id)) {
-                    let note = self.doc.passthrough.entry("tagcraft:sub-documents".into()).or_default();
-                    std::sync::Arc::make_mut(note).extend_from_slice(format!("{}\n", r.target.trim()).as_bytes());
+                    let props = self.run_props_none(ctx);
+                    pb.push_obj(InlineObject::BookmarkStart { name: format!("tagcraft:part:{}", r.target.trim()) }, &props);
                 }
             }
             "w:smartTag" | "w:customXml" | "w:dir" | "w:bdo" => self.read_inline_children(sc, pb, k, rels, ctx, depth + 1),

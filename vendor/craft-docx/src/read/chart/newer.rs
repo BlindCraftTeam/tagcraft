@@ -14,7 +14,7 @@ use super::polar::{polar, slice};
 use super::solid::plain;
 use super::stage::{Frame, cartesian_with};
 use super::style::Look;
-use super::geo;
+use super::{geo, world};
 use super::{
     AXIS, Chart, El, FONT, GAP, GraphicItem, LINE, MAX_CELLS, MAX_POINTS, PAD, Rgb, ShapeKind, TAU, TITLE_SIZE, TextAlign, fill_colour, heading,
     int, slot,
@@ -1205,21 +1205,39 @@ fn middle(spans: &[(f64, f64)]) -> f64 {
     (widest.1 + 360.0).rem_euclid(360.0) - 180.0
 }
 
-/// A map: every region the file has the outline of, those with a value in its colour.
+/// A map: every region the file has the outline of, those with a value in its colour. A file without
+/// outlines gets those TagCraft has of its own, and only one of places without any is a list.
 fn map(out: &mut Vec<GraphicItem>, page: &Page, ser: Ser, area: Rect) {
     let geography = ser.layout_pr().and_then(|l| l.child("cx:geography"));
     let scale = Scale::of(page, &ser);
-    let Some(atlas) = geography.and_then(geo::Atlas::of) else { return regions(out, page, &ser, scale.as_ref(), area) };
     let (colours, entries) = ser.map_colours(page, scale.as_ref());
     let mut area = area;
-    credit(out, page, geography, &atlas, &mut area);
+    let saved = geography.and_then(geo::Atlas::of);
+    let (atlas, ours) = if let Some(atlas) = saved {
+        credit(out, page, geography, &atlas, &mut area);
+        (atlas, None)
+    } else {
+        let names: Vec<Vec<&str>> = (0..colours.len()).map(|i| ser.names(i)).collect();
+        let asked = |a: &str| geography.and_then(|g| g.attr(a));
+        let Some((regions_of, places)) = world::regions(&names, asked("viewedRegionType"), asked("cultureRegion")) else {
+            return regions(out, page, &ser, scale.as_ref(), area);
+        };
+        let atlas = geo::Atlas::with(regions_of, vec!["Made with Natural Earth".to_string()]);
+        credit(out, page, None, &atlas, &mut area);
+        unplaced(out, page, &ser, &places, &mut area);
+        (atlas, Some(places))
+    };
     let area = match &scale {
         Some(s) => s.legend(out, page, &ser, area),
         None => page.key(out, &entries, area),
     };
     let mut point_of: Vec<Option<usize>> = vec![None; atlas.regions.len()];
     for i in (0..colours.len()).rev() {
-        if let Some(r) = atlas.region_of(ser.data.ids.get(i).map_or("", String::as_str), &ser.names(i)) {
+        let region = match &ours {
+            Some(places) => places[i],
+            None => atlas.region_of(ser.data.ids.get(i).map_or("", String::as_str), &ser.names(i)),
+        };
+        if let Some(r) = region {
             point_of[r] = Some(i);
         }
     }
@@ -1437,8 +1455,30 @@ fn credit(out: &mut Vec<GraphicItem>, page: &Page, geography: Option<&El>, atlas
     }
 }
 
-/// A map whose outlines the file doesn't have (Office asks its map service for them each time it
-/// opens one): its regions with their values, each beside its colour. A line under the list says
+/// Under a map the places that have no outline on it, with their values.
+fn unplaced(out: &mut Vec<GraphicItem>, page: &Page, ser: &Ser, places: &[Option<usize>], area: &mut Rect) {
+    let say = |i: usize| {
+        let name = ser.names(i).first().map(|n| label(n)).filter(|n| !n.trim().is_empty())?;
+        let value = ser.data.values.get(i).copied().flatten().map(|v| ser.say(v)).or(ser.data.groups.get(i).cloned()).unwrap_or_default();
+        Some(format!("{name} {value}").trim().to_string())
+    };
+    let missing: Vec<String> = places.iter().enumerate().filter(|p| p.1.is_none()).filter_map(|p| say(p.0)).collect();
+    let face = Face { size: CREDIT, ..page.face.clone() };
+    let lh = face.line();
+    if missing.is_empty() || area.h < lh * 4.0 {
+        return;
+    }
+    let text = |n: usize| {
+        let more = missing.len() - n;
+        format!("Not on the map: {}{}", missing[..n].join("; "), if more > 0 { format!("; {more} more") } else { String::new() })
+    };
+    let n = (1..=missing.len().min(100)).rev().find(|n| face.w(&text(*n)) <= area.w).unwrap_or(1);
+    face.put(out, Rect { x: area.x, y: area.bottom() - lh, w: area.w, h: lh }, &clip_text(&text(n), area.w, &face), TextAlign::Left, 0.0);
+    area.h -= lh;
+}
+
+/// A map of places that neither the file nor TagCraft has outlines of (Office asks its map service
+/// for them each time it opens one): its regions with their values, each beside its colour. A line under the list says
 /// that it is one.
 fn regions(out: &mut Vec<GraphicItem>, page: &Page, ser: &Ser, scale: Option<&Scale>, area: Rect) {
     let names = ser.data.cats();

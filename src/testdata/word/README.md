@@ -10,5 +10,9 @@
   Institutes of Health at grants.nih.gov. It is a work of the United States government and in
   the public domain. It is here for its table, whose rows each have their own cell edges, and
   its 62 form fields.
+- `nasa-form-word6.doc` was written by Microsoft Word 6.0 or 95: a form of the US National Aeronautics
+  and Space Administration, from the GovDocs1 collection (digitalcorpora.org, file 880191). It is a
+  work of the United States government and in the public domain. It is here for its check boxes, 8 of
+  them ticked.
 - `web-page.doc`, `web-filtered.doc`, `web-archive.doc` and `web-shop.doc` are web pages under
   Word's name, written by hand: the three ways Word saves them, and the way websites make them.

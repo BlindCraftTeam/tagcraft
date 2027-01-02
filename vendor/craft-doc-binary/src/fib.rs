@@ -58,6 +58,10 @@ pub(crate) mod pair {
     /// `fcPlcftxbxTxt` / `fcPlcfHdrtxbxTxt`: text box stories of the main document / headers.
     pub(crate) const PLCF_TXBX_TXT: usize = 56;
     pub(crate) const PLCF_HDR_TXBX_TXT: usize = 58;
+    /// TagCraft: `fcPlcfWkb` and `fcSttbFnm`: the places of a master document's parts, and the names
+    /// of the files the document refers to.
+    pub(crate) const PLCF_WKB: usize = 54;
+    pub(crate) const STTB_FNM: usize = 72;
     /// `fcPlfLst`: the list definitions (LSTF array, with the LVLs appended after the blob).
     pub(crate) const PLF_LST: usize = 73;
     /// `fcPlfLfo`: the list format overrides (LFO array with LFOData appended).

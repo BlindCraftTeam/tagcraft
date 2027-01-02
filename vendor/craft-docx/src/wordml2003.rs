@@ -228,6 +228,12 @@ impl Conv {
             "w:binData" | "w:fonts" | "w:docPr" | "w:lists" | "w:styles" | "w:latentStyles" | "w:versionOfBuiltInStyleNames" => return Vec::new(),
             "w:hlink" => return vec![Node::El(self.hyperlink(e, part, depth))],
             "w:listPr" => return vec![Node::El(list_pr(e))],
+            // TagCraft: a part of a master document names its file here.
+            "w:subDoc" => {
+                let name = format!("tagcraft:part:{}", e.attr("w:link").unwrap_or(""));
+                let attrs = vec![("w:id".into(), name.clone()), ("w:name".into(), name)];
+                return vec![Node::El(El { name: "w:bookmarkStart".into(), attrs, kids: Vec::new() })];
+            }
             "w:footnote" | "w:endnote" => return self.note(e, depth).into_iter().map(Node::El).collect(),
             "aml:annotation" => return self.annotation(e, part, parent, depth),
             "w:sectPr" => return vec![Node::El(self.section(e, part, depth))],

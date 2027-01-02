@@ -285,8 +285,12 @@ TagCraft's changes:
 - **Form fields** (`src/formfield.rs`, `src/lib.rs`): a legacy form field's data ([MS-DOC] FFData:
   kind, name, help and status text, default, state, list entries, check box size) is read and handed
   on as the `w:ffData` a .docx would hold, so both kinds of file go the same way from there. A field
-  whose data can't be read (Word 6.0/95 keeps it in a form Microsoft hasn't published) is still a
-  field, a check box not ticked.
+  whose data can't be read is still a field, a check box not ticked. Word 6.0/95 keeps the same things
+  in an older order, which LibreOffice's reader shows (`parse_old`).
+- **Master documents** (`src/notes.rs` `with_parts`, `src/fib.rs`): the place of each part that is a file
+  of its own (PlcfWKB, with the names in SttbFnm) is a bookmark named `tagcraft:part:` and the file's
+  path. `craft-docx` marks the places of `w:subDoc` so too, in .docx and Word 2003 XML, and TagCraft puts
+  the files in (`src/wordparts.rs`).
 - **Languages** (`src/lang.rs`, `src/fmt.rs`, `src/word6.rs`, `src/lib.rs`): the language of each run
   (`sprmCRgLid0`, `sprmCRgLid1`, their Word 97 forms, East Asian and right-to-left ones, and Word 6's),
   the default language from the Normal style, and from the file's header when no style names one.
@@ -423,8 +427,9 @@ TagCraft's changes:
   (`src/read/wordart.rs` `edge`).
 - SmartArt is read from the drawing Word saves with it, as a group of real shapes with their text, its
   bullets and numbers as lists (`src/read/story/locked_canvas.rs` `diagram`); upstream estimated the
-  lines of its text and drew them as a picture. Word 2007 saves no drawing: its texts are laid out in
-  the nearest of eight plain layouts (`src/smart_art.rs` `nearest`), not Word's own.
+  lines of its text and drew them as a picture. Word 2007 saves no drawing: `src/diagram/` then lays
+  the diagram out by the layout, style and colours saved in the file, and only a file without a layout
+  gets the nearest of eight plain ones (`src/smart_art.rs` `nearest`).
 - A drawing canvas has its line and its colour, fade, pattern or picture (`src/read/story/drawing.rs`).
 - The page's fade, pattern or picture, and those of VML shapes, are read (`src/read.rs`,
   `src/read/story/vml.rs`), and fades in VML run the way Word runs them.
@@ -531,8 +536,8 @@ TagCraft's changes:
   font (`wordcraft-pdf`'s `exporter.rs`, `soft_hyphen_font`), as a glyph can say only one character in a
   file, and `/ActualText` on so small a piece is read apart from its word by some readers. It stays in
   its word's link or language. The word lists are in
-  `craft-i18n/` and `hyphenation/`, and the rules for languages with no free list in
-  `src/para/hyphens.rs`, which reads the TeX files itself: upstream's reader has room for 61 letters,
+  `craft-i18n/` and `hyphenation/`, and are read in
+  `src/para/hyphens.rs` itself: upstream's reader has room for 61 letters,
   and Ancient Greek has 159.
 - **Layout settings of old files** (the readers' notes `tagcraft:...`, from `w:compat` or the `.doc`'s
   options): no room over the first line of a page or for an exact height under its last
@@ -556,6 +561,8 @@ TagCraft's changes:
   the outlines in its `cx:geoCache`, packed or not ([MS-ODRAWXML] 2.24.3.35 and on, Bing's point compression), in the
   file's projection, colours, labels and legend. Checked with a map Excel saved (LibreOffice's `regionMap.xlsx`), which
   has its continent as well as its countries: what the format leaves open (the projection, colours and lines of a file that gives none) is TagCraft's choice.
+  A file without outlines gets those of `natural-earth/` (`world.rs`): the names of the data tell which
+  regions are meant, and the file's view, or else where the data is, how much of the world is shown.
 - **Chart styles** (`src/read/chart/style.rs` in `craft-docx`): the theme's fills, effects and line widths each of
   the 48 styles names (ECMA-376 Part 1, 21.2.3.46, tables 1 to 6).
 - **Two cells that share a border** (`src/table.rs`): only the line Word would choose is drawn.
