@@ -4668,7 +4668,7 @@ dependencies = [
 
 [[package]]
 name = "tagcraft"
-version = "0.6.3"
+version = "0.7.0"
 dependencies = [
  "accesskit_consumer",
  "cmake",
