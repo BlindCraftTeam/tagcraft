@@ -233,10 +233,62 @@ fn boxes_funnels_and_maps_are_drawn() {
     assert_eq!((dots, fills(&items, THEME_COLORS[4])), (1, 1), "one outlier and one box");
     let items = newer(&[(&[&["In", "Out"]], &[8.0, 4.0])], r#"<cx:series layoutId="funnel"><cx:dataId val="0"/></cx:series>"#);
     assert_eq!(fills(&items, THEME_COLORS[4]), 2);
-    // The map names its regions, and says that it isn't drawn as a map.
+    // Without outlines a map names its regions, and says that it isn't drawn as a map.
     let items = newer(&[(&[&["Ohio", "Utah"]], &[11.0, 3.0])], r#"<cx:series layoutId="regionMap"><cx:dataId val="0"/></cx:series>"#);
     let t = texts(&items);
     assert!(t.contains(&"Ohio") && t.contains(&"11") && t.iter().any(|t| t.starts_with("Map shown as a list")), "{t:?}");
+}
+
+/// Three countries packed as Office packs them, its stream left open at the end: Wren, ten degrees
+/// wide, with Kestrel in a hole in it, and Finch beside it.
+const PACKED: &str = r#"<cx:geoCache provider="x"><cx:binary>5FZRb9MwEP4rlp9Aquo4CxWqlk5sgIRAMKZKPCLLdZ0wx85sZ0n49SRuoEm6hnTKEIinu9N9ubvvvtjy+UWRCHDPtImVDCGee/BidU6LJRWMaFAlpVnSIoSRtekSIUMjlhAzT2KqlVFbO6cqQWq7jSlDG03yWHLkezhANCLasgK6apypD4oSWzX5nDFd3jCTCWsGcg+mAFWZtDWEu3G/aCYhYNLGtlyXKQvhVRsAUb/KQUcgKmOzTfWpN8cQCCV5O97V/kgSNqobOmiHTmN4Avm3saTRk7HHB/TH9PuT/N8zYzUTk20g6G0g6C9gXMPTVnA892vU18SSN67j6OyR5MDgTerdJoTM2++tLnD0DDRgwIix1Q8EQc4aRyptI+cZle28nxWvlSh5S4gmBunO1jXrAllyrWJpTQhfQpBSclPdK1Xgz17xMiixlywuuf/i/sw52Rn+Xjszni88/k2JS36nb5P87op/LXJn/dtAVLYlUGcQqtJSxzyyvXD1jD4HvucvwLriBj5lVsSSGVdjD+qGe8Xr7XWCsUJNoSIeULFzlBv05DLijoxBW0Y826t4XM7/SCx/QKzetdPgJ5fLH5Tr3ztYQ9nO7ekor9XjQAeY36o+/OBAw01PucHRI6Z/YoZ4Oor4L6H40KthGob+aIYjQM3Zca/61Q8AAAD//w==</cx:binary></cx:geoCache>"#;
+/// Finch alone, not packed.
+const OPEN: &str = r#"<cx:geoCache provider="x"><cx:clear><cx:geoDataEntityQueryResults><cx:geoDataEntityQueryResult><cx:geoDataEntityQuery entityType="CountryRegion" entityId="e1"/><cx:geoData entityName="Finch" entityId="e1" east="20" west="10" north="10" south="0"><cx:geoPolygons><cx:geoPolygon polygonId="1" numPoints="4" pcaRings="1,gy4y10m6Bgy4y10m6Bg25v30m6Bgu31z0m6B"/></cx:geoPolygons></cx:geoData></cx:geoDataEntityQueryResult></cx:geoDataEntityQueryResults></cx:clear></cx:geoCache>"#;
+
+fn map_of(cache: &str, names: &[&str], values: &[f64], more: &str) -> Vec<GraphicItem> {
+    let series = format!(r#"<cx:series layoutId="regionMap"><cx:tx><cx:txData><cx:v>Seen</cx:v></cx:txData></cx:tx><cx:valueColors><cx:minColor><a:srgbClr val="0000FF"/></cx:minColor><cx:maxColor><a:srgbClr val="FF0000"/></cx:maxColor></cx:valueColors><cx:dataId val="0"/><cx:layoutPr>{more}<cx:geography attribution="By whom">{cache}</cx:geography></cx:layoutPr></cx:series>"#);
+    newer(&[(&[names], values)], &series)
+}
+
+/// The box round the one shape filled with `color`, and how many outlines it has.
+fn filled(items: &[GraphicItem], color: Rgb) -> Option<([f32; 4], usize)> {
+    let mut of = items.iter().filter(|i| matches!(i, GraphicItem::Path { fill: Some(c), .. } if *c == color));
+    let (Some(i @ GraphicItem::Path { segs, .. }), None) = (of.next(), of.next()) else { return None };
+    Some((reach(i), segs.iter().filter(|s| matches!(s, PathSeg::Move(..))).count()))
+}
+
+#[test]
+fn a_map_is_drawn_from_the_outlines_the_file_has() {
+    let items = map_of(PACKED, &["wren", "Finch"], &[1.0, 9.0], r#"<cx:regionLabelLayout val="showAll"/>"#);
+    let (wren, finch) = (filled(&items, Rgb(0, 0, 255)).unwrap(), filled(&items, RED).unwrap());
+    assert_eq!((wren.1, finch.1), (2, 1), "a hole is an outline of its own");
+    // Side by side, each about square, as wide as the other.
+    let wide = |r: [f32; 4]| (r[2] - r[0], r[3] - r[1]);
+    let ((w, h), (w2, _)) = (wide(wren.0), wide(finch.0));
+    assert!((w - w2).abs() < 0.1 && (w - h).abs() < w * 0.02 && (wren.0[2] - finch.0[0]).abs() < 0.1 && w > 100.0, "{wren:?} {finch:?}");
+    // Kestrel has no value.
+    assert!(filled(&items, Rgb(217, 217, 217)).is_some());
+    let t = texts(&items);
+    for s in ["wren", "Finch", "By whom", "(c) 2026 Test Outlines"] {
+        assert!(t.contains(&s), "{s}: {t:?}");
+    }
+    assert!(!t.contains(&"Kestrel") && !t.iter().any(|t| t.starts_with("Map shown")), "{t:?}");
+}
+
+#[test]
+fn outlines_that_are_not_packed_are_read_and_broken_ones_leave_the_list() {
+    assert!(filled(&map_of(OPEN, &["Finch"], &[9.0], ""), RED).is_some());
+    let cut = PACKED.replace("</cx:binary>", "").replace("</cx:geoCache>", "");
+    let broken = [r#"<cx:geoCache provider="x"><cx:binary>AAAA</cx:binary></cx:geoCache>"#.to_string(), r#"<cx:geoCache provider="x"><cx:binary>!</cx:binary></cx:geoCache>"#.to_string(), String::new()];
+    for b in &broken {
+        let items = map_of(b, &["Finch"], &[9.0], "");
+        assert!(texts(&items).iter().any(|t| t.starts_with("Map shown as a list")), "{b}");
+    }
+    // Half of what was packed never breaks the drawing.
+    for part in 1..8 {
+        let n = cut.len() * part / 8;
+        sane(&map_of(&format!("{}</cx:binary></cx:geoCache>", &cut[..n.max(50)]), &["Finch"], &[9.0], ""));
+    }
 }
 
 #[test]

@@ -116,7 +116,7 @@ keeps the window size chosen with Ctrl and plus. See
   for today's date shows today's.
 - Charts are drawn as charts, with their axes, legends, labels and titles: columns, bars, lines, pies,
   areas, points, bubbles, radars, surfaces and share prices, flat and in 3-D, and Word 2016's kinds. A
-  map chart is a list of its values.
+  map chart is drawn from the outlines saved in the file.
 - Text deleted with tracked changes is left out, with the rows, columns and list numbers that went
   with it; inserted text is in.
 - Borders of pages, paragraphs, tables and pictures are drawn with their double, thick and thin

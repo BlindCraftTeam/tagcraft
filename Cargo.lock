@@ -975,6 +975,7 @@ dependencies = [
  "craft-opc",
  "craft-wordmodel",
  "craft-xml",
+ "flate2",
  "image",
  "log",
  "quick-xml",

@@ -112,6 +112,11 @@ impl Ground {
         (g.fill.is_some() || g.paint.is_some() || g.line.is_some()).then_some(g)
     }
 
+    /// What stands behind a legend of this look.
+    pub(super) fn like(look: &LegendLook) -> Ground {
+        Ground { fill: look.fill, paint: look.paint.clone(), line: look.line.clone() }
+    }
+
     pub(super) fn draw(&self, out: &mut Vec<GraphicItem>, r: Rect) {
         let segs = rect_segs(r.x, r.y, r.right(), r.bottom());
         if self.fill.is_some() || self.paint.is_some() {

@@ -767,6 +767,21 @@ fn a_newer_chart_with_nothing_beside_it_is_drawn() {
 }
 
 #[test]
+fn a_map_chart_is_drawn_as_a_map_from_the_outlines_in_the_file() {
+    const CX: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
+    let outlines = r#"<cx:geoCache provider="x"><cx:clear><cx:geoDataEntityQueryResults><cx:geoDataEntityQueryResult><cx:geoDataEntityQuery entityType="CountryRegion" entityId="e1"/><cx:geoData entityName="Finch" entityId="e1" east="20" west="10" north="10" south="0"><cx:geoPolygons><cx:geoPolygon polygonId="1" numPoints="4" pcaRings="1,gy4y10m6Bgy4y10m6Bg25v30m6Bgu31z0m6B"/></cx:geoPolygons></cx:geoData></cx:geoDataEntityQueryResult></cx:geoDataEntityQueryResults></cx:clear></cx:geoCache>"#;
+    for (cache, listed) in [(outlines, 0), ("", 1)] {
+        let chart = format!(
+            r#"<cx:chartSpace xmlns:cx="{CX}"><cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:lvl ptCount="1"><cx:pt idx="0">Finch</cx:pt></cx:lvl></cx:strDim><cx:numDim type="colorVal"><cx:lvl ptCount="1"><cx:pt idx="0">4</cx:pt></cx:lvl></cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="regionMap"><cx:dataId val="0"/><cx:layoutPr><cx:regionLabelLayout val="showAll"/><cx:geography cultureLanguage="en-US" cultureRegion="US" attribution="By whom">{cache}</cx:geography></cx:layoutPr></cx:series></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#
+        );
+        let own: &[(&'static str, &str, String)] = &[("word/charts/chartEx1.xml", "chartEx", chart)];
+        let d = open(&docx_with(&drawing("Where the birds are", CX, &format!(r#"<cx:chart xmlns:cx="{CX}" r:id="part0"/>"#)), "Birds", styles(), "", own));
+        assert_eq!((times(&d, "Finch"), times(&d, "Map shown as a list")), (1, listed), "{}", outline(&d));
+        assert!(outline(&d).contains("Figure"), "{}", outline(&d));
+    }
+}
+
+#[test]
 fn four_boxes_as_wide_as_the_page_move_their_paragraph_down_from_word_2013_on() {
     let one = |wrap: &str, w: u32, behind: u8| {
         format!(r#"<w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="2" behindDoc="{behind}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="{w}" cy="1905000"/>{wrap}<wp:docPr id="{w}" name="b" descr="A box"/><a:graphic><a:graphicData uri="{SHAPE}"><wps:wsp xmlns:wps="{SHAPE}"><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{w}" cy="1905000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#)

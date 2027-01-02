@@ -14,6 +14,7 @@ use super::polar::{polar, slice};
 use super::solid::plain;
 use super::stage::{Frame, cartesian_with};
 use super::style::Look;
+use super::geo;
 use super::{
     AXIS, Chart, El, FONT, GAP, GraphicItem, LINE, MAX_CELLS, MAX_POINTS, PAD, Rgb, ShapeKind, TAU, TITLE_SIZE, TextAlign, fill_colour, heading,
     int, slot,
@@ -36,6 +37,9 @@ struct Data {
     levels: Vec<Vec<String>>,
     values: Vec<Option<f64>>,
     fmt: Option<String>,
+    /// The regions of a map as the file's outlines know them, and the names its colours stand for.
+    ids: Vec<String>,
+    groups: Vec<String>,
 }
 
 /// The texts of a `cx:lvl` by index.
@@ -62,6 +66,9 @@ impl Data {
             if dim.name == "cx:strDim" && kind == "cat" && out.levels.is_empty() {
                 let level = |l: &El| points(l).into_iter().map(|p| label(p.unwrap_or_default().trim())).collect();
                 out.levels = dim.children("cx:lvl").take(MAX_LEVELS).map(level).collect();
+            } else if dim.name == "cx:strDim" && matches!(kind, "entityId" | "colorStr") {
+                let all = dim.child("cx:lvl").map(points).unwrap_or_default().into_iter().map(|p| label(p.unwrap_or_default().trim())).collect();
+                *(if kind == "entityId" { &mut out.ids } else { &mut out.groups }) = all;
             } else if dim.name == "cx:numDim" && out.values.is_empty() {
                 let Some(l) = dim.child("cx:lvl") else { continue };
                 if kind == "cat" {
@@ -372,7 +379,7 @@ pub(super) fn items(space: &El, theme: &[Rgb], w: f32, h: f32) -> Option<Vec<Gra
         "sunburst" => sunburst(&mut out, &page, &all[0], area),
         "boxWhisker" => boxes(&mut out, &page, all, area),
         "clusteredColumn" => histogram(&mut out, &page, all, area),
-        _ => map(&mut out, &page, &all[0], area),
+        _ => map(&mut out, &page, all.swap_remove(0), area),
     }
     Some(out)
 }
@@ -973,26 +980,382 @@ fn histogram(out: &mut Vec<GraphicItem>, page: &Page, mut all: Vec<Ser>, area: R
     cartesian_with(out, &charts, area, None, None);
 }
 
-/// A map's regions with their values, each beside the colour it has on the map. The outlines of
-/// the regions are not in the file as anything that can be read, and are not made up: a line under
-/// the list says that it is one.
-fn map(out: &mut Vec<GraphicItem>, page: &Page, ser: &Ser, area: Rect) {
-    let names = ser.data.cats();
-    let n = names.len().max(ser.data.values.len());
-    let values = &ser.data.values;
-    let (lo, hi) = values.iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |b, v| (b.0.min(*v), b.1.max(*v)));
-    let scale = ser.el.child("cx:valueColors");
-    let end = |name: &str| scale.and_then(|s| s.child(name)).and_then(|c| fill_colour_of(c, page.theme));
-    let full = ser.s.fill.unwrap_or(page.accent(0));
-    let (low, mid, high) = (end("cx:minColor").unwrap_or(mix(Rgb::WHITE, full, 0.2)), end("cx:midColor"), end("cx:maxColor").unwrap_or(full));
-    let shade = |v: f64| {
-        let t = if hi > lo { ((v - lo) / (hi - lo)) as f32 } else { 1.0 };
-        match mid {
-            Some(m) if t < 0.5 => mix(low, m, t * 2.0),
-            Some(m) => mix(m, high, t * 2.0 - 1.0),
-            None => mix(low, high, t),
+/// How light the colour of a map's lowest value is, when the file gives none.
+const PALE: f32 = 0.2;
+/// What a region without a value is filled with, and the lines between regions.
+const NO_VALUE: Rgb = Rgb(217, 217, 217);
+/// The cone maps of the United States are drawn on: the south and north whose parallels a sixth in
+/// are the usual 29.5 and 45.5 degrees, and the longitude in its middle.
+const STATES: (f64, f64, f64) = (25.5, 49.5, -96.0);
+/// The steps a map's scale of colours is drawn in.
+const SHADES: usize = 48;
+/// The letters of the line that says whose map it is.
+const CREDIT: f32 = 5.0;
+
+/// The colours of a map's values: from the lowest to the highest, over a middle one if it has one.
+struct Scale {
+    lo: f64,
+    mid: Option<(f64, Rgb)>,
+    hi: f64,
+    low: Rgb,
+    high: Rgb,
+}
+
+impl Scale {
+    fn of(page: &Page, ser: &Ser) -> Option<Scale> {
+        let (least, most) = ser.data.values.iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |b, v| (b.0.min(*v), b.1.max(*v)));
+        if least > most {
+            return None;
         }
+        let colors = ser.el.child("cx:valueColors");
+        let end = |name: &str| colors.and_then(|s| s.child(name)).and_then(|c| fill_colour_of(c, page.theme));
+        let places = ser.el.child("cx:valueColorPositions");
+        // A stop is at a number, at a share of the values' reach, or at its end.
+        let stop = |name: &str, usual: f64| {
+            let p = places.and_then(|p| p.child(name));
+            let share = || number(p?.child("cx:percent"), "val").map(|v| least + (most - least) * v / 100.0);
+            p.and_then(|p| number(p.child("cx:number"), "val")).or_else(share).unwrap_or(usual)
+        };
+        let full = ser.s.fill.unwrap_or(page.accent(0));
+        let (lo, hi) = (stop("cx:min", least), stop("cx:max", most));
+        let three = number(places, "count").map_or(end("cx:midColor").is_some(), |n| n > 2.5);
+        let (low, high) = (end("cx:minColor").unwrap_or(mix(Rgb::WHITE, full, PALE)), end("cx:maxColor").unwrap_or(mix(Rgb(0, 0, 0), full, 0.75)));
+        let mid = three.then(|| (stop("cx:mid", lo + (hi - lo) / 2.0), end("cx:midColor").unwrap_or(mix(low, high, 0.5))));
+        Some(Scale { lo, mid, hi, low, high })
+    }
+
+    fn at(&self, v: f64) -> Rgb {
+        let share = |a: f64, b: f64| if b > a { ((v - a) / (b - a)).clamp(0.0, 1.0) as f32 } else { f32::from(u8::from(v >= b)) };
+        match self.mid {
+            Some((m, c)) if v < m => mix(self.low, c, share(self.lo, m)),
+            Some((m, c)) => mix(c, self.high, share(m, self.hi)),
+            None => mix(self.low, self.high, share(self.lo, self.hi)),
+        }
+    }
+
+    /// The legend of the colours: a bar from the highest to the lowest, with the series' name.
+    fn legend(&self, out: &mut Vec<GraphicItem>, page: &Page, ser: &Ser, area: Rect) -> Rect {
+        let Some((pos, look)) = &page.legend else { return area };
+        let (face, say) = (&look.face, |v: f64| ser.say(v));
+        let lh = face.line();
+        let name = clip_text(&ser.name, area.w * 0.3, face);
+        let (top, foot) = (say(self.hi), say(self.lo));
+        let (wide, named) = (face.w(&top).max(face.w(&foot)) + 2.0, if name.is_empty() { 0.0 } else { face.w(&name) + 2.0 });
+        let shade = |k: usize| self.at(self.lo + (self.hi - self.lo) * (k as f64 + 0.5) / SHADES as f64);
+        let back = |out: &mut Vec<GraphicItem>, r: Rect| {
+            Ground::like(look).draw(out, Rect { x: r.x - 2.0, w: r.w + 4.0, ..r });
+        };
+        if matches!(pos, Pos::Left | Pos::Right) {
+            let bar = 10.0;
+            let w = (bar + GAP + wide).max(named);
+            let head = if name.is_empty() { 0.0 } else { lh + 2.0 };
+            let h = (area.h * 0.45).clamp(lh * 2.0, 130.0).min((area.h - head).max(1.0));
+            let (x, y) = (if *pos == Pos::Left { area.x } else { area.right() - w }, area.y + ((area.h - h - head) / 2.0).max(0.0));
+            back(out, Rect { x, y, w, h: h + head });
+            if head > 0.0 {
+                face.put(out, Rect { x, y, w: named, h: lh }, &name, TextAlign::Left, 0.0);
+            }
+            let y = y + head;
+            // Each step is laid over the rest of the bar, so no line shows between two.
+            for k in 0..SHADES {
+                fill(out, rect_segs(x, y + h * k as f32 / SHADES as f32, x + bar, y + h), shade(SHADES - 1 - k));
+            }
+            face.put(out, Rect { x: x + bar + GAP, y, w: wide, h: lh }, &top, TextAlign::Left, 0.0);
+            face.put(out, Rect { x: x + bar + GAP, y: y + h - lh, w: wide, h: lh }, &foot, TextAlign::Left, 0.0);
+            if look.over {
+                return area;
+            }
+            let used = w + PAD;
+            return Rect { x: if *pos == Pos::Left { area.x + used } else { area.x }, w: (area.w - used).max(1.0), ..area };
+        }
+        let bar = (area.w * 0.35).clamp(20.0, 150.0);
+        let (fw, tw) = (face.w(&foot) + 2.0, face.w(&top) + 2.0);
+        let gap = if named > 0.0 { GAP } else { 0.0 };
+        let w = named + gap + fw + GAP + bar + GAP + tw;
+        let (mut x, y) = (area.x + ((area.w - w) / 2.0).max(0.0), if *pos == Pos::Top { area.y } else { area.bottom() - lh });
+        back(out, Rect { x, y, w, h: lh });
+        if named > 0.0 {
+            face.put(out, Rect { x, y, w: named, h: lh }, &name, TextAlign::Left, 0.0);
+            x += named + gap;
+        }
+        face.put(out, Rect { x, y, w: fw, h: lh }, &foot, TextAlign::Right, 0.0);
+        x += fw + GAP;
+        for k in 0..SHADES {
+            fill(out, rect_segs(x + bar * k as f32 / SHADES as f32, y + lh * 0.15, x + bar, y + lh * 0.85), shade(k));
+        }
+        face.put(out, Rect { x: x + bar + GAP, y, w: tw, h: lh }, &top, TextAlign::Left, 0.0);
+        if look.over {
+            return area;
+        }
+        let used = lh + PAD;
+        Rect { y: if *pos == Pos::Top { area.y + used } else { area.y }, h: (area.h - used).max(1.0), ..area }
+    }
+}
+
+impl Ser<'_> {
+    /// A value as the chart's data writes it.
+    fn say(&self, v: f64) -> String {
+        let fmt = self.data.fmt.as_ref().filter(|f| !f.eq_ignore_ascii_case("General"));
+        fmt.map_or_else(|| super::labels::general_value(v), |f| category_text(v, f, 1.0, false))
+    }
+
+    /// How many names a map has.
+    fn names_len(&self) -> usize {
+        self.data.levels.iter().map(Vec::len).max().unwrap_or(0)
+    }
+
+    /// What point `i` of a map is called, with the places it is in.
+    fn names(&self, i: usize) -> Vec<&str> {
+        self.data.levels.iter().filter_map(|l| l.get(i)).map(String::as_str).collect()
+    }
+
+    /// The colour of every point of a map, and its legend when its colours stand for names.
+    fn map_colours(&self, page: &Page, scale: Option<&Scale>) -> (Vec<Option<Rgb>>, Vec<Entry>) {
+        let n = self.names_len().max(self.data.values.len());
+        let own = |i: usize| self.s.points.get(i).and_then(|p| p.fill);
+        if let Some(s) = scale {
+            return ((0..n).map(|i| own(i).or(self.data.values.get(i).copied().flatten().map(|v| s.at(v)))).collect(), Vec::new());
+        }
+        // Names instead of values: each its own colour; names of places alone, all one.
+        let mut groups: Vec<(&str, Rgb)> = Vec::new();
+        let mut of = Vec::with_capacity(n);
+        for i in 0..n {
+            let group = self.data.groups.get(i).map(|g| g.trim());
+            of.push(match group {
+                _ if self.data.groups.is_empty() => own(i).or(self.s.fill).or(Some(page.accent(0))),
+                None | Some("") => own(i),
+                Some(g) => Some(match groups.iter().find(|k| k.0 == g) {
+                    Some(k) => own(i).unwrap_or(k.1),
+                    None => {
+                        let c = own(i).unwrap_or(page.accent(groups.len()));
+                        groups.push((g, c));
+                        c
+                    }
+                }),
+            });
+        }
+        (of, groups.into_iter().take(MAX_NODES).map(|(g, c)| (g.to_string(), c.into())).collect())
+    }
+}
+
+/// A region on the map: its outlines there, and the point of the data it stands for.
+struct Patch {
+    rings: Vec<Vec<geo::Place>>,
+    point: Option<usize>,
+    region: usize,
+}
+
+/// The longitude to have in a map's middle: opposite the widest stretch without any region, when
+/// that is a good part of the earth (the United States reach over the line where the days change).
+fn middle(spans: &[(f64, f64)]) -> f64 {
+    let mut spans: Vec<(f64, f64)> = spans.iter().map(|s| (s.0.clamp(-180.0, 180.0), s.1.clamp(-180.0, 180.0))).collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let Some(first) = spans.first().copied() else { return 0.0 };
+    let (mut end, mut widest) = (first.1, (0.0, 0.0));
+    for s in spans.iter().skip(1).copied().chain([(first.0 + 360.0, first.1 + 360.0)]) {
+        if s.0 - end > widest.0 {
+            widest = (s.0 - end, f64::midpoint(s.0, end));
+        }
+        end = end.max(s.1);
+    }
+    if widest.0 < 60.0 {
+        return 0.0;
+    }
+    (widest.1 + 360.0).rem_euclid(360.0) - 180.0
+}
+
+/// A map: every region the file has the outline of, those with a value in its colour.
+fn map(out: &mut Vec<GraphicItem>, page: &Page, ser: Ser, area: Rect) {
+    let geography = ser.layout_pr().and_then(|l| l.child("cx:geography"));
+    let scale = Scale::of(page, &ser);
+    let Some(atlas) = geography.and_then(geo::Atlas::of) else { return regions(out, page, &ser, scale.as_ref(), area) };
+    let (colours, entries) = ser.map_colours(page, scale.as_ref());
+    let mut area = area;
+    credit(out, page, geography, &atlas, &mut area);
+    let area = match &scale {
+        Some(s) => s.legend(out, page, &ser, area),
+        None => page.key(out, &entries, area),
     };
+    let mut point_of: Vec<Option<usize>> = vec![None; atlas.regions.len()];
+    for i in (0..colours.len()).rev() {
+        if let Some(r) = atlas.region_of(ser.data.ids.get(i).map_or("", String::as_str), &ser.names(i)) {
+            point_of[r] = Some(i);
+        }
+    }
+    let view = geography.and_then(|g| g.attr("viewedRegionType"));
+    let only = view == Some("dataOnly") && point_of.iter().any(Option::is_some);
+    // The land at the south pole would take half the map: it is there when it has a value.
+    let pole = |k: usize| atlas.regions[k].rings.iter().flatten().all(|p| p.1 < -59.0) && atlas.regions.len() > 1;
+    let shown = |k: &usize| point_of[*k].is_some() || !(only || pole(*k));
+    let mut patches: Vec<Patch> =
+        (0..atlas.regions.len()).filter(shown).map(|k| Patch { rings: atlas.regions[k].rings.clone(), point: point_of[k], region: k }).collect();
+    let reach = |r: &[geo::Place], f: fn(&geo::Place) -> f64| r.iter().map(f).fold((f64::INFINITY, f64::NEG_INFINITY), |b, v| (b.0.min(v), b.1.max(v)));
+    let spans: Vec<(f64, f64)> = patches.iter().flat_map(|p| &p.rings).map(|r| reach(r, |p| p.0)).collect();
+    let centre = middle(&spans);
+    for ring in patches.iter_mut().flat_map(|p| &mut p.rings) {
+        let (w, e) = reach(ring, |p| p.0);
+        let turn = ((f64::midpoint(w, e) - centre) / 360.0).round() * 360.0 + centre;
+        ring.iter_mut().for_each(|p| p.0 -= turn);
+    }
+    // The cone stands on the middle of what is shown.
+    let (west, east) = patches.iter().flat_map(|p| &p.rings).map(|r| reach(r, |p| p.0)).fold((f64::INFINITY, f64::NEG_INFINITY), |b, v| (b.0.min(v.0), b.1.max(v.1)));
+    let (south, north) = patches.iter().flat_map(|p| &p.rings).map(|r| reach(r, |p| p.1)).fold((f64::INFINITY, f64::NEG_INFINITY), |b, v| (b.0.min(v.0), b.1.max(v.1)));
+    // The United States have a cone of their own, which leaves them upright beside Alaska.
+    let states = south > 15.0 && north < 75.0 && west + centre > -195.0 && east + centre < -60.0;
+    let cone = || if states { geo::Flat::albers(STATES.0, STATES.1) } else { geo::Flat::albers(south, north) };
+    let flat = match geography.and_then(|g| g.attr("projectionType")) {
+        Some("miller") => geo::Flat::Miller,
+        Some("robinson") => geo::Flat::Robinson,
+        Some("albers") => cone(),
+        Some("mercator") => geo::Flat::Mercator,
+        // Left to Office: states and counties of the United States on a cone, all else on Mercator's.
+        _ if atlas.regions.iter().all(|r| r.rank > 1) && states => cone(),
+        _ => geo::Flat::Mercator,
+    };
+    let aside = match flat {
+        geo::Flat::Albers { .. } if states => STATES.2 - centre,
+        geo::Flat::Albers { .. } => f64::midpoint(west, east),
+        _ => 0.0,
+    };
+    for p in patches.iter_mut().flat_map(|p| &mut p.rings).flatten() {
+        *p = flat.at((p.0 - aside, p.1));
+    }
+    let all = || patches.iter().flat_map(|p| &p.rings);
+    let wide = all().map(|r| reach(r, |p| p.0)).fold((f64::INFINITY, f64::NEG_INFINITY), |b, v| (b.0.min(v.0), b.1.max(v.1)));
+    let high = all().map(|r| reach(r, |p| p.1)).fold((f64::INFINITY, f64::NEG_INFINITY), |b, v| (b.0.min(v.0), b.1.max(v.1)));
+    let (across, down) = ((wide.1 - wide.0).max(1e-9), (high.1 - high.0).max(1e-9));
+    let k = (f64::from(area.w) / across).min(f64::from(area.h) / down);
+    let (left, top) = (f64::from(area.x) + (f64::from(area.w) - across * k) / 2.0, f64::from(area.y) + (f64::from(area.h) - down * k) / 2.0);
+    for p in patches.iter_mut().flat_map(|p| &mut p.rings).flatten() {
+        *p = ((p.0 - wide.0) * k + left, (p.1 - high.0) * k + top);
+    }
+    let line = Ink::new(Rgb::WHITE, 0.5);
+    for p in &patches {
+        let segs = patch_segs(&p.rings);
+        let color = p.point.and_then(|i| colours[i]).unwrap_or(NO_VALUE);
+        fill_with(out, segs.clone(), color, p.point.and_then(|i| ser.s.points.get(i)).and_then(|f| f.paint.as_ref()), patches.len());
+        p.point.and_then(|i| edge(&ser.s, i)).or(ser.s.edge.as_ref()).unwrap_or(&line).draw(out, segs);
+    }
+    name_patches(out, page, ser, &atlas, &patches, &colours);
+}
+
+/// The outlines of a region, each hole turned the other way than what it is in. Points nearer to
+/// each other than can be seen are left out.
+fn patch_segs(rings: &[Vec<geo::Place>]) -> Vec<super::PathSeg> {
+    let mut segs = Vec::new();
+    for (k, ring) in rings.iter().enumerate() {
+        let Some(at) = ring.first().copied() else { continue };
+        let hole = rings.len() <= 2000 && rings.iter().enumerate().filter(|(j, r)| *j != k && geo::inside(r, at)).count() % 2 == 1;
+        let mut pts: Vec<(f32, f32)> = Vec::with_capacity(ring.len());
+        for p in ring {
+            let p = (p.0 as f32, p.1 as f32);
+            if pts.last().is_none_or(|l| (l.0 - p.0).abs() + (l.1 - p.1).abs() >= 0.08) {
+                pts.push(p);
+            }
+        }
+        if pts.len() < 3 {
+            continue;
+        }
+        if (geo::area(ring) < 0.0) != hole {
+            pts.reverse();
+        }
+        segs.extend(super::ink::ring_segs(&pts));
+    }
+    segs
+}
+
+/// The words on a map's regions: their names, and the labels of its data.
+fn name_patches(out: &mut Vec<GraphicItem>, page: &Page, mut ser: Ser, atlas: &geo::Atlas, patches: &[Patch], colours: &[Option<Rgb>]) {
+    let layout = ser.layout_pr().and_then(|l| l.child("cx:regionLabelLayout")).and_then(|l| l.attr("val")).unwrap_or("none");
+    let mut s = std::mem::take(&mut ser.s);
+    // A region without a value may still have its name.
+    s.raw = (0..s.raw.len().max(ser.names_len())).map(|i| s.raw.get(i).copied().flatten().or(Some(0.0).filter(|_| ser.data.values.is_empty()))).collect();
+    s.values.clone_from(&s.raw);
+    let none = || Axis { deleted: true, ..Axis::default() };
+    let c = page.chart(Kind::Bar, ser.data.cats(), vec![s], (none(), none()), 0.0);
+    let mut labels = Vec::new();
+    for p in patches {
+        let Some(main) = p.rings.iter().max_by(|a, b| geo::area(a).abs().total_cmp(&geo::area(b).abs())) else { continue };
+        let Some((x, y, room)) = heart(main) else { continue };
+        let region = &atlas.regions[p.region];
+        let name = p.point.and_then(|i| ser.names(i).first().map(ToString::to_string)).filter(|n| !n.is_empty()).unwrap_or_else(|| label(&region.name));
+        let fits = |w: f32, h: f32| w <= room && geo::inside(main, (f64::from(x), f64::from(y - h / 2.0))) && geo::inside(main, (f64::from(x), f64::from(y + h / 2.0)));
+        let tag = p.point.and_then(|i| c.tag(0, i, None));
+        let named = match layout {
+            "showAll" => p.point.is_some(),
+            "bestFitOnly" => p.point.is_some() && fits(page.face.w(&name), page.face.line()),
+            _ => false,
+        };
+        let mut words = if named { name.clone() } else { String::new() };
+        let look = tag.as_ref().map(|t| t.look.clone()).unwrap_or_default();
+        if let Some(t) = tag {
+            words = if named && !t.text.contains(&name) { format!("{words}\n{}", t.text) } else { t.text };
+        }
+        if !words.is_empty() {
+            // White on a dark region.
+            let Rgb(r, g, b) = p.point.and_then(|i| colours[i]).unwrap_or(NO_VALUE);
+            let dark = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b) < 140.0;
+            let mut l = plain(x, y, words, dark);
+            (l.look, l.pos) = (look, LabelPos::Center);
+            labels.push(l);
+        }
+    }
+    draw_data_labels(out, &labels, &page.face, false, page.size);
+}
+
+/// A good place for words in `ring`, with how wide it is there: the middle of the widest stretch
+/// of a line across it, near its own middle.
+fn heart(ring: &[geo::Place]) -> Option<(f32, f32, f32)> {
+    let (top, foot) = ring.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |b, p| (b.0.min(p.1), b.1.max(p.1)));
+    let mut best: Option<(f64, f64, f64, f64)> = None;
+    for step in 1..16 {
+        let t = f64::from(step) / 16.0;
+        let y = top + (foot - top) * t;
+        let mut cross: Vec<f64> = Vec::new();
+        let mut a = ring.last().copied()?;
+        for &b in ring {
+            if (a.1 > y) != (b.1 > y) {
+                cross.push(a.0 + (b.0 - a.0) * (y - a.1) / (b.1 - a.1));
+            }
+            a = b;
+        }
+        cross.sort_by(f64::total_cmp);
+        for w in cross.chunks_exact(2) {
+            let wide = w[1] - w[0];
+            let worth = wide * (1.0 - (t - 0.5).abs());
+            if best.is_none_or(|b| worth > b.3) {
+                best = Some((f64::midpoint(w[0], w[1]), y, wide, worth));
+            }
+        }
+    }
+    best.map(|(x, y, w, _)| (x as f32, y as f32, w as f32))
+}
+
+/// The line under a map that says whose it is, as Office has it.
+fn credit(out: &mut Vec<GraphicItem>, page: &Page, geography: Option<&El>, atlas: &geo::Atlas, area: &mut Rect) {
+    let by = geography.and_then(|g| g.attr("attribution")).map(str::trim).filter(|s| !s.is_empty());
+    let whose: Vec<&str> = atlas.copyrights.iter().map(String::as_str).collect();
+    let whose = whose.join(", ");
+    let face = Face { size: CREDIT, ..page.face.clone() };
+    let lh = face.line();
+    for line in [Some(whose.as_str()).filter(|s| !s.is_empty()), by].into_iter().flatten() {
+        if area.h < lh * 4.0 {
+            return;
+        }
+        let r = Rect { x: area.x, y: area.bottom() - lh, w: area.w, h: lh };
+        face.put(out, r, &clip_text(&label(line), area.w, &face), TextAlign::Right, 0.0);
+        area.h -= lh;
+    }
+}
+
+/// A map whose outlines the file doesn't have (Office asks its map service for them each time it
+/// opens one): its regions with their values, each beside its colour. A line under the list says
+/// that it is one.
+fn regions(out: &mut Vec<GraphicItem>, page: &Page, ser: &Ser, scale: Option<&Scale>, area: Rect) {
+    let names = ser.data.cats();
+    let values = &ser.data.values;
+    let n = names.len().max(values.len());
+    let (colours, _) = ser.map_colours(page, scale);
     let face = &page.face;
     let lh = face.line();
     let note = "Map shown as a list of its regions";
@@ -1002,14 +1365,13 @@ fn map(out: &mut Vec<GraphicItem>, page: &Page, ser: &Ser, area: Rect) {
     let step = list.h / rows as f32;
     let step = step.min(lh * LINE * 1.2);
     let wide = list.w / cols as f32;
-    let fmt = ser.data.fmt.clone().filter(|f| !f.eq_ignore_ascii_case("General"));
     for i in 0..n.min(rows * cols) {
         let r = Rect { x: list.x + (i / rows) as f32 * wide, y: list.y + (i % rows) as f32 * step, w: wide - GAP * 2.0, h: lh };
         let v = values.get(i).copied().flatten();
-        let color = ser.s.points.get(i).and_then(|p| p.fill).or(v.map(shade)).unwrap_or(page.accent(i));
+        let color = colours.get(i).copied().flatten().unwrap_or(NO_VALUE);
         let k = lh * 0.8;
         fill(out, rect_segs(r.x, r.y + (lh - k) / 2.0, r.x + k, r.y + (lh + k) / 2.0), color);
-        let say = v.map(|v| fmt.as_ref().map_or_else(|| super::labels::general_value(v), |f| category_text(v, f, 1.0, false))).unwrap_or_default();
+        let say = v.map(|v| ser.say(v)).or(ser.data.groups.get(i).cloned()).unwrap_or_default();
         let vw = if say.is_empty() { 0.0 } else { face.w(&say) + 4.0 };
         let x = r.x + k + GAP;
         let name = clip_text(names.get(i).map_or("", String::as_str), (r.right() - x - vw).max(1.0), face);

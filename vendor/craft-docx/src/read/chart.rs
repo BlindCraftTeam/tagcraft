@@ -28,6 +28,7 @@ mod emf;
 mod extras;
 mod film;
 mod format;
+mod geo;
 mod ink;
 mod labels;
 mod model;

@@ -551,6 +551,10 @@ TagCraft's changes:
   `graphics_over` in `craft-docx`): charts and diagrams among the shapes laid over a chart,
   in groups too, four deep at most. Tables laid over one (`overlay_table.rs`): merged cells, rows as tall as their
   words, borders and fills.
+- **Maps** (`src/read/chart/geo.rs`, `map` in `newer.rs`, in `craft-docx`; needs `flate2`): a map chart is drawn from
+  the outlines in its `cx:geoCache`, packed or not ([MS-ODRAWXML] 2.24.3.35 and on, Bing's point compression), in the
+  file's projection, colours, labels and legend. Checked with files made here, as no test file has a map: what the format
+  leaves open (the projection, colours and lines of a file that gives none) is TagCraft's choice.
 - **Chart styles** (`src/read/chart/style.rs` in `craft-docx`): the theme's fills, effects and line widths each of
   the 48 styles names (ECMA-376 Part 1, 21.2.3.46, tables 1 to 6).
 - **Two cells that share a border** (`src/table.rs`): only the line Word would choose is drawn.

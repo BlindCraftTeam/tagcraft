@@ -289,8 +289,8 @@ What comes across from the Word file:
   turns are drawn, and screen readers leave those out.
 - **SmartArt**, its words as text and its bullets and numbers as lists. In a file from Word 2007 the
   boxes may stand a little differently than in Word, as that version saves no drawing of them.
-- **Charts**, drawn as charts and described with the alternative text given in Word. A map chart is drawn
-  as a list of its values.
+- **Charts**, drawn as charts and described with the alternative text given in Word. A map chart
+  is drawn from the outlines Word saved in the file; a file without them gets a list of the map's values.
 - **Headers, footers and page numbers** as artifacts, which screen readers leave out.
 - **Borders** of pages, paragraphs, tables and pictures, with their double and thick and thin
   lines. A page border made of Word's little pictures (apples, stars) gets TagCraft's own drawings of
