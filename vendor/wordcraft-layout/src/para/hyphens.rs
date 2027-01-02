@@ -143,7 +143,7 @@ struct Rules {
 }
 
 /// A pattern file without its shorthands: Esperanto's names the endings of its words once
-/// (`\\def\\ver#1{#1as. #1i.}`) and uses them for many words (`\\ver{1a2d}`).
+/// (`\def\ver#1{#1as. #1i.}`) and uses them for many words (`\ver{1a2d}`).
 fn written_out(text: &str) -> String {
     let Some((head, rest)) = text.split_once("\\patterns{") else { return text.to_string() };
     let mut short: Vec<(String, String)> = Vec::new();
