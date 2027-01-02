@@ -557,6 +557,9 @@ TagCraft's changes:
   in groups too, four deep at most. Tables laid over one (`overlay_table.rs`): merged cells, rows as tall as their
   words, borders and fills.
 - **Titles and legends of Office 2016's charts** (`newer.rs`) stand where their `pos` and `align` say.
+- **Files saved as Strict Open XML** (`src/xml.rs` in `craft-docx`): their charts, SmartArt and locked canvases are
+  read, and their percentages (`65%`) as those of any other file. Checked with 2,197 Word files drawn beside a Strict
+  copy of each.
 - **Maps** (`src/read/chart/geo.rs`, `map` in `newer.rs`, in `craft-docx`; needs `flate2`): a map chart is drawn from
   the outlines in its `cx:geoCache`, packed or not ([MS-ODRAWXML] 2.24.3.35 and on, Bing's point compression), in the
   file's projection, colours, labels and legend. Checked with a map Excel saved (LibreOffice's `regionMap.xlsx`), which

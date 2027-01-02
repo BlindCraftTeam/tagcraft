@@ -523,7 +523,25 @@ fn from_tree_counted(e: craft_xml::El) -> (El, usize) {
             craft_xml::Node::Pi { .. } | craft_xml::Node::Comment(_) => {}
         }
     }
-    (El { name: e.name, attrs: e.attrs, kids }, count)
+    let mut attrs = e.attrs;
+    for (key, value) in attrs.iter_mut().filter(|a| a.1.ends_with('%')) {
+        if let Some(v) = plain_percent(&e.name, key, value) {
+            *value = v;
+        }
+    }
+    (El { name: e.name, attrs, kids }, count)
+}
+
+/// TagCraft: a percentage of a drawing in a Strict file (`65%`) as every other file has it: in
+/// thousandths of a percent (`65000`), or in a chart's own elements the number alone.
+fn plain_percent(element: &str, key: &str, value: &str) -> Option<String> {
+    let number = value.strip_suffix('%')?.trim();
+    let share: f64 = number.parse().ok().filter(|v: &f64| v.is_finite())?;
+    match element.split_once(':')?.0 {
+        "a" | "pic" | "dgm" if !matches!(key, "name" | "descr" | "title" | "styleName" | "typeface") => Some(format!("{}", (share * 1000.0).round())),
+        "c" if key == "val" => Some(number.to_string()),
+        _ => None,
+    }
 }
 
 /// This module's tree as `craft-xml`'s, for the shared readers (`craft-drawingml`, `craft-math`)
@@ -656,6 +674,13 @@ mod tests {
         for c in e.els() {
             names(c, out);
         }
+    }
+
+    #[test]
+    fn percentages_of_a_strict_file_read_as_those_of_any_other() {
+        let xml = br#"<a:x xmlns:a="http://purl.oclc.org/ooxml/drawingml/main" xmlns:c="http://purl.oclc.org/ooxml/drawingml/chart" xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><a:lumMod val="65%"/><a:gs pos="12.5%"/><a:t name="50%"/><c:gapWidth val="150%"/><c:numFmt formatCode="0%"/><w:tblW w="50%"/></a:x>"#;
+        let e = parse(xml).unwrap();
+        assert_eq!(e.els().map(|k| k.attrs[0].1.as_str()).collect::<Vec<_>>(), ["65000", "12500", "50%", "150", "0%", "50%"]);
     }
 
     #[test]
