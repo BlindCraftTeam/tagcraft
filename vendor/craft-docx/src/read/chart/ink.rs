@@ -22,6 +22,10 @@ const MAX_STRIPS: usize = 48;
 const MAX_PAINTED: usize = 1000;
 /// Most lines one hatched shape is drawn with.
 const MAX_HATCH: usize = 400;
+/// How far above the middle of its line Word has a line of letters, for their size.
+const UP: f32 = 0.1;
+/// Most pieces a line that runs from colour to colour is drawn in.
+const MAX_PIECES: usize = 200;
 /// Most dashes one line is cut into.
 const MAX_DASHES: usize = 4000;
 
@@ -35,11 +39,13 @@ pub(super) struct Ink {
     pub(super) alpha: f32,
     /// Its shadow and glow.
     pub(super) fx: Option<Arc<Light>>,
+    /// The colours it runs through.
+    pub(super) run: Option<Arc<Gradient>>,
 }
 
 impl Ink {
     pub(super) fn new(color: Rgb, w: f32) -> Ink {
-        Ink { color, w, dash: Vec::new(), alpha: 1.0, fx: None }
+        Ink { color, w, dash: Vec::new(), alpha: 1.0, fx: None, run: None }
     }
 
     /// The line `sp` (a `c:spPr`) gives, in `color` and `w` points where it doesn't say; `None`
@@ -51,7 +57,11 @@ impl Ink {
         }
         let w = ln.attr("w").and_then(|v| measure(v, 12_700.0)).unwrap_or(w).clamp(0.0, 20.0);
         let clear = ln.child("a:solidFill").and_then(|f| drawing_color::color_alpha(f, theme, None)).map_or(0.0, |c| c.1);
-        Some(Ink { color: fill_colour(ln, theme).unwrap_or(color), dash: dashes(ln, w), alpha: 1.0 - clear / 100.0, ..Ink::new(color, w) })
+        let run = ln.child("a:gradFill").and_then(|f| match drawing_color::fill(f, theme, None)? {
+            Fill::Gradient(g) => Some(g),
+            Fill::Solid { .. } => None,
+        });
+        Some(Ink { color: fill_colour(ln, theme).unwrap_or(color), dash: dashes(ln, w), alpha: 1.0 - clear / 100.0, run, ..Ink::new(color, w) })
     }
 
     /// The line `sp` gives, only when it gives a colour of its own.
@@ -71,10 +81,43 @@ impl Ink {
         if let Some(fx) = self.fx.as_ref().filter(|_| !segs.is_empty()) {
             film::behind(out, &segs, &fx.round, Some(self.w));
         }
+        if let Some(g) = &self.run
+            && self.run_through(out, &segs, g)
+        {
+            return;
+        }
         if self.alpha < 0.999 && !segs.is_empty() && film::stroke(out, &segs, self.color, self.alpha, self.w) {
             return;
         }
         stroke(out, segs, self.color, self.w);
+    }
+
+    /// Draws `segs` in short pieces, each in the colour the gradient `g` has there. Whether it did.
+    fn run_through(&self, out: &mut Vec<GraphicItem>, segs: &[PathSeg], g: &Gradient) -> bool {
+        let lines = flatten(segs);
+        let all: Vec<(f32, f32)> = lines.iter().flatten().copied().collect();
+        let (x0, y0, x1, y1) = bounds(&all);
+        let half = self.w.max(0.1) / 2.0;
+        let Some(shade) = shaded(&super::canvas::rect_segs(x0 - half, y0 - half, x1 + half, y1 + half), g) else { return false };
+        let long: f32 = lines.iter().flat_map(|l| l.windows(2)).map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1)).sum();
+        if !long.is_finite() || all.len() > MAX_PIECES {
+            return false;
+        }
+        let step = (long / MAX_PIECES as f32).max(2.0);
+        for pair in lines.iter().flat_map(|l| l.windows(2)) {
+            let (a, b) = (pair[0], pair[1]);
+            let n = ((b.0 - a.0).hypot(b.1 - a.1) / step).ceil().max(1.0);
+            let at = |k: f32| (a.0 + (b.0 - a.0) * k / n, a.1 + (b.1 - a.1) * k / n);
+            for k in 0..n as usize {
+                let (p, mid, q) = (at(k as f32), at(k as f32 + 0.5), at(k as f32 + 1.0));
+                let (color, solid) = shade(mid.0, mid.1);
+                let piece = vec![PathSeg::Move(p.0, p.1), PathSeg::Line(q.0, q.1)];
+                if solid * self.alpha > 0.999 || !film::stroke(out, &piece, color, solid * self.alpha, self.w) {
+                    stroke(out, piece, color, self.w);
+                }
+            }
+        }
+        true
     }
 }
 
@@ -219,6 +262,15 @@ impl Paint {
             Paint::Mixed(c) | Paint::Clear(c, _) => Some(*c),
             Paint::Picture(p, _) => Some(p.main),
             Paint::Lit(_, p) => p.as_ref().and_then(|p| p.main()),
+        }
+    }
+
+    /// The colour a fade ends in.
+    pub(super) fn end(&self) -> Option<Rgb> {
+        match self {
+            Paint::Gradient(g) | Paint::Part(g, _) => g.stops.iter().max_by(|a, b| a.pos.total_cmp(&b.pos)).map(|s| s.color),
+            Paint::Lit(_, p) => p.as_ref()?.end(),
+            _ => None,
         }
     }
 
@@ -569,7 +621,9 @@ fn gradient(out: &mut Vec<GraphicItem>, segs: &[PathSeg], g: &Gradient, color: R
     };
     let far = |a: Rgb, b: Rgb| [a.0.abs_diff(b.0), a.1.abs_diff(b.1), a.2.abs_diff(b.2)].into_iter().max().unwrap_or(0) as usize;
     let change: usize = g.stops.windows(2).map(|w| far(w[0].color, w[1].color)).sum();
-    let n = (change / 5).clamp(2, MAX_STRIPS);
+    // Steps show in something large.
+    let large = (x1 - x0).hypot(y1 - y0) > 150.0;
+    let n = if large { change.clamp(2, 2 * MAX_STRIPS) } else { (change / 5).clamp(2, MAX_STRIPS) };
     match g.kind {
         GradientKind::Linear { angle, .. } => {
             let (sin, cos) = angle.to_radians().sin_cos();
@@ -600,8 +654,9 @@ fn gradient(out: &mut Vec<GraphicItem>, segs: &[PathSeg], g: &Gradient, color: R
                 let t = (k + 1) as f32 / n as f32;
                 let part = if shape == PathShape::Circle {
                     // Every side of a many-sided ring round the middle cuts the shape once.
-                    (0..32).fold(ring.clone(), |r, j| {
-                        let (sin, cos) = (j as f32 / 32.0 * std::f32::consts::TAU).sin_cos();
+                    let sides = if large { 90 } else { 32 };
+                    (0..sides).fold(ring.clone(), |r, j| {
+                        let (sin, cos) = (j as f32 / sides as f32 * std::f32::consts::TAU).sin_cos();
                         cut(&r, |p| reach * t - (p.0 - mid.0) * cos - (p.1 - mid.1) * sin)
                     })
                 } else {
@@ -751,6 +806,10 @@ impl Face {
 
     /// `s` in `rect`, turned `angle` degrees clockwise about its middle.
     pub(super) fn put(&self, out: &mut Vec<GraphicItem>, rect: Rect, s: &str, align: TextAlign, angle: f32) {
+        // Word has the letters a little above the middle of their line.
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let up = self.size * UP;
+        let rect = Rect { x: rect.x + up * sin, y: rect.y - up * cos, ..rect };
         // An item's letters are upright and wholly solid.
         if (self.italic || self.under || self.strike || self.art.is_some() || self.alpha * film::solid() < 0.999) && film::text(out, self, rect.arr(), s, align, angle) {
             return;

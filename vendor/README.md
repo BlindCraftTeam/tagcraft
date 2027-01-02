@@ -438,8 +438,8 @@ TagCraft's changes:
 
 - **Charts** (`src/read/chart/`): upstream drew a few kinds simply. Every kind but a map is drawn, in the
   chart's own theme and style, with its 3-D view, axes, units, tables of data, trend lines, error bars,
-  labels with their lines, legends (long names are cut with "…"), titles, shapes on top (`shapes.rs`) and
-  its colours for each point (`varied.rs`). The axis steps are Excel's as its users measured them.
+  labels with their lines, legends, titles, shapes on top (`shapes.rs`) and its colours for each point
+  (`varied.rs`).
   Shadows, glows, raised edges and pictures are drawn on flat and solid parts alike, and the letters of a
   chart have their shadow, glow, outline and fade behind and over the words (`film.rs`, `ink.rs`). TIFF
   pictures are read too (a feature of `image` in `Cargo.toml`). One of Word 2016's kinds is drawn too when
@@ -566,6 +566,15 @@ TagCraft's changes:
   has its continent as well as its countries: what the format leaves open (the projection, colours and lines of a file that gives none) is TagCraft's choice.
   A file without outlines gets those of `natural-earth/` (`world.rs`): the names of the data tell which
   regions are meant, and the file's view, or else where the data is, how much of the world is shown.
+- **The measures of a chart** (`src/read/chart.rs`, `canvas.rs`, `plot.rs`, `stage.rs`, `labels.rs`, `polar.rs` in
+  `craft-docx`) are those of PDFs and pictures made by Word: the room at its edges, the pitch and keys of its legend (a
+  name goes on in more lines at a third of the width), the boxes of labels and the level end of their lines, the rows of
+  a data table. A chart that names no style has the second, with a border; markers it doesn't name differ by series;
+  shares of a pie add up to 100. An axis has at most ten steps of 1, 2 or 5, fewer when it is short, and ends 5% beyond
+  the data (with depth: at the data); names under it turn by 45° and then 90° when they don't fit, and many days are
+  labelled by the month.
+- **Surfaces** (`surface.rs`, `space.rs` `lit`, `solid.rs` in `craft-docx`): each cell is folded along its higher diagonal
+  and lit from above on the right, fitted to a picture of one made by Word; an axis the file has on the right stands there.
 - **Chart styles** (`src/read/chart/style.rs` in `craft-docx`): the theme's fills, effects and line widths each of
   the 48 styles names (ECMA-376 Part 1, 21.2.3.46, tables 1 to 6).
 - **Two cells that share a border** (`src/table.rs`): only the line Word would choose is drawn.

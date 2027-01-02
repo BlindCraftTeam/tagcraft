@@ -2,7 +2,7 @@ use super::film;
 use super::ink::{Face, Ink, Paint, fill_with};
 use super::model::{MarkFmt, Pos, Symbol};
 use super::more::Place;
-use super::{CHAR_W, El, GAP, GraphicItem, LEGEND_SHARE, MAX_LEGEND_ROWS, PAD, PathSeg, Rgb, ShapeKind, TEXT, TextAlign, fill_colour};
+use super::{CHAR_W, El, GraphicItem, LEGEND_SHARE, LINE, MAX_LEGEND_ROWS, PAD, PathSeg, Rgb, ShapeKind, TEXT, TextAlign, fill_colour};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Rect {
@@ -143,13 +143,15 @@ pub(super) fn swatch(out: &mut Vec<GraphicItem>, x: f32, y: f32, lh: f32, wide: 
     if line.is_some() {
         return;
     }
-    let (x, y) = (x + (wide - SWATCH) / 2.0, mid - SWATCH / 2.0);
-    let square = rect_segs(x, y, x + SWATCH, y + SWATCH);
+    // As large as its letters, whose line is `lh` high, make it.
+    let side = lh / LINE * SWATCH;
+    let (x, y) = (x + (wide - side) / 2.0, mid - side / 2.0);
+    let square = rect_segs(x, y, x + side, y + side);
     if key.paint.is_some() {
         fill_with(out, square.clone(), key.color, key.paint.as_ref(), 1);
     } else {
         out.push(GraphicItem::Shape {
-            rect: [x, y, SWATCH, SWATCH],
+            rect: [x, y, side, side],
             kind: ShapeKind::Rectangle,
             fill: Some(key.color),
             stroke: None,
@@ -166,6 +168,29 @@ pub(super) fn swatch(out: &mut Vec<GraphicItem>, x: f32, y: f32, lh: f32, wide: 
 pub(super) fn turned_size(turn: f32, w: f32, lh: f32) -> (f32, f32) {
     let (sin, cos) = turn.to_radians().sin_cos();
     (cos.abs() * w + sin.abs() * lh, sin.abs() * w + cos.abs() * lh)
+}
+
+/// TagCraft: how category names under a level axis are turned where the file leaves that to the
+/// program: not at all when each fits its band in three lines, else by 45 degrees, or upright when
+/// the bands are too narrow for that.
+pub(super) fn turn_to_fit(names: &[String], band: f32, face: &Face) -> Option<f32> {
+    let fits = |s: &String| {
+        let lines = wrap_all(s, band, face);
+        lines.len() <= 3 && lines.iter().all(|l| face.w(l) <= band)
+    };
+    (!names.iter().all(fits)).then(|| slant(band, face))
+}
+
+/// 45 degrees when lines of text so turned stand clear of each other `band` apart, 90 when only
+/// that does; when neither does and some are left out, 45 again.
+pub(super) fn slant(band: f32, face: &Face) -> f32 {
+    if (apart_turned(-90.0, face)..apart_turned(-45.0, face)).contains(&band) { -90.0 } else { -45.0 }
+}
+
+/// How far apart lines of text turned by `turn` stand at least along a level axis: Word leaves a
+/// little between them.
+pub(super) fn apart_turned(turn: f32, face: &Face) -> f32 {
+    face.line() * 1.08 / turn.to_radians().sin().abs().max(0.2)
 }
 
 /// Puts `s`, turned, beside an upright axis at `x` (`far`: right of it) with the end nearest the
@@ -247,13 +272,20 @@ pub(super) fn wrap_all(s: &str, width: f32, face: &Face) -> Vec<String> {
     lines
 }
 
-pub(super) const SWATCH: f32 = 7.0;
+/// How large the square of a legend entry is, for its letters, and the space between it and them, points.
+const SWATCH: f32 = 0.55;
+pub(super) const KEY_GAP: f32 = 2.3;
 
 /// Space between legend entries in a row, points.
-const SEP: f32 = 10.0;
+const SEP: f32 = 10.5;
+
+/// TagCraft: as Word leaves it between a legend and the plot: beside it, and between two entries of a
+/// column for the height of a line.
+const BESIDE: f32 = 15.7;
+const BETWEEN: f32 = 0.47;
 
 /// TagCraft: how long the key of a line is, points.
-const LINE_KEY: f32 = 19.0;
+const LINE_KEY: f32 = 19.2;
 
 /// TagCraft: the key of a legend entry: a square, or the line and the marker of a series that has
 /// them.
@@ -266,11 +298,13 @@ pub(super) struct Key {
     pub(super) line: Option<Ink>,
     /// A marker: its shape, size and colour, and what more it has.
     pub(super) mark: Option<(Symbol, f32, Rgb, MarkFmt)>,
+    /// Letters of the entry's own.
+    pub(super) text: Option<Face>,
 }
 
 impl From<Rgb> for Key {
     fn from(color: Rgb) -> Key {
-        Key { color, paint: None, edge: None, line: None, mark: None }
+        Key { color, paint: None, edge: None, line: None, mark: None, text: None }
     }
 }
 
@@ -281,14 +315,20 @@ impl From<Ink> for Key {
 }
 
 impl Key {
-    pub(super) fn wide(&self) -> f32 {
-        if self.line.is_some() && film::rolling() { LINE_KEY } else { SWATCH }
+    /// How wide it is beside letters `size` points large.
+    pub(super) fn wide(&self, size: f32) -> f32 {
+        if (self.line.is_some() || self.mark.is_some()) && film::rolling() { LINE_KEY } else { size * SWATCH }
+    }
+
+    /// The letters of its entry in a legend with these.
+    fn face<'a>(&'a self, usual: &'a Face) -> &'a Face {
+        self.text.as_ref().unwrap_or(usual)
     }
 }
 
 /// How wide the widest key of `entries` is.
-fn keys(entries: &[Entry]) -> f32 {
-    entries.iter().map(|e| e.1.wide()).fold(SWATCH, f32::max)
+fn keys(entries: &[Entry], size: f32) -> f32 {
+    entries.iter().map(|e| e.1.wide(size)).fold(size * SWATCH, f32::max)
 }
 
 /// A legend entry: its text and its key.
@@ -305,6 +345,8 @@ pub(super) struct LegendLook {
     pub(super) lean: f32,
     /// Entries left out, by their number.
     pub(super) gone: Vec<usize>,
+    /// The letters of entries that have their own.
+    pub(super) own: Vec<(usize, Face)>,
     pub(super) fill: Option<Rgb>,
     pub(super) paint: Option<Paint>,
     pub(super) line: Option<Ink>,
@@ -313,7 +355,7 @@ pub(super) struct LegendLook {
 
 impl LegendLook {
     pub(super) fn plain(face: Face) -> LegendLook {
-        LegendLook { face, over: false, corner: false, lean: 0.5, gone: Vec::new(), fill: None, paint: None, line: None, place: None }
+        LegendLook { face, over: false, corner: false, lean: 0.5, gone: Vec::new(), own: Vec::new(), fill: None, paint: None, line: None, place: None }
     }
 
     /// The box behind the entries, when the file gives it a look.
@@ -335,9 +377,9 @@ pub(super) fn legend(out: &mut Vec<GraphicItem>, entries: &[Entry], pos: Pos, ar
     }
     let whole = entries;
     // Entry texts are cut to a share of the chart, so a long name can't push the legend out.
-    let entries: Vec<Entry> = entries.iter().map(|(s, c)| (clip_text(s, area.w * LEGEND_SHARE, &look.face), c.clone())).collect();
+    let entries: Vec<Entry> = entries.iter().map(|(s, c)| (clip_text(s, area.w * LEGEND_SHARE, c.face(&look.face)), c.clone())).collect();
     let beside = |out: &mut Vec<GraphicItem>| match pos {
-        Pos::Right | Pos::Left => side_legend(out, &entries, pos == Pos::Left, area, look),
+        Pos::Right | Pos::Left => side_legend(out, whole, pos == Pos::Left, area, look),
         Pos::Top | Pos::Bottom => row_legend(out, &entries, pos == Pos::Top, area, look),
     };
     if let Some(r) = at {
@@ -347,11 +389,10 @@ pub(super) fn legend(out: &mut Vec<GraphicItem>, entries: &[Entry], pos: Pos, ar
         let inside = LegendLook { face: look.face.clone(), corner: true, ..LegendLook::plain(look.face.clone()) };
         look.ground(out, r);
         // TagCraft: a column at the side made so wide that all fit in a row is one.
-        let one_row = legend_rows(&entries, r.w, &look.face, keys(&entries), 1).iter().map(Vec::len).sum::<usize>() == entries.len();
-        if side && whole.iter().any(|(s, c)| c.wide() + GAP + look.face.w(s) > r.w * 1.1) {
-            wrapped_legend(out, whole, r, &look.face);
-        } else if side && !(one_row && entries.len() > 1) && r.h >= look.face.line() * entries.len() as f32 * 0.8 {
-            side_legend(out, &entries, true, r, &inside);
+        let one_row = legend_rows(&entries, r.w, &look.face, keys(&entries, look.face.size), 1).iter().map(Vec::len).sum::<usize>() == entries.len();
+        let long = side && whole.iter().any(|(s, c)| c.wide(look.face.size) + KEY_GAP + c.face(&look.face).w(s) > r.w * 1.1);
+        if long || side && !(one_row && entries.len() > 1) && r.h >= look.face.line() * entries.len() as f32 * 0.8 {
+            side_legend(out, whole, true, r, &inside);
         } else {
             row_legend(out, &entries, true, r, &inside);
         }
@@ -379,57 +420,59 @@ pub(super) fn legend(out: &mut Vec<GraphicItem>, entries: &[Entry], pos: Pos, ar
     beside(out)
 }
 
-/// TagCraft: a legend in a rectangle too narrow for its names: they go on in more lines, as many as the
-/// rectangle holds.
-fn wrapped_legend(out: &mut Vec<GraphicItem>, entries: &[Entry], r: Rect, face: &Face) {
-    let (lh, key) = (face.line(), keys(entries));
-    let wide = (r.w - key - GAP).max(1.0);
-    let room = ((r.h / lh + 0.3).floor() as usize).max(1);
-    let shown = entries.get(..room.min(entries.len())).unwrap_or(entries);
-    let mut names: Vec<Vec<String>> = shown.iter().map(|(s, _)| wrap_all(s, wide, face)).collect();
+/// A legend in a column at the left or right of `area`, keeping only the entries that fit above
+/// its bottom; returns the area left for the plot. Beside the plot a name goes on in more lines
+/// where it is wider than a third of the chart.
+fn side_legend(out: &mut Vec<GraphicItem>, entries: &[Entry], left: bool, area: Rect, look: &LegendLook) -> Rect {
+    let (lh, key) = (look.face.line(), keys(entries, look.face.size));
+    // One the file gives it has a little room at its sides.
+    let inset = if look.corner { 3.3 } else { 0.0 };
+    let most = (if look.corner { area.w - inset - 1.0 } else { area.w * LEGEND_SHARE } - key - KEY_GAP).max(1.0);
+    let room = ((area.h / lh + if look.corner { 0.3 } else { 0.01 }).floor() as usize).max(1);
+    let mut names: Vec<(Vec<String>, &Key)> = Vec::new();
+    for (s, c) in entries.iter().take(room) {
+        let face = c.face(&look.face);
+        // A word a little too long is not cut in a rectangle the file made for it.
+        names.push((if look.corner && face.w(s) <= most + 1.0 { vec![s.clone()] } else { wrap_all(s, most, face) }, c));
+    }
     // The longest name gives up lines until all fit.
-    while names.iter().map(Vec::len).sum::<usize>() > room {
-        let Some(longest) = names.iter_mut().max_by_key(|n| n.len()).filter(|n| n.len() > 1) else { break };
+    while names.iter().map(|n| n.0.len()).sum::<usize>() > room {
+        let Some(longest) = names.iter_mut().map(|n| &mut n.0).max_by_key(|n| n.len()).filter(|n| n.len() > 1) else { break };
         let rest = longest.pop().unwrap_or_default();
         if let Some(last) = longest.last_mut() {
             *last = format!("{last} {rest}");
         }
     }
-    let lines = names.iter().map(Vec::len).sum::<usize>() as f32;
-    let gap = ((r.h - lines * lh) / names.len() as f32).max(0.0);
-    let mut y = r.y + gap / 2.0;
-    for (name, (_, c)) in names.iter().zip(shown) {
-        swatch(out, r.x, y, lh, key, c);
-        for line in name {
-            face.put(out, Rect { x: r.x + key + GAP, y, w: wide + 2.0, h: lh }, &clip_text(line, wide, face), TextAlign::Left, 0.0);
-            y += lh;
-        }
-        y += gap;
+    for (name, c) in &mut names {
+        name.iter_mut().for_each(|l| *l = clip_text(l, most * 1.02, c.face(&look.face)));
     }
-}
-
-/// A legend in a column at the left or right of `area`, keeping only the entries that fit above
-/// its bottom; returns the area left for the plot.
-fn side_legend(out: &mut Vec<GraphicItem>, entries: &[Entry], left: bool, area: Rect, look: &LegendLook) -> Rect {
-    let (lh, key) = (look.face.line(), keys(entries));
-    let entries = entries.get(..((area.h / lh + 0.01).floor().max(0.0) as usize).min(entries.len())).unwrap_or(&[]);
-    if entries.is_empty() {
+    let lines: usize = names.iter().map(|n| n.0.len()).sum();
+    if names.is_empty() {
         return area;
     }
-    let tw = entries.iter().map(|(s, _)| look.face.w(s)).fold(0.0, f32::max);
-    let block_w = key + GAP + tw;
-    let block_h = lh * entries.len() as f32;
-    let x = if left { area.x } else { area.right() - block_w };
+    let tw = names.iter().flat_map(|(l, c)| l.iter().map(|s| c.face(&look.face).w(s))).fold(0.0, f32::max);
+    let block_w = key + KEY_GAP + tw;
+    // Every entry has the room of the longest, where there is enough.
+    let n = names.len() as f32;
+    let tallest = names.iter().map(|e| e.0.len()).max().unwrap_or(1) as f32 * lh;
+    let even = tallest * n <= area.h;
+    let text_h = if even { tallest * n } else { lh * lines as f32 };
+    // In a rectangle of its own they are spread over its height, as Word has them.
+    let gap = (area.h - text_h).max(0.0) / n;
+    let gap = if look.corner { gap } else { gap.min(lh * BETWEEN) };
+    let block_h = text_h + gap * n;
+    let x = if left { area.x + inset } else { area.right() - block_w };
     let y0 = area.y + if look.corner { 0.0 } else { ((area.h - block_h) * look.lean).max(0.0) };
     look.ground(out, Rect { x, y: y0, w: block_w, h: block_h });
-    // TagCraft: in a rectangle of its own they are spread over its height, as Word has them.
-    let step = if look.corner { (area.h / entries.len() as f32).max(lh) } else { lh };
-    for (k, (s, c)) in entries.iter().enumerate() {
-        let y = y0 + step * k as f32 + (step - lh) / 2.0;
-        swatch(out, x, y, lh, key, c);
-        look.face.put(out, Rect { x: x + key + GAP, y, w: tw + 2.0, h: lh }, s, TextAlign::Left, 0.0);
+    let mut top = y0 + gap / 2.0;
+    for (name, c) in &names {
+        swatch(out, x, top, lh, key, c);
+        for (k, line) in name.iter().enumerate() {
+            c.face(&look.face).put(out, Rect { x: x + key + KEY_GAP, y: top + k as f32 * lh, w: tw + 2.0, h: lh }, line, TextAlign::Left, 0.0);
+        }
+        top += gap + if even { tallest } else { name.len() as f32 * lh };
     }
-    let used = block_w + PAD;
+    let used = block_w + BESIDE;
     let mut area = area;
     area.w = (area.w - used).max(1.0);
     if left {
@@ -441,7 +484,7 @@ fn side_legend(out: &mut Vec<GraphicItem>, entries: &[Entry], left: bool, area: 
 /// A legend in centred rows the width of `area` above or below it (at most
 /// [`MAX_LEGEND_ROWS`], and half its height); returns the area left for the plot.
 fn row_legend(out: &mut Vec<GraphicItem>, entries: &[Entry], top: bool, area: Rect, look: &LegendLook) -> Rect {
-    let (lh, key) = (look.face.line(), keys(entries));
+    let (lh, key) = (look.face.line(), keys(entries, look.face.size));
     // A rectangle of the legend's own is all for its rows.
     let max_rows = if look.corner { (area.h / lh + 0.3).floor() } else { (area.h / 2.0 / lh).floor().min(MAX_LEGEND_ROWS as f32) }.max(1.0) as usize;
     // Word made that rectangle for all the entries: letters a little wider here don't push one out.
@@ -449,8 +492,10 @@ fn row_legend(out: &mut Vec<GraphicItem>, entries: &[Entry], top: bool, area: Re
     let all = |rows: &Vec<Vec<(String, Key, f32)>>| rows.iter().map(Vec::len).sum::<usize>() == entries.len();
     let wider = [1.1, 1.2, 1.3].into_iter().filter(|_| look.corner).map(packed).find(all);
     let rows = Some(packed(1.0)).filter(all).or(wider).unwrap_or_else(|| packed(1.0));
-    let y0 = if top { area.y } else { area.bottom() - lh * rows.len() as f32 };
-    let wide = |row: &[(String, Key, f32)]| row.iter().map(|(_, _, w)| key + GAP + w).sum::<f32>() + SEP * row.len().saturating_sub(1) as f32;
+    // By itself it stands a little in from the edge.
+    let off = if look.corner { 0.0 } else { 4.0 };
+    let y0 = if top { area.y + off } else { area.bottom() - off - lh * rows.len() as f32 };
+    let wide = |row: &[(String, Key, f32)]| row.iter().map(|(_, _, w)| key + KEY_GAP + w).sum::<f32>() + SEP * row.len().saturating_sub(1) as f32;
     let widest = rows.iter().map(|r| wide(r)).fold(0.0, f32::max);
     look.ground(out, Rect { x: area.x + ((area.w - widest) * look.lean).max(0.0), y: y0, w: widest, h: lh * rows.len() as f32 });
     let step = if look.corner { (area.h / rows.len() as f32).max(lh) } else { lh };
@@ -459,11 +504,11 @@ fn row_legend(out: &mut Vec<GraphicItem>, entries: &[Entry], top: bool, area: Re
         let y = y0 + step * r as f32 + (step - lh) / 2.0;
         for (s, c, w) in row {
             swatch(out, x, y, lh, key, c);
-            look.face.put(out, Rect { x: x + key + GAP, y, w: w + 2.0, h: lh }, s, TextAlign::Left, 0.0);
-            x += key + GAP + w + SEP;
+            c.face(&look.face).put(out, Rect { x: x + key + KEY_GAP, y, w: w + 2.0, h: lh }, s, TextAlign::Left, 0.0);
+            x += key + KEY_GAP + w + SEP;
         }
     }
-    let used = lh * rows.len() as f32 + PAD;
+    let used = lh * rows.len() as f32 + off + if look.corner { PAD } else { look.face.size };
     let mut area = area;
     area.h = (area.h - used).max(1.0);
     if top {
@@ -478,8 +523,8 @@ fn legend_rows(entries: &[Entry], width: f32, face: &Face, key: f32, max_rows: u
     let mut rows: Vec<Vec<(String, Key, f32)>> = Vec::new();
     let mut row_w = 0.0;
     for (s, c) in entries {
-        let w = face.w(s);
-        let entry_w = key + GAP + w;
+        let w = c.face(face).w(s);
+        let entry_w = key + KEY_GAP + w;
         let fits = !rows.is_empty() && row_w + SEP + entry_w <= width;
         if fits {
             row_w += SEP + entry_w;

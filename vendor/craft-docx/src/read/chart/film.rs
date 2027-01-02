@@ -48,6 +48,8 @@ pub(crate) struct Stock {
     /// Its effect styles, and the width of its thinnest line, points.
     pub(crate) effects: Vec<El>,
     pub(crate) hair: Option<f32>,
+    /// Its first line style.
+    pub(crate) line: Option<El>,
     /// The part with the shapes laid over the chart (`c:userShapes`), and its pictures.
     pub(crate) shapes: Option<(Arc<El>, Pictures)>,
 }
@@ -86,6 +88,19 @@ pub(crate) fn shoot<T>(size: (f32, f32), stock: Stock, draw: impl FnOnce() -> T)
     (drawn, films.into_iter().map(|f| f.done(size.0, size.1)).collect())
 }
 
+/// What `draw` finds out; nothing it draws is kept.
+pub(super) fn trial<T>(draw: impl FnOnce() -> T) -> T {
+    let before = REEL.with_borrow(|r| r.as_ref().map(|r| (r.films.len(), r.dots)));
+    let found = draw();
+    REEL.with_borrow_mut(|r| {
+        if let (Some(r), Some((films, dots))) = (r.as_mut(), before) {
+            r.films.truncate(films);
+            r.dots = dots;
+        }
+    });
+    found
+}
+
 /// The name of film `k` among a chart's items.
 pub(crate) fn name(k: usize) -> String {
     format!("film {k}")
@@ -103,6 +118,16 @@ pub(super) fn effect_style(color: Rgb, k: usize) -> Option<El> {
     let style = REEL.with_borrow(|r| r.as_ref()?.stock.effects.get(k).cloned())?;
     let val = format!("{:02X}{:02X}{:02X}", color.0, color.1, color.2);
     Some(in_colour(&style, Some(&El { name: "a:srgbClr".into(), attrs: vec![("val".into(), val)], kids: Vec::new() }), 0))
+}
+
+/// A line of `color` in the theme's first line style, when that has only one colour.
+pub(super) fn lined(theme: &[Rgb], color: Rgb) -> Option<Rgb> {
+    let style = REEL.with_borrow(|r| r.as_ref()?.stock.line.clone())?;
+    let fill = style.child("a:solidFill")?;
+    match Paint::themed(fill, theme, color)? {
+        Paint::Mixed(c) => Some(c),
+        _ => None,
+    }
 }
 
 /// The width of the theme's thinnest line, points.

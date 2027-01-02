@@ -296,6 +296,7 @@ impl Page<'_> {
             text_size: self.face.size,
             val_fmt,
             date1904: false,
+            list_sep: ", ",
             plot_border: ground.and_then(|p| p.child("a:ln")).and_then(|l| fill_colour(l, self.theme)),
             bubble: None,
             form: Form::Flat,
@@ -506,13 +507,17 @@ fn waterfall(out: &mut Vec<GraphicItem>, page: &Page, ser: Ser, area: Rect) {
             if joined && steps.get(i + 1).is_some_and(Option::is_some) {
                 Ink::new(AXIS, 0.75).draw(out, seg(left(i) + thick, y1, left(i + 1), y1));
             }
-            if let Some(t) = c.tag(0, i, None) {
+            if let Some(mut t) = c.tag(0, i, None) {
                 let (pos, inside) = match t.pos {
                     Some(LabelPos::Center | LabelPos::InEnd | LabelPos::InBase) => (LabelPos::Above, true),
                     _ if to >= from => (LabelPos::Above, false),
                     _ => (LabelPos::Below, false),
                 };
                 let y = if inside { (y0 + y1) / 2.0 } else { y1 };
+                // White on a bar.
+                if inside {
+                    t.look.text.color = s.opts.look.text.color;
+                }
                 labels.push(DataLabel { x: left(i) + thick / 2.0, y, text: t.text, inside, pos, off: if inside { 0.0 } else { 1.0 }, look: t.look });
             }
         }
@@ -555,6 +560,9 @@ fn funnel(out: &mut Vec<GraphicItem>, page: &Page, ser: Ser, area: Rect) {
             let inside = t.look.text.on(&c.face).w(&t.text) + 4.0 <= half * 2.0;
             let mut l = plain(x + w / 2.0, mid, t.text, inside);
             (l.look, l.pos) = (t.look, LabelPos::Center);
+            if inside {
+                l.look.text.color = s.opts.look.text.color;
+            }
             labels.push(l);
         }
     }

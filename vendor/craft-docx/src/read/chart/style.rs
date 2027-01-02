@@ -18,7 +18,7 @@ const DARK_GREYS: [f64; 6] = [0.05, 0.55, 0.78, 0.15, 0.7, 0.3];
 /// The look of a chart's parts that have none of their own.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Look {
-    /// The style; `None` when the file names none, and its parts are drawn as newer charts are.
+    /// The style; `None` for Office 2016's own kinds, which have none.
     n: Option<u32>,
     theme: Vec<Rgb>,
 }
@@ -30,7 +30,8 @@ impl Look {
         let newer = space.children("mc:AlternateContent").flat_map(|a| a.children("mc:Choice")).find_map(|c| c.els().find(|e| e.local() == "style"));
         let older = space.child("c:style").or_else(|| space.children("mc:AlternateContent").find_map(|a| a.child("mc:Fallback")?.child("c:style")));
         let n = newer.and_then(number).and_then(|v| v.checked_sub(100)).filter(|n| (1..=48).contains(n)).or_else(|| older.and_then(number));
-        Look { n: n.filter(|n| (1..=48).contains(n)), theme: theme.to_vec() }
+        // TagCraft: without one it is the second, as Word draws it.
+        Look { n: n.filter(|n| (1..=48).contains(n)).or(film::rolling().then_some(2)), theme: theme.to_vec() }
     }
 
     fn dark(&self) -> Rgb {
@@ -51,26 +52,31 @@ impl Look {
         self.n.map_or(usual, of)
     }
 
+    /// An automatic line of this colour: the theme's first line style makes it a little different.
+    pub(super) fn drawn(&self, color: Rgb) -> Rgb {
+        self.n.and_then(|_| film::lined(&self.theme, color)).unwrap_or(color)
+    }
+
     pub(super) fn grid(&self) -> Rgb {
-        self.pick(GRID, |_| tint_linear(self.dark(), 0.75))
+        self.pick(GRID, |_| self.drawn(tint_linear(self.dark(), 0.75)))
     }
 
     pub(super) fn minor_grid(&self) -> Rgb {
-        self.pick(super::ink::mix(GRID, Rgb::WHITE, 0.4), |n| tint_linear(self.dark(), if n > 40 { 0.9 } else { 0.5 }))
+        self.pick(super::ink::mix(GRID, Rgb::WHITE, 0.4), |n| self.drawn(tint_linear(self.dark(), if n > 40 { 0.9 } else { 0.5 })))
     }
 
     /// The line of an axis, where a style gives one.
     pub(super) fn axis(&self) -> Option<Ink> {
-        self.n.map(|_| Ink::new(self.pick(AXIS, |_| tint_linear(self.dark(), 0.75)), self.thin(HAIR)))
+        self.n.map(|_| Ink::new(self.pick(AXIS, |_| self.grid()), self.thin(HAIR)))
     }
 
     /// Drop lines, high-low lines, the lines that join a series, error bars.
     pub(super) fn line(&self, usual: Rgb) -> Rgb {
-        self.pick(usual, |n| match n {
+        self.pick(usual, |n| self.drawn(match n {
             1..=34 => self.dark(),
             35..=40 => shade_linear(self.dark(), 0.25),
             _ => self.light(),
-        })
+        }))
     }
 
     pub(super) fn text(&self) -> Rgb {
@@ -159,7 +165,7 @@ impl Look {
             35..=40 => shade_linear(self.accent(n)?, 0.5),
             _ => return None,
         };
-        Some(Ink::new(color, self.thin(HAIR)))
+        Some(Ink::new(self.drawn(color), self.thin(HAIR)))
     }
 
     /// What fills a bar, area, slice or marker whose colour is `color`: its `own` paint, else the

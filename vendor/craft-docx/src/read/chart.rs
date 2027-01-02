@@ -48,8 +48,6 @@ mod world;
 
 pub(crate) use film::{Pictures, Stock, name as film_name, shoot, width as words_width};
 pub(crate) use overlay::{frames_over, moved};
-#[cfg(test)]
-use canvas::SWATCH;
 pub(super) use canvas::text_w;
 use canvas::{Entry, Ground, Key, Rect, clip_text, legend, rect_segs, text, wrap_all};
 #[cfg(test)]
@@ -82,19 +80,24 @@ const MAX_SPOKES: usize = 100;
 const MAX_RADAR_SERIES: usize = 50;
 /// Most axis ticks drawn.
 const MAX_TICKS: usize = 20;
-/// Default text size, points.
+/// Default text size, points: of Office 2016's own kinds of charts, and of all others.
 const FONT: f32 = 9.0;
+const CLASSIC_FONT: f32 = 10.0;
 /// Average character width estimate, em (charts and diagrams measure text before shaping).
 pub(super) const CHAR_W: f32 = 0.55;
 /// Widest share of the chart a legend entry's text takes.
-const LEGEND_SHARE: f32 = 0.4;
+const LEGEND_SHARE: f32 = 1.0 / 3.0;
 /// Most rows of a legend above or below the plot.
 const MAX_LEGEND_ROWS: usize = 3;
 const TITLE_SIZE: f32 = 14.0;
+const CLASSIC_TITLE: f32 = 18.0;
 /// Space between the frame and the content, points.
 const PAD: f32 = 6.0;
 /// Line height as a multiple of the font size.
-const LINE: f32 = 1.3;
+const LINE: f32 = 1.22;
+/// TagCraft: the room Word leaves at the edges of a chart (left, top, right, bottom), points, measured in
+/// PDFs made by Word.
+const EDGES: [f32; 4] = [6.5, 5.0, 11.0, 6.0];
 /// Gap between a label and its axis, points.
 const GAP: f32 = 4.0;
 /// Default width of a line series, points (Word's 2.25 pt).
@@ -118,46 +121,27 @@ pub(crate) fn chart_items(space: &El, theme: &[Rgb], w: f32, h: f32) -> Vec<Grap
     for c in &mut charts {
         c.page = (w, h);
     }
-    let first = &charts[0];
-    backdrop(&mut out, space, theme, first.look.ground(), w, h);
-    let mut area = Rect { x: PAD, y: PAD, w: (w - 2.0 * PAD).max(1.0), h: (h - 2.0 * PAD).max(1.0) };
+    backdrop(&mut out, space, theme, &charts[0].look, w, h);
     let on_page = |x: f32, y: f32, pw: f32, ph: f32| Rect { x: x * w, y: y * h, w: pw * w, h: ph * h };
-    if let Some(t) = &first.title {
-        let el = chart.child("c:title");
-        let base = Face { size: TITLE_SIZE, bold: true, ..first.face.clone() };
-        let face = el.map(|e| more::title_letters(e, theme)).unwrap_or_default().on(&base);
-        let at = el.and_then(more::place).and_then(|p| Some((p.x? * w, p.y? * h)));
-        let ground = Ground::of(el.and_then(|e| e.child("c:spPr")), theme);
-        let left = heading(&mut out, t, area, &face, at, ground.as_ref());
-        if !el.is_some_and(|e| e.child("c:overlay").is_some_and(more::on)) {
-            area = left;
-        }
-    }
-    if let Some(pos) = first.legend {
-        let look = more::legend_look(chart, theme, &first.face);
-        let mut entries = legend_entries(&charts, pos);
-        if !look.gone.is_empty() {
-            let mut i = 0;
-            entries.retain(|_| {
-                i += 1;
-                !look.gone.contains(&(i - 1))
-            });
-        }
-        let at = look.place.and_then(|p| Some(on_page(p.x?, p.y?, p.w.unwrap_or(0.0), p.h.unwrap_or(0.0))));
-        let left = legend(&mut out, &entries, pos, area, &look, at);
-        if !look.over {
-            area = left;
-        }
-    }
     let placed = chart.child("c:plotArea").and_then(more::place).and_then(|p| {
         let r = on_page(p.x?, p.y?, p.w?, p.h?);
         Some(if p.inner { Placed::Plot(r) } else { Placed::Around(r) })
     });
     let whole = matches!(placed, Some(Placed::Plot(_)));
-    let round = match &placed {
+    let round = |area: Rect| match &placed {
         Some(Placed::Plot(r) | Placed::Around(r)) if r.w >= 1.0 && r.h >= 1.0 => *r,
         _ => area,
     };
+    // A surface's bands are as high as the steps of its axis, which depend on the room it has; the legend
+    // lists them.
+    if let [c] = &mut charts[..]
+        && matches!(&c.form, Form::Surface(_, s) if !s.flat)
+        && let Some(s) = film::trial(|| solid::longer_steps(c, round(around(space, theme, chart, std::slice::from_ref(c), (w, h)).0)))
+    {
+        (c.val.min, c.val.max, c.val.major) = (Some(s.lo), Some(s.hi), Some(s.step));
+    }
+    let (area, mut over) = around(space, theme, chart, &charts, (w, h));
+    let (first, round) = (&charts[0], round(area));
     if !matches!(first.form, Form::Flat) || !charts.iter().any(|c| matches!(c.kind, Kind::Bar | Kind::Line | Kind::Area | Kind::Scatter | Kind::Bubble)) {
         plot_ground(&mut out, first, round);
     }
@@ -185,8 +169,58 @@ pub(crate) fn chart_items(space: &El, theme: &[Rgb], w: f32, h: f32) -> Vec<Grap
             _ => {}
         }
     }
+    out.append(&mut over);
     overlay::draw(&mut out, theme, w, h);
     out
+}
+
+/// The title and the legend of a chart `w` x `h` points large, and the area they leave for the plot.
+fn around(space: &El, theme: &[Rgb], chart: &El, charts: &[Chart], (w, h): (f32, f32)) -> (Rect, Vec<GraphicItem>) {
+    let first = &charts[0];
+    // The title and the legend are centred on the whole chart, and go over the plot.
+    let [left, top, right, bottom] = EDGES;
+    let mut area = Rect { x: right, y: top, w: (w - 2.0 * right).max(1.0), h: (h - top - bottom).max(1.0) };
+    let mut over = Vec::new();
+    let on_page = |x: f32, y: f32, pw: f32, ph: f32| Rect { x: x * w, y: y * h, w: pw * w, h: ph * h };
+    if let Some(t) = &first.title {
+        let el = chart.child("c:title");
+        // A fifth larger than the chart's letters where the file gives those a size.
+        let size = if parse::own_text_size(space).is_some() { first.face.size * 1.2 } else { CLASSIC_TITLE };
+        let base = Face { size, bold: true, ..first.face.clone() };
+        let face = el.map(|e| more::title_letters(e, theme)).unwrap_or_default().on(&base);
+        let at = el.and_then(more::place).and_then(|p| Some((p.x? * w, p.y? * h)));
+        let ground = Ground::of(el.and_then(|e| e.child("c:spPr")), theme);
+        let left = heading(&mut over, t, area, &face, at, ground.as_ref());
+        if !el.is_some_and(|e| e.child("c:overlay").is_some_and(more::on)) {
+            area = left;
+        }
+    }
+    if let Some(pos) = first.legend {
+        let look = more::legend_look(chart, theme, &first.face);
+        let mut entries = legend_entries(charts, pos, look.place.as_ref().is_some_and(|p| p.w.is_some()));
+        for (i, face) in &look.own {
+            if let Some(e) = entries.get_mut(*i) {
+                e.1.text = Some(face.clone());
+            }
+        }
+        if !look.gone.is_empty() {
+            let mut i = 0;
+            entries.retain(|_| {
+                i += 1;
+                !look.gone.contains(&(i - 1))
+            });
+        }
+        let at = look.place.and_then(|p| Some(on_page(p.x?, p.y?, p.w.unwrap_or(0.0), p.h.unwrap_or(0.0))));
+        let left = legend(&mut over, &entries, pos, area, &look, at);
+        if !look.over {
+            area = left;
+        }
+    }
+    if area.x == right {
+        // Nothing stands left of the plot.
+        area = Rect { x: left, w: area.w + right - left, ..area };
+    }
+    (area, over)
 }
 
 impl Chart {
@@ -211,10 +245,11 @@ fn plot_ground(out: &mut Vec<GraphicItem>, c: &Chart, r: Rect) {
 }
 
 /// What the legend lists, in Word's order: bar series in the order they are drawn, reversed for
-/// clustered horizontal bars and for stacked columns with a vertical legend (a legend of
-/// categories keeps their order); then the trendlines.
-fn legend_entries(charts: &[Chart], pos: Pos) -> Vec<Entry> {
-    let vertical = matches!(pos, Pos::Left | Pos::Right);
+/// clustered horizontal bars (unless their axis runs down) and for stacked columns with a vertical
+/// legend (a legend of categories keeps their order, and so does one `sized` by hand); then the
+/// trendlines.
+fn legend_entries(charts: &[Chart], pos: Pos, sized: bool) -> Vec<Entry> {
+    let vertical = matches!(pos, Pos::Left | Pos::Right) && !sized;
     let mut out: Vec<Entry> = Vec::new();
     for c in charts {
         if let Form::Surface(_, s) = &c.form {
@@ -225,7 +260,7 @@ fn legend_entries(charts: &[Chart], pos: Pos) -> Vec<Entry> {
             out.extend(bands);
             continue;
         }
-        let reverse = c.kind == Kind::Bar && !c.point_legend && if c.horizontal { !c.stacked() } else { c.stacked() && vertical };
+        let reverse = c.kind == Kind::Bar && !c.point_legend && if c.horizontal { !c.stacked() && !c.cat.reversed } else { c.stacked() && vertical };
         let mut entries = c.legend_entries();
         if reverse {
             entries.reverse();
@@ -244,6 +279,8 @@ fn legend_entries(charts: &[Chart], pos: Pos) -> Vec<Entry> {
 /// room left under it. `ground` is behind its lines.
 fn heading(out: &mut Vec<GraphicItem>, t: &str, area: Rect, face: &Face, at: Option<(f32, f32)>, ground: Option<&Ground>) -> Rect {
     let lh = face.line();
+    // Larger letters stand a little further from the edge (measured at 14 and 18 points).
+    let area = { let lift = (face.size * 0.3 - 1.0).max(0.0); Rect { y: area.y + lift, h: (area.h - lift).max(1.0), ..area } };
     // TagCraft: Word breaks a title longer than four fifths of the chart.
     let long = area.w * 0.8;
     let lines = if face.w(t) > long { wrap_all(t, long, face) } else { vec![t.to_string()] };
@@ -260,7 +297,7 @@ fn heading(out: &mut Vec<GraphicItem>, t: &str, area: Rect, face: &Face, at: Opt
         };
         face.put(out, Rect { y: r.y + k as f32 * lh, ..r }, l, TextAlign::Center, 0.0);
     }
-    let used = lh * lines.len() as f32 + PAD;
+    let used = lh * lines.len() as f32 + 5.0;
     Rect { y: area.y + used, h: (area.h - used).max(1.0), ..area }
 }
 
@@ -280,7 +317,7 @@ fn placeholder(out: &mut Vec<GraphicItem>, space: &El, theme: &[Rgb], w: f32, h:
         return;
     }
     let Some(ty) = plot.els().find(|e| e.name.ends_with("Chart")) else { return };
-    backdrop(out, space, theme, Look::of(space, theme).ground(), w, h);
+    backdrop(out, space, theme, &Look::of(space, theme), w, h);
     out.push(GraphicItem::Shape {
         rect: [0.0, 0.0, w, h],
         kind: ShapeKind::Rectangle,
@@ -395,6 +432,8 @@ struct Chart {
     val_fmt: String,
     /// Serial days count from 1904 (`c:date1904`), not 1900.
     date1904: bool,
+    /// What stands between the parts of a label where the file doesn't say.
+    list_sep: &'static str,
     /// Outline of the plot area, when the file draws one.
     plot_border: Option<Rgb>,
     /// Bubble sizing; `None` for other chart types.

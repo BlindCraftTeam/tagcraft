@@ -4,7 +4,7 @@ use super::canvas::Key;
 use super::model::{Axis, BubbleOpts, Form, Grouping, Kind, LabelOpts, LabelPos, MarkFmt, PointFmt, Pos, Series, Symbol};
 use super::plot::label;
 use super::style::Look;
-use super::{Chart, El, FONT, MAX_CELLS, MAX_POINTS, MAX_RADAR_SERIES, MAX_SERIES, MAX_SPOKES, Rgb, fill_colour, int, measure, more, slot};
+use super::{CLASSIC_FONT, Chart, El, MAX_CELLS, MAX_POINTS, MAX_RADAR_SERIES, MAX_SERIES, MAX_SPOKES, Rgb, fill_colour, int, measure, more, slot};
 
 impl Chart {
     /// The charts of a `c:chartSpace`, one for each chart type of its plot area that has series, in
@@ -58,6 +58,22 @@ impl Chart {
         } else {
             series.iter().map(|s| s.values.len()).max().unwrap_or(0).max(cats.len())
         };
+        // TagCraft: a whole column of cells on a date axis ends at the last one with something in it.
+        let n = if plot.child("c:dateAx").is_some() {
+            let last = series.iter().filter_map(|s| s.values.iter().rposition(Option::is_some)).max();
+            last.max(cats.iter().rposition(|c| !c.is_empty())).map_or(n, |k| n.min(k + 1))
+        } else {
+            n
+        };
+        // TagCraft: markers the file leaves to Word go through its symbols, and grow with the line.
+        let marked = ty.child("c:marker").is_some_and(|m| m.attr("val").is_none_or(truthy));
+        for (j, s) in series.iter_mut().enumerate().filter(|(_, s)| s.auto_mark) {
+            if kind == Kind::Line && marked {
+                s.markers = Some(true);
+            }
+            s.symbol = Symbol::automatic(s.idx.unwrap_or(j));
+            s.marker_size = s.marker_size.or(Some((s.line_w.unwrap_or(look.line_w()) * 2.1 + 2.1).clamp(2.0, 72.0)));
+        }
         // Counted before the cell budget drops any series: Word counts them all.
         let series_n = series.iter().enumerate().map(|(j, s)| s.idx.unwrap_or(j).saturating_add(1)).max().unwrap_or(0);
         // Every series is padded to `n` points, so keep only as many as the cell budget holds.
@@ -152,6 +168,7 @@ impl Chart {
             text_size: text_size(space),
             val_fmt,
             date1904,
+            list_sep: list_separator(space),
             plot_border: plot.child("c:spPr").and_then(|p| p.child("a:ln")).and_then(|l| fill_colour(l, theme)),
             bubble: (kind == Kind::Bubble).then(|| bubble_opts(ty)),
             form,
@@ -253,18 +270,24 @@ impl Chart {
         own.or_else(|| self.look.edge(k).filter(|_| !s.lined && !s.no_fill))
     }
 
+    /// TagCraft: the colour of series `j`'s line: its own, or its automatic colour in the theme's line style.
+    fn line_colour_of(&self, j: usize) -> Rgb {
+        let color = self.series_colour(j);
+        if self.series.get(j).is_some_and(|s| s.color.is_some()) { color } else { self.look.drawn(color) }
+    }
+
     /// TagCraft: the line of series `j`.
     pub(super) fn series_ink(&self, j: usize) -> Ink {
         let Some(s) = self.series.get(j) else { return Ink::new(Rgb::BLACK, super::LINE_W) };
         let own = s.edge.clone().unwrap_or(Ink::new(Rgb::BLACK, 0.0));
-        Ink { color: self.series_colour(j), w: s.line_w.unwrap_or(self.look.line_w()), dash: s.dash.clone(), ..own }
+        Ink { color: self.line_colour_of(j), w: s.line_w.unwrap_or(self.look.line_w()), dash: s.dash.clone(), ..own }
     }
 
     /// TagCraft: the piece of series `j`'s line into point `i`.
     pub(super) fn line_ink(&self, j: usize, i: usize) -> Ink {
         let ink = self.series_ink(j);
         let own = self.point(j, i).and_then(|p| p.edge.clone().flatten());
-        Ink { color: self.line_colour(j, i), alpha: own.map_or(ink.alpha, |o| o.alpha), dash: Vec::new(), ..ink }
+        Ink { color: self.line_colour(j, i), alpha: own.as_ref().map_or(ink.alpha, |o| o.alpha), dash: Vec::new(), run: own.and_then(|o| o.run.clone()), ..ink }
     }
 
     /// TagCraft: whether series `j` has its line drawn. In a stock chart the lines between the days
@@ -293,10 +316,10 @@ impl Chart {
                 let paint = if hollow { Some(Paint::Clear(color, 0.0)) } else { paint };
                 Key { paint, edge, ..Key::from(color) }
             }
-            // With depth: its colour as solid as the body is.
+            // With depth: its fill, without raised edges and shadows.
             _ => {
                 let paint = i.map_or_else(|| self.series_paint(j), |i| self.point_paint(j, i));
-                Key { paint: paint.map(|p| p.solid()).filter(|a| *a < 0.999).map(|a| Paint::Clear(color, a)), ..Key::from(color) }
+                Key { paint: paint.and_then(|p| p.unlit().0), ..Key::from(color) }
             }
         }
     }
@@ -543,14 +566,24 @@ fn legend_pos(chart: &El) -> Option<Pos> {
     })
 }
 
+/// The list separator of the chart's language, which Word puts between the parts of a label: a
+/// semicolon where numbers have a decimal comma.
+fn list_separator(space: &El) -> &'static str {
+    let lang = space.child("c:lang").and_then(|l| l.attr("val")).unwrap_or("en-US");
+    let point = ["en", "zh", "ja", "ko", "he", "ar", "fa", "th", "hi", "bn", "ta", "te", "mr", "gu", "kn", "ml", "pa", "ur", "ms", "fil", "cy", "ga", "mt"];
+    let comma = ["es-MX", "es-US", "es-GT", "es-HN", "es-NI", "es-PA", "es-PE", "es-PR", "es-SV", "es-DO"];
+    if point.contains(&lang.split('-').next().unwrap_or("")) || comma.contains(&lang) { ", " } else { "; " }
+}
+
 /// The chart's text size (its `c:txPr` default run size), points.
 pub(super) fn text_size(space: &El) -> f32 {
-    space
-        .child("c:txPr")
-        .and_then(|t| t.find("a:defRPr"))
-        .and_then(|d| d.attr("sz"))
-        .and_then(int)
-        .map_or(FONT, |v| (v as f32 / 100.0).clamp(6.0, 24.0))
+    own_text_size(space).unwrap_or(CLASSIC_FONT)
+}
+
+/// That size where the file gives one.
+pub(super) fn own_text_size(space: &El) -> Option<f32> {
+    let size = space.child("c:txPr").and_then(|t| t.find("a:defRPr")).and_then(|d| d.attr("sz")).and_then(int)?;
+    Some((size as f32 / 100.0).clamp(6.0, 24.0))
 }
 
 impl Series {
@@ -573,7 +606,8 @@ impl Series {
         let line = ln.is_none_or(|l| l.child("a:noFill").is_none());
         // `c:marker/c:symbol`: which symbol each point gets (`none` for no markers). Scatter
         // series show markers unless the file says not; line series only when it says so.
-        let symbol = ser.child("c:marker").and_then(|m| m.child("c:symbol")).and_then(|s| s.attr("val")).map(str::to_string);
+        let symbol = ser.child("c:marker").and_then(|m| m.child("c:symbol")).and_then(|s| s.attr("val")).filter(|s| *s != "auto").map(str::to_string);
+        let auto_mark = symbol.is_none() && super::film::rolling();
         let markers = symbol.as_deref().map(|s| s != "none").or_else(|| scatter.then_some(true));
         let symbol = symbol.as_deref().map_or(Symbol::Circle, Symbol::parse);
         let marker_size = ser
@@ -629,6 +663,7 @@ impl Series {
             line,
             no_fill,
             markers,
+            auto_mark,
             symbol,
             marker_size,
             smooth,
@@ -752,7 +787,7 @@ pub(super) fn axis(a: Option<&El>) -> Axis {
             .and_then(|f| f.attr("formatCode"))
             .filter(|f| f.chars().count() <= craft_wordmodel::chart::MAX_FMT)
             .map(str::to_string),
-        title: a.child("c:title").and_then(title_text),
+        title: a.child("c:title").and_then(|t| title_text(t).or_else(|| t.child("c:tx").is_none().then(|| "Axis Title".to_string()))),
         title_rot: a
             .child("c:title")
             .and_then(|t| t.find("a:bodyPr"))

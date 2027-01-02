@@ -1,7 +1,7 @@
 use super::canvas::{Rect, clip_text, point_segments, widest};
 use super::format::format_value;
-use super::ink::{Ink, fill_with};
-use super::labels::{draw_data_labels, label_size, leader, spread};
+use super::ink::{Face, Ink, fill_with};
+use super::labels::{Tag, draw_data_labels, label_size, leader, spread};
 use super::model::{DataLabel, Kind, LabelPos};
 use super::plot::{has_values, markers};
 use super::stage::Axes;
@@ -13,49 +13,130 @@ pub(super) fn pulled(c: &Chart, j: usize, i: usize) -> f64 {
     c.point(j, i).and_then(|p| p.explosion).or(s.map(|s| s.explosion)).unwrap_or(0.0) / 100.0
 }
 
-/// The widest and the tallest of the labels that stand outside the pie.
-pub(super) fn outside_labels(c: &Chart, vals: &[f64], total: f64, area: Rect) -> (f32, f32) {
-    let outside = |i: usize| {
-        let t = c.tag(0, i, Some(vals[i] / total))?;
-        let (w, h) = label_size(&t.text, &t.look, &c.face);
-        let out = match t.pos {
-            Some(LabelPos::OutEnd) => true,
-            Some(LabelPos::BestFit) | None => !fits(vals[i] / total, area.w.min(area.h) as f64 / 2.0, w, h),
-            _ => false,
+/// A slice from the angle `a` to `b` of a pie of radius `r` about `mid`, for the place of its label:
+/// seen at a tilt (`flat` is 1 from straight above), `drop` points thick.
+#[derive(Clone, Copy)]
+pub(super) struct Wedge {
+    pub(super) mid: (f64, f64),
+    pub(super) r: f64,
+    pub(super) a: f64,
+    pub(super) b: f64,
+    pub(super) flat: f64,
+    pub(super) drop: f64,
+}
+
+/// Room Word keeps round a label's words, points: both sides together, and above with below.
+const ROUND: (f64, f64) = (3.2, 3.6);
+
+impl Wedge {
+    fn on(&self, far: f64, t: f64) -> (f64, f64) {
+        (self.mid.0 + far * t.sin(), self.mid.1 - far * t.cos() * self.flat)
+    }
+
+    /// The middle of its outer edge.
+    pub(super) fn rim(&self) -> (f64, f64) {
+        self.on(self.r, (self.a + self.b) / 2.0)
+    }
+
+    /// Whether the point (`x`, `y`) is in this slice.
+    fn holds(&self, (x, y): (f64, f64)) -> bool {
+        let (x, y) = (x - self.mid.0, (y - self.mid.1) / self.flat);
+        let turn = (x.atan2(-y) - self.a).rem_euclid(TAU);
+        x.hypot(y) <= self.r * 1.01 && (self.b - self.a > TAU - 1e-6 || turn <= self.b - self.a + 0.02 || turn > TAU - 0.02)
+    }
+
+    /// The middle of a label of `w` x `h` points that ends at the slice's edge.
+    fn end(&self, (w, h): (f64, f64)) -> (f64, f64) {
+        let t = (self.a + self.b) / 2.0;
+        self.on((self.r - (w / 2.0 * t.sin().abs() + h / 2.0 / self.flat * t.cos().abs())).max(0.0), t)
+    }
+
+    /// Whether the slice has room for that label: its corners are between the slice's sides.
+    fn fits(&self, (w, h): (f64, f64)) -> bool {
+        let t = (self.a + self.b) / 2.0;
+        let (x, y) = self.end((w, h));
+        let far = self.r - (w / 2.0 * t.sin().abs() + h / 2.0 / self.flat * t.cos().abs());
+        let long = Wedge { r: self.r * 2.0, ..*self };
+        // Word's own margin round the words may stand over the side.
+        let (w, h) = (w - ROUND.0 - 4.0, h - ROUND.1);
+        far > 0.0 && [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].iter().all(|(i, j)| long.holds((x + i * w / 2.0, y + j * h / 2.0)))
+    }
+
+    /// The middle of the label `tag` of `w` x `h` points, and whether it is in the slice: where the
+    /// file puts it, else at the slice's outer end where it fits in there, else beyond the edge.
+    /// Word moves a label by hand from beyond the edge, unless its place is another.
+    pub(super) fn seat(&self, tag: &Tag, (w, h): (f32, f32)) -> ((f64, f64), bool) {
+        let size = (f64::from(w) + ROUND.0, f64::from(h) + ROUND.1);
+        let t = (self.a + self.b) / 2.0;
+        let (fixed, inside) = match tag.pos {
+            Some(LabelPos::OutEnd) => (true, None),
+            Some(LabelPos::InEnd) => (true, Some(self.end(size))),
+            Some(LabelPos::BestFit) | None if tag.look.moved.is_some() => (true, None),
+            Some(LabelPos::BestFit) | None => (false, self.fits(size).then(|| self.end(size))),
+            _ => (true, Some(self.on(self.r * 0.5, t))),
         };
-        out.then_some((w, h))
+        if let Some(at) = inside {
+            return (at, true);
+        }
+        let (sin, cos) = t.sin_cos();
+        let (x, y) = self.rim();
+        // Over or under a slice that points straight up or down, else beside it.
+        let side = if sin.abs() < if fixed { 0.09 } else { 0.3 } { 0.0 } else { sin.signum() };
+        let up = if side == 0.0 { cos.signum() } else { cos };
+        ((x + side * size.0 / 2.0, y - up * size.1 / 2.0 + if cos < 0.0 { self.drop } else { 0.0 }), false)
+    }
+
+    /// The label `tag` in its place.
+    pub(super) fn label(&self, tag: Tag, face: &Face) -> DataLabel {
+        let ((x, y), inside) = self.seat(&tag, label_size(&tag.text, &tag.look, face));
+        let free = !inside && tag.look.moved.is_none() && matches!(tag.pos, Some(LabelPos::BestFit) | None);
+        let pos = if free { LabelPos::BestFit } else { LabelPos::Center };
+        DataLabel { x: x as f32, y: y as f32, text: tag.text, inside, pos, off: 0.0, look: tag.look }
+    }
+}
+
+/// The largest radius up to `full` at which the labels beside the slices `wedges` makes of it are
+/// inside `area`; no less than half of `full`.
+pub(super) fn with_room(c: &Chart, vals: &[f64], total: f64, full: f64, area: Rect, wedges: impl Fn(f64) -> Vec<(usize, Wedge)>) -> f64 {
+    let tags: Vec<_> = (0..vals.len().min(MAX_LIT)).map(|i| c.tag(0, i, Some(vals[i] / total)).map(|t| (label_size(&t.text, &t.look, &c.face), t))).collect();
+    let all_in = |r: f64| {
+        wedges(r).iter().filter_map(|(i, s)| Some((s, tags.get(*i)?.as_ref()?))).all(|(s, ((w, h), t))| {
+            let ((x, y), inside) = s.seat(t, (*w, *h));
+            let (x, y, w, h) = (x as f32, y as f32, w + ROUND.0 as f32, h + ROUND.1 as f32);
+            inside || (x - w / 2.0 >= area.x && x + w / 2.0 <= area.right() && y - h / 2.0 >= area.y && y + h / 2.0 <= area.bottom())
+        })
     };
-    (0..vals.len()).filter(|i| vals[*i] > 0.0).filter_map(outside).fold((0.0f32, 0.0f32), |a, b| (a.0.max(b.0), a.1.max(b.1)))
+    (0..=20).map(|k| full * (1.0 - f64::from(k) / 40.0)).find(|r| all_in(*r)).unwrap_or(full / 2.0)
 }
 
-/// The room the labels outside a flat pie need round it.
-fn label_room(c: &Chart, vals: &[f64], total: f64, area: Rect) -> f64 {
-    let (w, h) = outside_labels(c, vals, total, area);
-    // The pie is as tall as its area at most: the labels at its sides have what is left over.
-    let spare = ((area.w - area.h) / 2.0).max(0.0);
-    f64::from((w - spare).max(h).max(0.0).min(area.w.min(area.h) * 0.25))
-}
-
-/// Whether a label `w` x `h` points has room inside a slice that is `share` of a pie of radius `r`.
-pub(super) fn fits(share: f64, r: f64, w: f32, h: f32) -> bool {
-    let across = 2.0 * r * 0.65 * (share * TAU / 2.0).min(FRAC_PI_2).sin();
-    f64::from(w.max(h)) <= across && f64::from(w) <= r * 0.7
-}
-
-/// A slice's label: inside it (`at` from the middle), or outside past `r`, about the angle `t`.
-pub(super) fn slice_label(tag: super::labels::Tag, (cx, cy): (f64, f64), r: f64, at: f64, t: f64, inside: bool) -> DataLabel {
-    let (x, y) = polar(cx, cy, if inside { at } else { r + 2.0 }, t);
-    let (sin, cos) = t.sin_cos();
-    let pos = if inside {
-        LabelPos::Above
-    } else if sin.abs() < 0.3 {
-        if cos > 0.0 { LabelPos::Above } else { LabelPos::Below }
-    } else if sin > 0.0 {
-        LabelPos::Right
-    } else {
-        LabelPos::Left
-    };
-    DataLabel { x: x as f32, y: y as f32, text: tag.text, inside, pos, off: if inside { 0.0 } else { 1.0 }, look: tag.look }
+/// The lines from slices' edges to the labels of a pie that are away from them, then the labels.
+pub(super) fn slice_labels(out: &mut Vec<GraphicItem>, c: &Chart, labels: Vec<(DataLabel, bool, Wedge)>, area: Rect) {
+    let (mut set, rest): (Vec<DataLabel>, Vec<(bool, Wedge)>) = labels.into_iter().map(|(l, line, s)| (l, (line, s))).unzip();
+    for l in set.iter_mut().filter(|l| !l.inside && l.look.moved.is_none()) {
+        // One that would be cut off finds another place too.
+        let (w, h) = label_size(&l.text, &l.look, &c.face);
+        if l.x < w / 2.0 || l.x + w / 2.0 > c.page.0 || l.y < h / 2.0 || l.y + h / 2.0 > c.page.1 {
+            l.pos = LabelPos::BestFit;
+        }
+    }
+    let on_pie = |x: f32, y: f32| rest.iter().any(|(_, s)| s.holds((f64::from(x), f64::from(y))));
+    let side = |s: &Wedge| ((s.a + s.b) / 2.0).sin();
+    let from: Vec<(f32, (f32, f32))> = rest.iter().map(|(_, s)| (if side(s).abs() > 0.3 { side(s) as f32 } else { 0.0 }, { let (x, y) = s.rim(); (x as f32, y as f32) })).collect();
+    spread(&mut set, &c.face, c.page, area, &from, on_pie);
+    // Those drawn alike are one shape, over which a gradient runs once.
+    let mut lines: Vec<(Ink, Vec<PathSeg>)> = Vec::new();
+    for (l, (_, s)) in set.iter().zip(&rest).filter(|(l, (line, _))| *line && !l.inside) {
+        let (x, y) = s.rim();
+        let Some((ink, segs)) = leader(l, (x as f32, y as f32), &c.face, c.page, on_pie) else { continue };
+        match lines.iter_mut().find(|(i, _)| *i == ink) {
+            Some((_, all)) => all.extend(segs),
+            None => lines.push((ink, segs)),
+        }
+    }
+    for (ink, segs) in lines {
+        ink.draw(out, segs);
+    }
+    draw_data_labels(out, &set, &c.face, false, c.page);
 }
 
 /// TagCraft: most slices with shadows of their own.
@@ -66,7 +147,7 @@ pub(super) fn pie(out: &mut Vec<GraphicItem>, c: &Chart, area: Rect, whole: bool
     let rings = if c.kind == Kind::Doughnut { c.series.len().clamp(1, MAX_RINGS) } else { 1 };
     let full = (area.w.min(area.h) / 2.0 - 2.0) as f64;
     let (cx, cy) = ((area.x + area.w / 2.0) as f64, (area.y + area.h / 2.0) as f64);
-    let mut labels = Vec::new();
+    let (mut labels, mut beside) = (Vec::new(), Vec::new());
     for j in 0..rings {
         let Some(s) = c.series.get(j) else { break };
         let vals: Vec<f64> = s.values.iter().map(|v| v.unwrap_or(0.0).max(0.0)).collect();
@@ -75,10 +156,19 @@ pub(super) fn pie(out: &mut Vec<GraphicItem>, c: &Chart, area: Rect, whole: bool
             continue;
         }
         let last = j + 1 == rings;
-        let room = if c.kind == Kind::Pie && !whole { label_room(c, &vals, total, area) } else { 0.0 };
         // The slice pulled out furthest still has room: the pie shrinks for it, as Word's does.
         let most = (0..vals.len()).filter(|i| vals[*i] > 0.0).map(|i| pulled(c, rings - 1, i)).fold(0.0, f64::max);
-        let whole = (full - room) / (1.0 + most);
+        let full = full / (1.0 + most);
+        let wedges = |r: f64| {
+            let mut a = c.first_angle.to_radians();
+            let of = |(i, v): (usize, &f64)| {
+                let (from, to) = (a, a + v / total * TAU);
+                a = to;
+                (i, Wedge { mid: polar(cx, cy, r * pulled(c, j, i), (from + to) / 2.0), r, a: from, b: to, flat: 1.0, drop: 0.0 })
+            };
+            vals.iter().enumerate().filter(|(_, v)| **v > 0.0).map(of).collect()
+        };
+        let whole = if c.kind == Kind::Pie && !whole { with_room(c, &vals, total, full, area, wedges) } else { full };
         let hole = if c.kind == Kind::Doughnut { whole * c.hole as f64 } else { 0.0 };
         let wide = (whole - hole) / rings as f64;
         let (r, inner) = if rings == 1 { (whole, hole) } else { (hole + wide * (j + 1) as f64, hole + wide * j as f64) };
@@ -110,31 +200,20 @@ pub(super) fn pie(out: &mut Vec<GraphicItem>, c: &Chart, area: Rect, whole: bool
                 ink.draw(out, segs);
             }
             if let Some(tag) = c.tag(j, i, Some(v / total)) {
-                // Halfway across the ring (pie: two thirds out from the centre).
-                let at = if inner > 0.0 { (r + inner) / 2.0 } else { r * 0.65 };
-                let (w, h) = label_size(&tag.text, &tag.look, &c.face);
-                let (at, inside) = match tag.pos.filter(|_| c.kind == Kind::Pie) {
-                    Some(LabelPos::OutEnd) => (at, false),
-                    Some(LabelPos::InEnd) => ((r - f64::from(w.max(h)) / 2.0).max(at), true),
-                    Some(LabelPos::BestFit) => (at, fits(v / total, r, w, h)),
-                    // Word's own choice for a pie, where the file has none.
-                    None if c.kind == Kind::Pie => (at, fits(v / total, r, w, h)),
-                    _ => (at, true),
-                };
-                let to = tag.leader;
-                let l = slice_label(tag, (cx, cy), r, at, mid, inside);
-                if to {
-                    let (x, y) = polar(cx, cy, r, mid);
-                    leader(out, &l, (x as f32, y as f32), c.page);
+                if c.kind == Kind::Pie {
+                    let line = tag.leader;
+                    let wedge = Wedge { mid: (cx, cy), r, a, b, flat: 1.0, drop: 0.0 };
+                    beside.push((wedge.label(tag, &c.face), line, wedge));
+                } else {
+                    // Halfway across the ring.
+                    let (x, y) = polar(cx, cy, (r + inner) / 2.0, mid);
+                    labels.push(DataLabel { x: x as f32, y: y as f32, text: tag.text, inside: true, pos: LabelPos::Center, off: 0.0, look: tag.look });
                 }
-                labels.push(l);
             }
             a = b;
         }
     }
-    if c.kind == Kind::Pie {
-        spread(&mut labels, &c.face, cy as f32, c.page);
-    }
+    slice_labels(out, c, beside, area);
     draw_data_labels(out, &labels, &c.face, false, c.page);
 }
 
@@ -167,8 +246,7 @@ pub(super) fn radar(out: &mut Vec<GraphicItem>, c: &Chart, area: Rect) {
         return;
     }
     let lh = c.text_size * LINE;
-    let map = Axes::of(c).vs;
-    let vs = map.s;
+    let mut ax = Axes::of(c);
     let face = c.val.text.on(&c.face);
     let names = c.cat.text.on(&c.face);
     let labelled = c.cats.iter().any(|s| !s.is_empty());
@@ -178,6 +256,9 @@ pub(super) fn radar(out: &mut Vec<GraphicItem>, c: &Chart, area: Rect) {
     if r.is_nan() || r < 8.0 {
         return;
     }
+    ax.widen(c, r as f32);
+    let map = ax.vs;
+    let vs = map.s;
     let (cx, cy) = ((area.x + area.w / 2.0) as f64, (area.y + area.h / 2.0) as f64);
     let angle = |i: usize| i as f64 / c.n as f64 * TAU;
     let at = |v: f64, i: usize| {

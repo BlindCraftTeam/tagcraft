@@ -149,6 +149,7 @@ pub(super) fn dressed(a: Option<&El>, theme: &[Rgb], look: &Look) -> Axis {
         Some("high") => TickLabels::High,
         _ => TickLabels::Next,
     };
+    x.right = val(a, "c:axPos") == Some("r");
     let marks = |name: &str| match val(a, name) {
         Some("cross") => TickMarks { inside: true, outside: true },
         Some("in") => TickMarks { inside: true, outside: false },
@@ -156,6 +157,8 @@ pub(super) fn dressed(a: Option<&El>, theme: &[Rgb], look: &Look) -> Axis {
         _ => TickMarks::default(),
     };
     (x.ticks, x.minor_ticks) = (marks("c:majorTickMark"), marks("c:minorTickMark"));
+    // Word has them outside where the file says nothing.
+    x.ticks.outside |= a.child("c:majorTickMark").is_none();
     let skip = |name: &str| val(a, name).and_then(int).filter(|v| (1..=1_000_000).contains(v)).map(|v| v as usize);
     (x.label_skip, x.mark_skip) = (skip("c:tickLblSkip"), skip("c:tickMarkSkip"));
     // Office writes -60000000 for "turn them as they need".
@@ -166,6 +169,7 @@ pub(super) fn dressed(a: Option<&El>, theme: &[Rgb], look: &Look) -> Axis {
         Some("vert270") => Some(-90.0),
         _ => None,
     });
+    x.flat = body.is_some_and(|b| b.attr("rot").and_then(int) == Some(0));
     x.units = a.child("c:dispUnits").and_then(display_units);
     x.text = TextFmt::of(a.child("c:txPr"), theme);
     x.title_at = a.child("c:title").and_then(place).and_then(|p| Some((p.x?, p.y?)));
@@ -295,14 +299,22 @@ pub(super) fn form(chart: &El, ty: &El, series: &[Series], theme: &[Rgb], look: 
         "c:bar3DChart" | "c:line3DChart" | "c:area3DChart" | "c:pie3DChart" => Form::Solid(view(chart, ty, theme, look)),
         "c:surfaceChart" | "c:surface3DChart" => {
             let v = view(chart, ty, theme, look);
-            let bands = ty.child("c:bandFmts").into_iter().flat_map(|b| b.children("c:bandFmt")).take(1000);
-            let bands = bands.filter_map(|b| {
-                let i = val(b, "c:idx").and_then(int).and_then(|i| usize::try_from(i).ok())?;
+            let fmts: Vec<&El> = ty.child("c:bandFmts").into_iter().flat_map(|b| b.children("c:bandFmt")).take(1000).collect();
+            let number_of = |b: &El| val(b, "c:idx").and_then(int).and_then(|i| usize::try_from(i).ok());
+            let paints = fmts.iter().filter_map(|b| Some((number_of(b)?, Paint::of(b.child("c:spPr"), theme)?))).collect();
+            // Bands with an outline of nothing have no lines between their cells.
+            let mesh = fmts.is_empty() || fmts.iter().any(|b| b.child("c:spPr").and_then(|s| s.child("a:ln")).is_none_or(|l| fill_colour(l, theme).is_some()));
+            let bands = fmts.iter().filter_map(|b| {
+                let i = number_of(b)?;
                 let sp = b.child("c:spPr")?;
                 let solid = Paint::of(Some(sp), theme).map_or(1.0, |p| p.solid());
+                // A fade lies over the whole sheet; most of it is the colour it ends in.
+                if let Some(c) = Paint::of(Some(sp), theme).and_then(|p| p.end()) {
+                    return Some((i, (c, solid)));
+                }
                 Some((i, (fill_colour(sp, theme).or_else(|| sp.child("a:ln").and_then(|l| fill_colour(l, theme)))?, solid)))
             });
-            let s = Surface { wire: flag(ty, "c:wireframe").unwrap_or(false), flat: ty.name == "c:surfaceChart", bands: bands.collect() };
+            let s = Surface { wire: flag(ty, "c:wireframe").unwrap_or(false), flat: ty.name == "c:surfaceChart", bands: bands.collect(), paints, mesh };
             Form::Surface(v, s)
         }
         "c:ofPieChart" => {
@@ -418,16 +430,26 @@ impl Dated {
         label(&category_text(self.day(k, date1904), &self.code, 1.0, date1904))
     }
 
-    /// The places with a label: every major unit the file asks for, else every `skip`.
-    pub(super) fn marks(&self, skip: usize) -> Vec<usize> {
-        let per = |unit: TimeUnit| match (self.unit, unit) {
-            (TimeUnit::Days, TimeUnit::Months) => 30.4375,
-            (TimeUnit::Days, TimeUnit::Years) => 365.25,
-            (TimeUnit::Months, TimeUnit::Years) => 12.0,
-            _ => 1.0,
+    /// The places with a label: every major unit the file asks for, else every `skip`, in whole months
+    /// when that is more than two weeks of days.
+    pub(super) fn marks(&self, skip: usize, date1904: bool) -> Vec<usize> {
+        let auto = if self.unit == TimeUnit::Days && skip > 14 { ((skip as f64 / 31.0).ceil(), TimeUnit::Months) } else { (skip as f64, self.unit) };
+        let (v, unit) = self.major.unwrap_or(auto);
+        let v = v.max(1.0);
+        let years = if unit == TimeUnit::Years { 12.0 } else { 1.0 };
+        let first = excel_stamp(self.first as f64, date1904).filter(|_| self.unit == TimeUnit::Days && unit != TimeUnit::Days);
+        let place = |k: u32| match first {
+            // The same day of a later month, or its last.
+            Some(t) => {
+                let m = i64::from(t.m) - 1 + (f64::from(k) * v * years).round() as i64;
+                let (start, next) = (serial(t.y, m, 1, date1904), serial(t.y, m + 1, 1, date1904));
+                (start + f64::from(t.d - 1).min(next - start - 1.0) - self.first as f64).max(0.0) as usize
+            }
+            None => (f64::from(k) * v * if self.unit == TimeUnit::Months { years } else { 1.0 }).round() as usize,
         };
-        let step = self.major.map_or(skip as f64, |(v, unit)| (v * per(unit)).max(1.0));
-        (0..).map(|k| (f64::from(k) * step).round() as usize).take_while(|p| *p < self.slots).take(MAX_POINTS).collect()
+        let mut out: Vec<usize> = (0..MAX_POINTS as u32).map(place).take_while(|p| *p < self.slots).collect();
+        out.dedup();
+        out
     }
 }
 
@@ -461,7 +483,8 @@ pub(super) fn dated(cat: Option<&El>, axis: &Axis, ty: &El, n: usize, date1904: 
     let even = at.iter().enumerate().all(|(i, p)| *p == i as i64);
     let slots = usize::try_from(at.iter().copied().max()?).ok()? + 1;
     let code = axis.fmt.clone().or(code).filter(|c| !c.eq_ignore_ascii_case("General")).unwrap_or_else(|| "m/d/yyyy".to_string());
-    (!even || units.major.is_some()).then_some(Dated { unit, at, slots, first, code, major: units.major })
+    // Side by side they are like names, but for so many days that only each month has a label.
+    (!even || units.major.is_some() || (unit == TimeUnit::Days && slots > 31)).then_some(Dated { unit, at, slots, first, code, major: units.major })
 }
 
 /// The outer levels of categories in levels, the nearest first.
@@ -489,6 +512,9 @@ impl LabelOpts {
         let moved = place.map(|m| (number(m, "c:x").unwrap_or(0.0).clamp(-1.0, 1.0) as f32, number(m, "c:y").unwrap_or(0.0).clamp(-1.0, 1.0) as f32));
         let newer = |name: &str| d.child("c:extLst").into_iter().flat_map(|l| l.els()).flat_map(|e| e.els()).find(|e| e.local() == name);
         let cells = newer("showDataLabelsRange");
+        let size = newer("layout").and_then(|l| l.els().find(|e| e.local() == "manualLayout"));
+        let wide = size.and_then(|m| number(m, "c:w")).map(|w| w as f32).filter(|w| *w > 0.0 && *w <= 1.0);
+        let body = d.child("c:tx").and_then(|t| t.child("c:rich")).or_else(|| d.child("c:txPr")).and_then(|t| t.child("a:bodyPr"));
         LabelOpts {
             off: flag(d, "c:delete") == Some(true),
             val: flag(d, "c:showVal"),
@@ -510,6 +536,8 @@ impl LabelOpts {
                 line: Ink::given(sp, theme),
                 key: None,
                 moved: moved.filter(|m| *m != (0.0, 0.0)),
+                wide,
+                one_line: body.and_then(|b| b.attr("wrap")).map(|w| w == "none"),
                 lead: newer("showLeaderLines").map(|e| e.attr("val").is_none_or(truthy)),
                 lead_ink: d.child("c:leaderLines").or_else(|| newer("leaderLines")).and_then(|e| Ink::given(e.child("c:spPr"), theme)),
             },
@@ -539,6 +567,8 @@ impl LabelOpts {
                 line: self.look.line.clone().or_else(|| t.look.line.clone()),
                 key: None,
                 moved: self.look.moved,
+                wide: self.look.wide,
+                one_line: self.look.one_line.or(t.look.one_line),
                 lead: self.look.lead.or(t.look.lead),
                 lead_ink: self.look.lead_ink.clone().or_else(|| t.look.lead_ink.clone()),
             },
@@ -660,12 +690,17 @@ pub(super) fn legend_look(chart: &El, theme: &[Rgb], face: &Face) -> LegendLook 
     let Some(l) = chart.child("c:legend") else { return LegendLook::plain(face.clone()) };
     let sp = l.child("c:spPr");
     let gone = l.children("c:legendEntry").take(MAX_POINTS).filter(|e| flag(e, "c:delete") == Some(true));
+    let number_of = |e: &El| val(e, "c:idx").and_then(int).and_then(|i| usize::try_from(i).ok());
+    let all = TextFmt::of(l.child("c:txPr"), theme).on(face);
+    // An entry may have letters of its own.
+    let own = l.children("c:legendEntry").take(MAX_POINTS).filter_map(|e| Some((number_of(e)?, TextFmt::of(Some(e.child("c:txPr")?), theme).on(&all)))).collect();
     LegendLook {
-        face: TextFmt::of(l.child("c:txPr"), theme).on(face),
+        face: all,
         over: flag(l, "c:overlay") == Some(true),
         corner: val(l, "c:legendPos") == Some("tr"),
         lean: 0.5,
-        gone: gone.filter_map(|e| val(e, "c:idx").and_then(int).and_then(|i| usize::try_from(i).ok())).collect(),
+        gone: gone.filter_map(number_of).collect(),
+        own,
         fill: sp.and_then(|p| fill_colour(p, theme)),
         paint: Paint::of(sp, theme),
         line: Ink::given(sp, theme),

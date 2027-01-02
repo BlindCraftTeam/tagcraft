@@ -179,6 +179,22 @@ fn names(lang: &str) -> Option<&'static Names> {
     NAMES.iter().find(|n| n.lang == main)
 }
 
+/// The name of month `m` (1 to 12) or, with `days`, of day of the week `m` (0 is Sunday) in the language
+/// with Windows' number `lcid`, as a chart's number format gives it (`[$-40E]mmmm`). `after_day`: as it
+/// reads after the day's number. `None` for a language whose names are not known here.
+pub fn name_in(lcid: u32, m: u32, days: bool, short: bool, after_day: bool) -> Option<&'static str> {
+    const LANGUAGES: [(u32, &str); 29] = [(0x01, "ar"), (0x02, "bg"), (0x04, "zh"), (0x05, "cs"), (0x06, "da"), (0x07, "de"), (0x08, "el"), (0x09, "en"), (0x0A, "es"), (0x0B, "fi"), (0x0C, "fr"), (0x0D, "he"), (0x0E, "hu"), (0x10, "it"), (0x11, "ja"), (0x12, "ko"), (0x13, "nl"), (0x14, "nb"), (0x15, "pl"), (0x16, "pt"), (0x18, "ro"), (0x19, "ru"), (0x1A, "hr"), (0x1B, "sk"), (0x1D, "sv"), (0x1F, "tr"), (0x21, "id"), (0x22, "uk"), (0x24, "sl")];
+    let lang = if lcid & 0xFFFF == 0x0814 { "nn" } else { LANGUAGES.iter().find(|l| l.0 == lcid & 0x3FF)?.1 };
+    let n = names(lang)?;
+    let (list, k) = match (days, short) {
+        (true, true) => (n.short_days, m),
+        (true, false) => (n.days, m),
+        (false, true) => (n.short_months, m.checked_sub(1)?),
+        (false, false) => (if after_day { n.of_months } else { n.months }, m.checked_sub(1)?),
+    };
+    list.split(' ').nth(k as usize)
+}
+
 /// A language whose months read the same after a day.
 const fn same(lang: &'static str, months: &'static str, short_months: &'static str, days: &'static str, short_days: &'static str) -> Names {
     Names { lang, months, of_months: months, short_months, days, short_days }

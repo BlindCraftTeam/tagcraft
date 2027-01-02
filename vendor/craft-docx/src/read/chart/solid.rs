@@ -2,15 +2,15 @@
 //! `c:pie3DChart`): boxes, cylinders, cones and pyramids, ribbons and slabs in the box `c:view3D`
 //! describes, with its walls, gridlines and labels.
 
-use super::canvas::{Rect, beneath, beside, clip_text, seg, turned_size, widest, wrap};
+use super::canvas::{Rect, beneath, beside, clip_text, seg, turn_to_fit, turned_size, widest, wrap};
 use super::ink::{Ink, Paint, fill_with, mix, ring_segs};
-use super::labels::{draw_data_labels, label_size, leader, spread};
+use super::labels::draw_data_labels;
 use super::model::{DataLabel, Kind, LabelLook, LabelPos, Solid, View};
 use super::more::series_names;
-use super::plot::has_values;
-use super::polar::{fits, outside_labels, pulled, slice_label};
+use super::plot::{Scale, has_values};
+use super::polar::{Wedge, pulled, slice_labels, with_room};
 use super::space::{P3, Post, Space};
-use super::stage::{Axes, Map, base, draw_table, table_size};
+use super::stage::{Axes, Map, TICK, base, draw_table, table_size};
 use super::{AXIS, Chart, Form, GAP, GRID, GraphicItem, Rgb, TAU, TextAlign, film, surface};
 
 /// Sides a round bar is drawn with, fewer when a chart has many.
@@ -62,6 +62,15 @@ impl Room<'_> {
     }
 }
 
+/// The steps of the value axis of `c` in `area`, when its labels need longer ones than usual.
+pub(super) fn longer_steps(c: &Chart, area: Rect) -> Option<Scale> {
+    let usual = Axes::of(c).vs.s;
+    let mut own = None;
+    let v = c.view()?.clone();
+    room(&mut Vec::new(), std::slice::from_ref(c), &[v], area, true, |_, r, _| own = Some(r.vs.s));
+    own.filter(|s| (s.step - usual.step).abs() > 1e-9 * usual.step)
+}
+
 /// How many rows a chart has one behind the other.
 fn rows_of(c: &Chart, v: &View) -> usize {
     if v.deep { c.series.len().max(1) } else { 1 }
@@ -75,7 +84,7 @@ fn room(out: &mut Vec<GraphicItem>, all: &[Chart], views: &[View], area: Rect, e
     if slots == 0 {
         return;
     }
-    let ax = Axes::shared(all);
+    let mut ax = Axes::shared(all);
     let rows: usize = all.iter().zip(views).map(|(c, v)| rows_of(c, v)).sum();
     let names: Vec<String> =
         all.iter().zip(views).flat_map(|(c, v)| if v.deep { series_names(&c.series) } else { vec![String::new()] }).collect();
@@ -96,18 +105,34 @@ fn room(out: &mut Vec<GraphicItem>, all: &[Chart], views: &[View], area: Rect, e
     let table = c.table.as_ref().filter(|_| !c.horizontal);
     let (names_w, tall) = table.map_or((0.0, 0.0), |t| table_size(t, all, area));
     let cat_on = cat_on && table.is_none();
-    let left = up_title
+    let beside_up = up_title
         + if c.horizontal { 0.0 } else { units }
         + match c.horizontal {
             true if cat_on => cats.iter().map(|s| across(&c.cat, &cat, s)).fold(0.0, f32::max).min(area.w * 0.35) + GAP,
             false if val_on => ticks_w,
             _ => 0.0,
         };
-    let left = left.max(names_w);
-    let right = if deep_on { widest(&names, &deep).min(area.w * 0.25) + GAP } else { 0.0 };
+    // The upright axis may be on the right; the names of the rows stand where the near edge of the floor
+    // shows on the page.
+    let (sin, cos) = v.rot_y.to_radians().sin_cos();
+    let up_right = if c.horizontal { c.cat.right } else { c.val.right };
+    let deep_left = !v.right_angles && (sin > 0.0) != (cos > 0.0) && sin.abs() > 1e-6;
+    let deep_w = if deep_on { widest(&names, &deep).min(area.w * 0.25) + GAP } else { 0.0 };
+    let (mut left, mut right) = if up_right { (names_w, beside_up) } else { (beside_up.max(names_w), 0.0) };
+    if deep_left {
+        left = left.max(deep_w);
+    } else {
+        right = right.max(deep_w);
+    }
     // About how wide a category's band is on the page.
     let band = (area.w - left - right).max(1.0) * 0.85 / slots as f32;
-    let lines = |s: &String| if c.cat.turn.is_some() { vec![clip_text(s, 200.0, &cat)] } else { wrap(s, band, &cat) };
+    let mut cat_axis = c.cat.clone();
+    if !c.horizontal && !cat_axis.flat && cat_axis.turn.is_none() {
+        let every = cat_axis.label_skip.unwrap_or(1).max(1);
+        let shown: Vec<String> = cats.iter().step_by(every).cloned().collect();
+        cat_axis.turn = turn_to_fit(&shown, band * every as f32 - GAP, &cat);
+    }
+    let lines = |s: &String| if cat_axis.turn.is_some() { vec![clip_text(s, 200.0, &cat)] } else { wrap(s, band, &cat) };
     let words: Vec<Vec<String>> = if cat_on && !c.horizontal { cats.iter().map(lines).collect() } else { Vec::new() };
     // How deep words under the level axis are when they are turned.
     let down = |a: &super::Axis, face: &super::Face, words: &mut dyn Iterator<Item = &String>| {
@@ -119,7 +144,7 @@ fn room(out: &mut Vec<GraphicItem>, all: &[Chart], views: &[View], area: Rect, e
         + match c.horizontal {
             true if val_on => down(&c.val, &val, &mut ax.vticks.iter().map(|t| &t.1)).unwrap_or(val.line()) + GAP,
             false if cat_on => {
-                down(&c.cat, &cat, &mut words.iter().flatten()).unwrap_or(words.iter().map(Vec::len).max().unwrap_or(1) as f32 * cat.line()) + GAP
+                down(&cat_axis, &cat, &mut words.iter().flatten()).unwrap_or(words.iter().map(Vec::len).max().unwrap_or(1) as f32 * cat.line()) + GAP
             }
             _ => 0.0,
         };
@@ -130,7 +155,11 @@ fn room(out: &mut Vec<GraphicItem>, all: &[Chart], views: &[View], area: Rect, e
     // Each row is as deep as a category is wide, at a depth of 100%.
     let per = if matches!((all, &c.form), ([_], Form::Surface(..))) { (rows.max(2) - 1) as f64 / (slots.max(2) - 1) as f64 } else { rows as f64 / slots as f64 };
     let depth = (per * v.depth).clamp(0.02, 4.0) * if c.horizontal { f64::from(plot.h / plot.w).clamp(0.2, 2.0) } else { 1.0 };
-    let r = Room { c, s: Space::fitting(v, 1.0, depth, plot), vs: ax.vs, slots, rows, from: 0, own: rows, ends };
+    let s = Space::fitting(v, 1.0, depth, plot);
+    // An axis too short for its labels takes longer steps.
+    let (a, b) = (s.on([0.0; 3]), s.on(if c.horizontal { [s.size[0], 0.0, 0.0] } else { [0.0, s.size[1], 0.0] }));
+    ax.widen(c, (b.0 - a.0).hypot(b.1 - a.1));
+    let r = Room { c, s, vs: ax.vs, slots, rows, from: 0, own: rows, ends };
     let ticks = ax.vticks;
     let [w, h, d] = r.s.size;
     // The walls behind what the reader sees.
@@ -190,10 +219,11 @@ fn room(out: &mut Vec<GraphicItem>, all: &[Chart], views: &[View], area: Rect, e
     for k in r.s.far_first(2, &mids) {
         body(out, &rooms[k].0, rooms[k].1);
     }
-    // The upright axis stands at the box's leftmost edge that has a wall.
+    // The upright axis stands at the box's leftmost edge that has a wall, or its rightmost one.
+    let away = if up_right { -1.0 } else { 1.0 };
     let corners = [(0.0, 0.0), (0.0, d), (w, 0.0), (w, d)].into_iter().filter(|(x, z)| *x == far_x || *z == far_z);
-    let (ux, uz) = corners.min_by(|a, b| r.s.on([a.0, 0.0, a.1]).0.total_cmp(&r.s.on([b.0, 0.0, b.1]).0)).unwrap_or((0.0, 0.0));
-    let (up, level) = if c.horizontal { (&c.cat, &c.val) } else { (&c.val, &c.cat) };
+    let (ux, uz) = corners.min_by(|a, b| (r.s.on([a.0, 0.0, a.1]).0 * away).total_cmp(&(r.s.on([b.0, 0.0, b.1]).0 * away))).unwrap_or((0.0, 0.0));
+    let (up, level) = if c.horizontal { (&cat_axis, &c.val) } else { (&c.val, &cat_axis) };
     let own = |a: &super::Axis| a.line_ink.clone().unwrap_or(Ink::new(AXIS, 0.75));
     if !up.deleted && up.line {
         line(out, [ux, 0.0, uz], [ux, h, uz], &own(up));
@@ -204,10 +234,14 @@ fn room(out: &mut Vec<GraphicItem>, all: &[Chart], views: &[View], area: Rect, e
     let left_of = |out: &mut Vec<GraphicItem>, t: f64, face: &super::Face, words: &[String]| {
         let (x, y) = r.s.on([ux, t * h, uz]);
         if let (Some(turn), [l, ..]) = (up.turn, words) {
-            return beside(out, face, l, turn, (x - GAP, y), false);
+            return beside(out, face, l, turn, (x - GAP * away, y), up_right);
         }
         let top = y - words.len() as f32 * face.line() / 2.0;
         for (k, l) in words.iter().enumerate() {
+            if up_right {
+                face.put(out, Rect { x: x + GAP, y: top + k as f32 * face.line(), w: face.w(l) + 2.0, h: face.line() }, l, TextAlign::Left, 0.0);
+                continue;
+            }
             let w = (x - GAP - area.x - up_title).max(face.w(l));
             face.put(out, Rect { x: x - GAP - w, y: top + k as f32 * face.line(), w, h: face.line() }, l, TextAlign::Right, 0.0);
         }
@@ -228,13 +262,13 @@ fn room(out: &mut Vec<GraphicItem>, all: &[Chart], views: &[View], area: Rect, e
         }
     }
     if cat_on && c.horizontal {
-        let tall = cats.iter().map(|s| c.cat.turn.map_or(cat.line(), |t| turned_size(t, cat.w(s), cat.line()).1)).fold(0.0, f32::max);
+        let tall = cats.iter().map(|s| cat_axis.turn.map_or(cat.line(), |t| turned_size(t, cat.w(s), cat.line()).1)).fold(0.0, f32::max);
         let every = ((slots as f32 * tall / plot.h).ceil() as usize).max(1);
         for (i, s) in cats.iter().enumerate().step_by(c.cat.label_skip.unwrap_or(every)) {
-            left_of(out, r.cat(i as f64), &cat, &[clip_text(s, if c.cat.turn.is_some() { 200.0 } else { left - up_title - GAP + 0.01 }, &cat)]);
+            left_of(out, r.cat(i as f64), &cat, &[clip_text(s, if cat_axis.turn.is_some() { 200.0 } else { beside_up - up_title - GAP + 0.01 }, &cat)]);
         }
     } else if cat_on {
-        let widest_line = if c.cat.turn.is_some() { cat.line() } else { words.iter().flatten().map(|s| cat.w(s)).fold(0.0, f32::max) };
+        let widest_line = if cat_axis.turn.is_some() { cat.line() } else { words.iter().flatten().map(|s| cat.w(s)).fold(0.0, f32::max) };
         let every = ((widest_line / band).ceil() as usize).max(1);
         for (i, l) in words.iter().enumerate().step_by(c.cat.label_skip.unwrap_or(every)) {
             under(out, r.cat(i as f64), &cat, l);
@@ -243,6 +277,19 @@ fn room(out: &mut Vec<GraphicItem>, all: &[Chart], views: &[View], area: Rect, e
     if deep_on {
         // Along the bottom edge on the side nearer the reader.
         let near_x = w - far_x;
+        let on_left = r.s.on([near_x, 0.0, near_z]).0 < r.s.on([far_x, 0.0, near_z]).0;
+        let out_by = |x: f32, by: f32| if on_left { x - by } else { x + by };
+        if c.depth.line && !c.depth.deleted {
+            let ink = own(&c.depth);
+            line(out, [near_x, 0.0, 0.0], [near_x, 0.0, d], &ink);
+            if c.depth.ticks.outside {
+                let n = if ends { rows.saturating_sub(1).max(1) } else { rows };
+                for k in 0..=n {
+                    let (x, y) = r.s.on([near_x, 0.0, k as f64 / n as f64 * d]);
+                    ink.draw(out, seg(x, y, out_by(x, TICK), y));
+                }
+            }
+        }
         let every = ((rows as f32 * deep.line() / (plot.h * 0.8)).ceil() as usize).max(1);
         for (j, name) in names.iter().enumerate().step_by(c.depth.label_skip.unwrap_or(every)) {
             if name.is_empty() {
@@ -251,9 +298,9 @@ fn room(out: &mut Vec<GraphicItem>, all: &[Chart], views: &[View], area: Rect, e
             // The row's own chart knows where it is.
             let at = rooms.iter().rev().find(|(r, _)| r.from <= j).map_or(0.0, |(r, _)| r.row((j - r.from) as f64));
             let (x, y) = r.s.on([near_x, 0.0, at * d]);
-            let name = clip_text(name, (right - GAP).max(1.0) + 0.01, &deep);
+            let name = clip_text(name, (deep_w - GAP).max(1.0) + 0.01, &deep);
             let wide = deep.w(&name) + 2.0;
-            let x = if near_x > 0.0 { x + GAP } else { x - GAP - wide };
+            let x = if on_left { x - GAP - wide } else { x + GAP };
             deep.put(out, Rect { x, y: y - deep.line() / 2.0, w: wide, h: deep.line() }, &name, TextAlign::Left, 0.0);
         }
         if let Some(t) = &c.depth.title {
@@ -277,7 +324,7 @@ fn room(out: &mut Vec<GraphicItem>, all: &[Chart], views: &[View], area: Rect, e
             let under = if val_on { val.line() + GAP } else { 0.0 };
             val.put(out, Rect { x: x - wide, y: y + under, w: wide, h: val.line() }, words, TextAlign::Right, 0.0);
         } else {
-            let mid = x - if val_on { ticks_w + GAP / 2.0 } else { 0.0 } - val.line() / 2.0;
+            let mid = x - away * (if val_on { ticks_w + GAP / 2.0 } else { 0.0 } + val.line() / 2.0);
             val.put(out, Rect { x: mid - wide / 2.0, y: y + (wide - val.line()) / 2.0, w: wide, h: val.line() }, words, TextAlign::Center, -90.0);
         }
     }
@@ -301,11 +348,12 @@ fn room(out: &mut Vec<GraphicItem>, all: &[Chart], views: &[View], area: Rect, e
         let face = up.title_text.on(&c.face);
         let t = clip_text(t, plot.h, &face);
         let turn = if up.title_rot.is_some_and(|r| r.abs() < 1.0) { 0.0 } else { -90.0 };
+        let up_x = if up_right { area.right() - face.line() } else { area.x };
         if let Some(g) = &up.title_box {
             let (w, h) = if turn == 0.0 { (face.w(&t), face.line()) } else { (face.line(), face.w(&t) + 4.0) };
-            g.draw(out, Rect { x: area.x + (face.line() - w) / 2.0, y: plot.y + (plot.h - h) / 2.0, w, h });
+            g.draw(out, Rect { x: up_x + (face.line() - w) / 2.0, y: plot.y + (plot.h - h) / 2.0, w, h });
         }
-        face.put(out, Rect { x: area.x, y: plot.y, w: face.line(), h: plot.h }, &t, TextAlign::Center, turn);
+        face.put(out, Rect { x: up_x, y: plot.y, w: face.line(), h: plot.h }, &t, TextAlign::Center, turn);
     }
     if let (Some(t), false) = (&level.title, level.deleted || level_placed) {
         let face = level.title_text.on(&c.face);
@@ -664,17 +712,29 @@ pub(super) fn pie(out: &mut Vec<GraphicItem>, c: &Chart, v: &View, area: Rect, w
     }
     let (sin, cos) = v.rot_x.abs().clamp(5.0, 90.0).to_radians().sin_cos();
     let thick = (PIE_THICK * v.height.unwrap_or(1.0)).clamp(0.02, 1.0);
-    let (beside, over) = if whole { (0.0, 0.0) } else { outside_labels(c, &vals, total, area) };
-    let (beside, over) = (f64::from(beside.min(area.w * 0.28)), f64::from(over.min(area.h * 0.2)) * 1.5);
     let most = (0..vals.len()).filter(|i| vals[*i] > 0.0).map(|i| pulled(c, 0, i)).fold(0.0, f64::max);
-    let wide = (f64::from(area.w) / 2.0 - 2.0 - beside) / (1.0 + most);
-    let tall = (f64::from(area.h) - 4.0 - 2.0 * over) / (2.0 * sin * (1.0 + most) + thick * cos);
-    let r = wide.min(tall);
+    let wide = (f64::from(area.w) / 2.0 - 2.0) / (1.0 + most);
+    let tall = (f64::from(area.h) - 4.0) / (2.0 * sin * (1.0 + most) + thick * cos);
+    let full = wide.min(tall);
+    // The middle of the pie at a radius.
+    let centre = |r: f64| (f64::from(area.x + area.w / 2.0), f64::from(area.y + area.h / 2.0) - r * thick * cos / 2.0);
+    let wedges = |r: f64| {
+        let (cx, cy) = centre(r);
+        let mut a = v.rot_y.to_radians();
+        let of = |(i, x): (usize, &f64)| {
+            let (from, to) = (a, a + x / total * TAU);
+            a = to;
+            let (far, t) = (pulled(c, 0, i) * r, (from + to) / 2.0);
+            (i, Wedge { mid: (cx + far * t.sin(), cy - far * t.cos() * sin), r, a: from, b: to, flat: sin, drop: r * thick * cos })
+        };
+        vals.iter().enumerate().filter(|(_, x)| **x > 0.0).map(of).collect()
+    };
+    let r = if whole { full } else { with_room(c, &vals, total, full, area, wedges) };
     if !(r >= 1.0) {
         return;
     }
     let drop = r * thick * cos;
-    let (cx, cy) = (f64::from(area.x + area.w / 2.0), f64::from(area.y + area.h / 2.0) - drop / 2.0);
+    let (cx, cy) = centre(r);
     // A point on the top, `far` radii out at the angle `t`, from the middle a slice is moved to.
     let on = |mid: (f64, f64), far: f64, t: f64| (mid.0 + far * r * t.sin(), mid.1 - far * r * t.cos() * sin);
     struct Cut {
@@ -757,31 +817,12 @@ pub(super) fn pie(out: &mut Vec<GraphicItem>, c: &Chart, v: &View, area: Rect, w
         }
         let share = vals[cut.i] / total;
         if let Some(tag) = c.tag(0, cut.i, Some(share)) {
-            let mid = (cut.a + cut.b) / 2.0;
-            let (w, h) = label_size(&tag.text, &tag.look, &c.face);
-            let inside = match tag.pos {
-                Some(LabelPos::OutEnd) => false,
-                Some(LabelPos::BestFit) | None => fits(share, r * sin.max(0.6), w, h),
-                _ => true,
-            };
-            // Where a flat label is put, on the tilted top.
             let line = tag.leader;
-            let mut l = slice_label(tag, (0.0, 0.0), 1.0, 0.65, mid, inside);
-            let (x, y) = on(cut.mid, if inside { 0.65 } else { 1.0 + 3.0 / r }, mid);
-            (l.x, l.y) = (x as f32, (y + if !inside && mid.cos() < 0.0 { drop } else { 0.0 }) as f32);
-            if !inside && matches!(l.pos, LabelPos::Left | LabelPos::Right) {
-                // Clear of the rim, which runs nearly level here.
-                l.y -= h / 2.0 * mid.cos().signum() as f32;
-            }
-            if line {
-                let (x, y) = on(cut.mid, 1.0, mid);
-                leader(out, &l, (x as f32, y as f32), c.page);
-            }
-            labels.push(l);
+            let wedge = Wedge { mid: cut.mid, r, a: cut.a, b: cut.b, flat: sin, drop };
+            labels.push((wedge.label(tag, &c.face), line, wedge));
         }
     }
-    spread(&mut labels, &c.face, cy as f32, c.page);
-    draw_data_labels(out, &labels, &c.face, false, c.page);
+    slice_labels(out, c, labels, area);
 }
 
 /// A label with no look of its own.

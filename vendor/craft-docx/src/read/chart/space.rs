@@ -205,6 +205,18 @@ impl Space {
         }
     }
 
+    /// Draws a piece of a surface in `color`, lit from above on the reader's right, as Word lights it.
+    pub(super) fn lit(&self, out: &mut Vec<GraphicItem>, p: &[P3], color: Rgb) {
+        const LIGHT: P3 = [0.64, 0.71, 0.3];
+        if let Some(n) = self.normal(p, [mean(p)[0], -1e6, mean(p)[2]]) {
+            let n = if self.faces(n, p) { n } else { n.map(|v| -v) };
+            let seen = [dot(n, self.right), n[1], n[0] * self.right[2] - n[2] * self.right[0]];
+            let light = (0.37 + 0.7 * dot(seen, LIGHT).max(0.0)) as f32;
+            let color = if light > 1.0 { mix(color, Rgb::WHITE, light - 1.0) } else { mix(Rgb::BLACK, color, light) };
+            self.sheet(out, p, color, SEAM);
+        }
+    }
+
     /// Draws a sheet seen from both sides, shaded.
     pub(super) fn ribbon(&self, out: &mut Vec<GraphicItem>, p: &[P3], color: Rgb) {
         if let Some(n) = self.normal(p, [mean(p)[0], -1e6, mean(p)[2]]) {

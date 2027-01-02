@@ -1,6 +1,7 @@
-/// A piece of a format section: literal text, a number character (`#`, `0`, `,`, `.`), or the
-/// exponent of a scientific format (`E+` when true, `E-` when false).
+/// A piece of a format section: literal text, a number character (`#`, `0`, `?`, `,`, `.`), the
+/// exponent of a scientific format (`E+` when true, `E-` when false), or the word `General`.
 enum Tok {
+    General,
     Lit(String),
     Num(char),
     Exp(bool),
@@ -54,7 +55,11 @@ fn format_toks(section: &str) -> Vec<Tok> {
                 chars.next();
             }
             'E' | 'e' if matches!(chars.peek(), Some('+' | '-')) => toks.push(Tok::Exp(chars.next() == Some('+'))),
-            '#' | '0' | ',' | '.' => toks.push(Tok::Num(c)),
+            '#' | '0' | '?' | ',' | '.' => toks.push(Tok::Num(c)),
+            'G' | 'g' if chars.clone().take(6).collect::<String>().eq_ignore_ascii_case("eneral") => {
+                chars.by_ref().take(6).for_each(drop);
+                toks.push(Tok::General);
+            }
             c => toks.push(Tok::Lit(c.to_string())),
         }
     }
@@ -73,14 +78,57 @@ fn currency(inner: &str) -> Option<&str> {
 pub(super) fn format_value(v: f64, code: &str, step: f64) -> String {
     let v = if v.abs() < step * 1e-9 { 0.0 } else { v };
     let secs = sections(code);
-    match secs.get(1) {
-        Some(neg) if v < 0.0 => format_section(-v, neg, step),
-        _ => format_section(v, secs.first().copied().unwrap_or(""), step),
+    let (k, minus) = section_for(v, &secs);
+    let section = secs.get(k).copied().unwrap_or("");
+    format_section(if minus { v } else { v.abs() }, section, step, secs.len() == 1)
+}
+
+/// Which section of a format code `v` takes, and whether a negative number shows its minus there:
+/// positive, negative and zero numbers have a section each, or those the code asks for
+/// (`[<>0]General;"none"`, `[>=1000]#,##0;0.0`).
+fn section_for(v: f64, secs: &[&str]) -> (usize, bool) {
+    let n = secs.len().min(3);
+    let asks = |k: usize| secs.get(k).filter(|_| k < n).and_then(|s| condition(s));
+    let holds = |(op, x): (&str, f64)| match op {
+        "<" => v < x,
+        "<=" => v <= x,
+        ">" => v > x,
+        ">=" => v >= x,
+        "<>" => v != x,
+        _ => v == x,
+    };
+    if n < 2 {
+        return (0, true);
+    }
+    let (first, second) = (asks(0), asks(1));
+    // Without a question of its own the second section is for negative numbers; only after a
+    // first one with a question, and with no third, it is for all the rest.
+    let negatives = second.is_none() && (first.is_none() || n > 2);
+    if first.map_or(if second.is_none() && n > 2 { v > 0.0 } else { v >= 0.0 }, holds) {
+        (0, true)
+    } else if second.map_or(!negatives || v < 0.0, holds) {
+        (1, !negatives)
+    } else {
+        (n - 1, true)
     }
 }
 
-/// `v` in one section of a format code.
-fn format_section(v: f64, section: &str, step: f64) -> String {
+/// What a section asks of its numbers: `[<100]`.
+fn condition(section: &str) -> Option<(&str, f64)> {
+    let mut rest = section.trim_start();
+    while let Some((inner, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        let number = inner.trim_start_matches(['<', '>', '=']);
+        let op = inner.get(..inner.len() - number.len()).unwrap_or("");
+        if let (false, Ok(x)) = (op.is_empty(), number.trim().parse()) {
+            return Some((op, x));
+        }
+        rest = after.trim_start();
+    }
+    None
+}
+
+/// `v` in one section of a format code, `alone` when the code has no other.
+fn format_section(v: f64, section: &str, step: f64, alone: bool) -> String {
     let toks = format_toks(section);
     let is_num = |t: &Tok| matches!(t, Tok::Num(_) | Tok::Exp(_));
     let lit = |r: &[Tok]| -> String {
@@ -91,7 +139,17 @@ fn format_section(v: f64, section: &str, step: f64) -> String {
             })
             .collect()
     };
-    let (Some(s), Some(e)) = (toks.iter().position(is_num), toks.iter().rposition(is_num)) else { return general(v, step) };
+    if let Some(k) = toks.iter().position(|t| matches!(t, Tok::General)) {
+        return format!("{}{}{}", lit(toks.get(..k).unwrap_or(&[])), general(v, step), lit(toks.get(k + 1..).unwrap_or(&[])));
+    }
+    let (Some(s), Some(e)) = (toks.iter().position(is_num), toks.iter().rposition(is_num)) else {
+        // Words in place of the number, unless the code is for dates or text.
+        let words = lit(&toks);
+        if (alone && words.trim().is_empty()) || is_date_code(section) || words.contains('@') {
+            return general(v, step);
+        }
+        return if v < 0.0 { format!("-{words}") } else { words };
+    };
     let body = toks.get(s..=e).unwrap_or(&[]);
     let (pre, suf) = (lit(toks.get(..s).unwrap_or(&[])), lit(toks.get(e + 1..).unwrap_or(&[])));
     let digits = |r: &[Tok]| -> String { r.iter().filter_map(|t| if let Tok::Num(c) = t { Some(*c) } else { None }).collect() };
@@ -104,14 +162,21 @@ fn format_section(v: f64, section: &str, step: f64) -> String {
     let body = digits(body);
     let pct = pre.contains('%') || suf.contains('%');
     let v = if pct { v * 100.0 } else { v };
+    let (whole, part) = body.split_once('.').unwrap_or((&body, ""));
+    // Each comma after the last digit is a thousand to divide by.
+    let thousands = whole.len() - whole.trim_end_matches(',').len() + part.len() - part.trim_end_matches(',').len();
+    let whole = whole.trim_end_matches(',');
+    let v = v / 1e3f64.powi(thousands.min(8) as i32);
     let digits = format!("{:.*}", decimals(&body), v.abs());
-    let (ip, fp) = match digits.split_once('.') {
-        Some((a, b)) => (a.to_string(), format!(".{b}")),
-        None => (digits.clone(), String::new()),
-    };
+    let (ip, fp) = digits.split_once('.').unwrap_or((&digits, ""));
+    // `#` and `?` show a zero only between other digits.
+    let ip = if ip == "0" && !whole.contains('0') { "" } else { ip };
+    let must = part.chars().filter(|c| matches!(c, '0' | '#' | '?')).collect::<String>().rfind('0').map_or(0, |k| k + 1);
+    let kept = fp.trim_end_matches('0').len().max(must).min(fp.len());
+    let fp = if body.contains('.') { format!(".{}", fp.get(..kept).unwrap_or(fp)) } else { String::new() };
     let mut grouped = String::new();
     for (k, ch) in ip.chars().enumerate() {
-        if body.contains(',') && k > 0 && (ip.len() - k) % 3 == 0 {
+        if whole.contains(',') && k > 0 && (ip.len() - k) % 3 == 0 {
             grouped.push(',');
         }
         grouped.push(ch);
@@ -122,12 +187,15 @@ fn format_section(v: f64, section: &str, step: f64) -> String {
 
 /// Decimal places of a number body (`#,##0.00` has 2).
 fn decimals(body: &str) -> usize {
-    body.split_once('.').map_or(0, |(_, d)| d.chars().filter(|c| matches!(c, '0' | '#')).count()).min(12)
+    body.split_once('.').map_or(0, |(_, d)| d.chars().filter(|c| matches!(c, '0' | '#' | '?')).count()).min(12)
 }
 
 /// `v` with no number format (`General`): as many decimals as the tick step needs, but (TagCraft) no
-/// zeros at the end: 0, 0.5, 1.
+/// zeros at the end: 0, 0.5, 1. With no step, all that `v` has.
 fn general(v: f64, step: f64) -> String {
+    if step == 0.0 {
+        return super::labels::general_value(v);
+    }
     // TagCraft: a step too small for six decimals would show every tick as zero.
     if step.abs() > 0.0 && step.abs() < 1e-6 && v != 0.0 {
         return super::labels::tiny(v);
@@ -339,6 +407,8 @@ pub(super) fn date_text(t: Stamp, code: &str) -> String {
     let toks = date_toks(code);
     let twelve = toks.iter().any(|k| matches!(k, DTok::AmPm(_)));
     let hour = t.secs / 3600;
+    let lcid = language(code);
+    let after_day = toks.iter().any(|k| matches!(k, DTok::Field('d', 1 | 2)));
     let mut out = String::new();
     for tok in &toks {
         match tok {
@@ -349,10 +419,28 @@ pub(super) fn date_text(t: Stamp, code: &str) -> String {
                 (true, false) => "A",
                 (false, false) => "P",
             }),
-            DTok::Field(c, n) => out.push_str(&field_text(t, *c, *n, twelve)),
+            DTok::Field(c, n) => {
+                // Names in the language the code asks for.
+                let own = match c {
+                    'm' if *n >= 3 => lcid.and_then(|l| word_shapes::dates::name_in(l, t.m, false, *n == 3, after_day)),
+                    'd' if *n >= 3 => lcid.and_then(|l| word_shapes::dates::name_in(l, t.weekday, true, *n == 3, false)),
+                    _ => None,
+                };
+                match own {
+                    Some(name) if *n == 5 => out.extend(name.chars().next()),
+                    Some(name) => out.push_str(name),
+                    None => out.push_str(&field_text(t, *c, *n, twelve)),
+                }
+            }
         }
     }
     out
+}
+
+/// The language a date code asks for, as Windows numbers them: `[$-40E]yyyy mmmm`.
+fn language(code: &str) -> Option<u32> {
+    let inner = code.split_once("[$")?.1.split_once(']')?.0;
+    u32::from_str_radix(inner.rsplit_once('-')?.1, 16).ok().filter(|l| l & 0xFFFF < 0xF000)
 }
 
 /// One date or time field (`c` as in [`DTok::Field`], `n` letters long).

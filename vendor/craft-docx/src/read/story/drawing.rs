@@ -408,6 +408,7 @@ impl Reader<'_> {
             fills: styles.fill.clone(),
             effects: styles.effect.clone(),
             hair: styles.line.first().and_then(|l| l.attr("w")).and_then(|w| crate::units::measure(w, 12_700.0)).filter(|w| *w > 0.0 && *w <= 20.0),
+            line: styles.line.first().cloned(),
             shapes,
         };
         let (items, films) = shoot((w, h), stock, || draw(space, &theme));

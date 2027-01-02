@@ -4,17 +4,19 @@ use super::ink::{Ink, Paint, cut, fill_with, ring_segs};
 use super::labels::{Tag, label_size};
 use super::model::{Blanks, DataLabel, LabelPos, MarkFmt, Series, Symbol, UpDown};
 use super::stage::Frame;
-use super::{Chart, El, GraphicItem, MAX_LABEL, MAX_TICKS, PAD, PathSeg, Rgb, ShapeKind, fill_colour, measure};
+use super::style::Look;
+use super::{Chart, El, GraphicItem, MAX_LABEL, MAX_TICKS, PathSeg, Rgb, ShapeKind, fill_colour, measure};
 
 /// Line width of the stroked marker symbols (x, plus, star), points.
-const MARKER_STROKE: f32 = 1.5;
+const MARKER_STROKE: f32 = 0.75;
 
 pub(super) fn label(s: &str) -> String {
     s.chars().take(MAX_LABEL).collect()
 }
 
-/// Chart area: the chart space's fill and border (`ground` and borderless by default).
-pub(super) fn backdrop(out: &mut Vec<GraphicItem>, space: &El, theme: &[Rgb], ground: Rgb, w: f32, h: f32) {
+/// Chart area: the chart space's fill and border, or the ones its style gives it.
+pub(super) fn backdrop(out: &mut Vec<GraphicItem>, space: &El, theme: &[Rgb], look: &Look, w: f32, h: f32) {
+    let ground = look.ground();
     let sp = space.child("c:spPr");
     let fill = match sp {
         Some(p) if p.child("a:noFill").is_some() => None,
@@ -22,11 +24,12 @@ pub(super) fn backdrop(out: &mut Vec<GraphicItem>, space: &El, theme: &[Rgb], gr
         None => Some(ground),
     };
     let ln = sp.and_then(|p| p.child("a:ln"));
-    let stroke = ln.and_then(|l| fill_colour(l, theme));
-    let stroke_width = ln.and_then(|l| l.attr("w")).and_then(|v| measure(v, 12_700.0)).unwrap_or(0.75).clamp(0.0, 20.0);
+    let bare = ln.is_some_and(|l| l.child("a:noFill").is_some());
+    let stroke = ln.and_then(|l| fill_colour(l, theme)).or_else(|| look.axis().filter(|_| !bare).map(|i| i.color));
+    let stroke_width = ln.and_then(|l| l.attr("w")).and_then(|v| measure(v, 12_700.0)).unwrap_or(look.thin(0.75)).clamp(0.0, 20.0);
     // TagCraft: a fill that runs from colour to colour, or has a pattern or a picture; an outline
     // that isn't one solid line.
-    let (paint, ink) = (Paint::of(sp, theme).filter(|_| fill.is_some()), Ink::given(sp, theme));
+    let (paint, ink) = (Paint::of(sp, theme).filter(|_| fill.is_some()), Ink::given(sp, theme).or_else(|| stroke.map(|c| Ink::new(c, stroke_width))));
     // One the file says has round corners has them.
     let round = space.child("c:roundedCorners").is_some_and(super::more::on);
     if round || paint.is_some() || ink.as_ref().is_some_and(|i| i.alpha < 0.999 || !i.dash.is_empty()) {
@@ -80,17 +83,18 @@ impl Scale {
 }
 
 /// A scale for data `dlo..dhi` (zero included when `zero`), as Excel and Word pick it: an end
-/// away from zero sits 5% of the data span beyond the data (an end at zero stays there), rounded
-/// out to a step of 1, 2, 2.5, 5 or 10 times a power of ten (about seven steps). `min`/`max`
+/// away from zero sits 5% of the span beyond the data (an end at zero stays there), rounded out to
+/// the least step of 1, 2 or 5 times a power of ten that makes ten steps at most (TagCraft: as
+/// Word's own pictures of charts have them). `min`/`max`
 /// from the file replace the ends.
 pub(super) fn nice_scale(dlo: f64, dhi: f64, zero: bool, min: Option<f64>, max: Option<f64>) -> Scale {
     let (lo, hi) = loose_ends(dlo, dhi, zero, min, max);
     if !(hi > lo && hi.is_finite() && lo.is_finite()) {
         return Scale { lo: 0.0, hi: 1.0, step: 0.2 };
     }
-    let raw = (hi - lo) / 7.5;
+    let raw = (hi - lo) / 10.0 * (1.0 - 1e-9);
     let mag = 10f64.powf(raw.log10().floor());
-    let step = [1.0, 2.0, 2.5, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(10.0 * mag);
+    let step = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(10.0 * mag);
     let lo_r = if min.is_some() { lo } else { ((lo / step) + 1e-9).floor() * step };
     let hi_r = if max.is_some() { hi } else { ((hi / step) - 1e-9).ceil() * step };
     if !(step.is_finite() && step > 0.0 && lo_r.is_finite() && hi_r.is_finite() && hi_r > lo_r) {
@@ -101,10 +105,11 @@ pub(super) fn nice_scale(dlo: f64, dhi: f64, zero: bool, min: Option<f64>, max: 
 
 /// The ends of [`nice_scale`] before they are rounded out to a step.
 pub(super) fn loose_ends(dlo: f64, dhi: f64, zero: bool, min: Option<f64>, max: Option<f64>) -> (f64, f64) {
-    let (dlo, dhi) = if dhi > dlo { (dlo, dhi) } else { (dlo, dlo + 1.0) };
-    let span = dhi - dlo;
+    // A single value stands on zero.
+    let (dlo, dhi) = if dhi > dlo || (zero && dlo != 0.0) { (dlo, dhi) } else { (dlo, dlo + 1.0) };
     // With zero, the ends reach it: all-negative data still starts its bars at zero.
     let (ends_lo, ends_hi) = if zero { (dlo.min(0.0), dhi.max(0.0)) } else { (dlo, dhi) };
+    let span = ends_hi - ends_lo;
     let auto_lo = if ends_lo < 0.0 { ends_lo - 0.05 * span } else { ends_lo };
     let auto_hi = if ends_hi > 0.0 { ends_hi + 0.05 * span } else { ends_hi };
     let (mut lo, mut hi) = (min.unwrap_or(auto_lo), max.unwrap_or(auto_hi));
@@ -119,6 +124,14 @@ pub(super) fn loose_ends(dlo: f64, dhi: f64, zero: bool, min: Option<f64>, max: 
         }
     }
     (lo, hi)
+}
+
+/// Data whose ends on an axis with zero, with the room [`loose_ends`] leaves past them, are
+/// `dlo..dhi`.
+pub(super) fn snug(dlo: f64, dhi: f64) -> (f64, f64) {
+    let (lo, hi) = (dlo.min(0.0), dhi.max(0.0));
+    let room = 0.05 * (hi - lo) / if lo < 0.0 && hi > 0.0 { 1.1 } else { 1.05 };
+    (if dlo < 0.0 { dlo + room } else { dlo.min(dhi - room) }, if dhi > 0.0 { dhi - room } else { dhi })
 }
 
 /// [`nice_scale`] for data `dlo..dhi`, widened so that discs (centre in axis units, radius in
@@ -302,6 +315,9 @@ pub(super) fn bars(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, labels: &mu
     }
 }
 
+/// TagCraft: how far the letters of a label stay from the end of its bar, points, as Word has them.
+const INSET: f32 = 3.5;
+
 /// Where a bar's label goes: `mid` is the bar's middle across, `from` and `to` its ends along the
 /// value axis. Without a place of its own, in the middle of a stacked bar and beyond the end of
 /// others.
@@ -319,11 +335,11 @@ fn bar_label(tag: Tag, g: &Frame, stacked: bool, mid: f32, (from, to): (f32, f32
     };
     let (at, inside, pos, off) = match pos {
         LabelPos::Center => ((from + to) / 2.0, true, LabelPos::Above, 0.0),
-        LabelPos::InEnd => (to, true, side(false), 1.0),
-        LabelPos::InBase => (from, true, side(true), 1.0),
+        LabelPos::InEnd => (to, true, side(false), INSET),
+        LabelPos::InBase => (from, true, side(true), INSET),
         // Upstream's place where the file names none.
-        _ if onward || tag.pos.is_none() => (to, false, LabelPos::Above, 0.0),
-        _ => (to, false, side(true), 1.0),
+        _ if onward || tag.pos.is_none() => (to, false, if g.horiz { LabelPos::Right } else { LabelPos::Above }, INSET),
+        _ => (to, false, side(true), INSET),
     };
     let (x, y) = along(at);
     DataLabel { x, y, text: tag.text, inside, pos, off, look: tag.look }
@@ -764,7 +780,8 @@ pub(super) fn bubble_list(c: &Chart, area: Rect) -> Vec<Bubble> {
         }
     }
     let largest = out.iter().map(|b| b.v.abs()).fold(0.0, f64::max);
-    let side = f64::from((area.w.min(area.h) + 2.0 * (PAD - BUBBLE_INSET)).max(0.0));
+    let [left, top, right, bottom] = super::EDGES;
+    let side = f64::from(((area.w + left + right).min(area.h + top + bottom) - 2.0 * BUBBLE_INSET).max(0.0));
     let d_max = side * 3.0 * opts.scale / (3.0 * opts.scale + 1000.0);
     if !(largest > 0.0 && largest.is_finite() && d_max > 0.0 && d_max.is_finite()) {
         return Vec::new();

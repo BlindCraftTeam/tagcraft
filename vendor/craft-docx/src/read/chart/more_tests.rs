@@ -112,11 +112,11 @@ fn a_pie_of_pie_puts_the_last_third_apart() {
         draw(&format!(r#"<c:ofPieChart><c:ofPieType val="bar"/><c:varyColors val="1"/>{points}<c:dLbls><c:showCatName val="1"/><c:showVal val="1"/></c:dLbls>{more}<c:serLines/></c:ofPieChart>"#))
     };
     let other = |items: &[GraphicItem]| texts(items).iter().find(|t| t.starts_with("Other")).map(ToString::to_string);
-    assert_eq!(other(&pie("")).as_deref(), Some("Other; 7"));
-    assert_eq!(other(&pie(r#"<c:splitType val="percent"/><c:splitPos val="10"/>"#)).as_deref(), Some("Other; 15"));
-    assert_eq!(other(&pie(r#"<c:splitType val="val"/><c:splitPos val="35"/>"#)).as_deref(), Some("Other; 60"));
+    assert_eq!(other(&pie("")).as_deref(), Some("Other, 7"));
+    assert_eq!(other(&pie(r#"<c:splitType val="percent"/><c:splitPos val="10"/>"#)).as_deref(), Some("Other, 15"));
+    assert_eq!(other(&pie(r#"<c:splitType val="val"/><c:splitPos val="35"/>"#)).as_deref(), Some("Other, 60"));
     let cust = r#"<c:splitType val="cust"/><c:custSplit><c:secondPiePt val="0"/><c:secondPiePt val="5"/></c:custSplit>"#;
-    assert_eq!(other(&pie(cust)).as_deref(), Some("Other; 43"));
+    assert_eq!(other(&pie(cust)).as_deref(), Some("Other, 43"));
 }
 
 #[test]
@@ -740,4 +740,218 @@ fn a_style_gives_bars_and_markers_the_themes_fills_effects_and_lines() {
         let line = format!(r#"<c:lineChart>{}<c:marker val="1"/>{IDS}</c:lineChart>{AXES}"#, ser(0, "A", &[3.0, 5.0], r#"<c:marker><c:symbol val="diamond"/></c:marker>"#));
         assert_eq!(films(n, &line) > 0, cast, "{n}: markers");
     }
+}
+
+/// A pie (400 x 260 points) of `vals` with labels that show the category `name`, and `more` of them.
+fn labelled_pie(name: &str, vals: &[f64], more: &str) -> Vec<GraphicItem> {
+    let ser = ser(0, "A", vals, &format!(r#"<c:dLbls>{more}<c:showCatName val="1"/><c:showLeaderLines val="1"/></c:dLbls>"#)).replace("<c:v>C", &format!("<c:v>{name}"));
+    draw(&format!(r#"<c:pieChart><c:varyColors val="1"/>{ser}</c:pieChart>"#))
+}
+
+fn words(items: &[GraphicItem]) -> Vec<([f32; 4], &str, f32)> {
+    items.iter().filter_map(|i| if let GraphicItem::Text { rect, text, size, .. } = i { Some((*rect, text.as_str(), *size)) } else { None }).collect()
+}
+
+#[test]
+fn a_pies_labels_are_at_most_a_fifth_of_the_chart_wide() {
+    let long = labelled_pie("a label of many words in all ", &[1.0, 1.0], r#"<c:dLblPos val="outEnd"/>"#);
+    assert!(words(&long).len() >= 4, "{:?}", texts(&long));
+    assert!(words(&long).iter().all(|(r, _, size)| r[2] <= 80.0 && *size == 10.0), "{:?}", words(&long));
+    // A word wider than that is broken; one line stays one line where the file asks for it.
+    let wide = labelled_pie("incomprehensibilities", &[1.0], r#"<c:dLblPos val="ctr"/>"#);
+    assert_eq!(texts(&wide).concat(), "incomprehensibilities0");
+    assert_eq!(texts(&wide).len(), 2);
+    let one = labelled_pie("incomprehensibilities", &[1.0], r#"<c:txPr><a:bodyPr wrap="none"/></c:txPr><c:dLblPos val="ctr"/>"#);
+    assert_eq!(texts(&one), ["incomprehensibilities0"]);
+}
+
+#[test]
+fn a_pies_labels_never_cover_each_other() {
+    let vals = [50.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+    let items = labelled_pie("Slice number ", &vals, r#"<c:dLblPos val="bestFit"/>"#);
+    let w = words(&items);
+    for (k, (a, ..)) in w.iter().enumerate() {
+        assert!(a[0] >= 0.0 && a[1] >= 0.0 && a[0] + a[2] <= 400.0 && a[1] + a[3] <= 260.0, "{a:?}");
+        for (b, ..) in &w[k + 1..] {
+            assert!(a[0] + 2.0 >= b[0] + b[2] || b[0] + 2.0 >= a[0] + a[2] || a[1] + 1.0 >= b[1] + b[3] || b[1] + 1.0 >= a[1] + a[3], "{a:?} {b:?}");
+        }
+    }
+}
+
+#[test]
+fn a_moved_label_gets_a_line_only_when_it_is_off_the_pie() {
+    let lines = |x: f32, y: f32| {
+        let moved = format!(r#"<c:dLbl><c:idx val="0"/><c:layout><c:manualLayout><c:x val="{x}"/><c:y val="{y}"/></c:manualLayout></c:layout><c:dLblPos val="bestFit"/><c:showCatName val="1"/></c:dLbl>"#);
+        labelled_pie("C", &[1.0, 1.0], &moved).iter().filter(|i| matches!(i, GraphicItem::Path { fill: None, segs, .. } if (2..=3).contains(&segs.len()))).count()
+    };
+    assert_eq!((lines(0.15, 0.0), lines(-0.1, 0.0)), (1, 0));
+}
+
+#[test]
+fn the_parts_of_a_label_are_apart_as_word_has_them() {
+    let pie = |lang: &str, more: &str| {
+        let labels = format!(r#"<c:dLbls><c:dLblPos val="ctr"/><c:showCatName val="1"/>{more}</c:dLbls>"#);
+        let x = format!(r#"<c:chartSpace {NS}><c:lang val="{lang}"/><c:chart><c:plotArea><c:pieChart>{}</c:pieChart></c:plotArea></c:chart></c:chartSpace>"#, ser(0, "A", &[3.0], &labels));
+        let items = chart_items(&crate::xml::parse(x.as_bytes()).unwrap(), &THEME_COLORS, 400.0, 260.0);
+        texts(&items).join("|")
+    };
+    let (value, share) = (r#"<c:showVal val="1"/>"#, r#"<c:showPercent val="1"/>"#);
+    assert_eq!([pie("en-US", value), pie("hu-HU", value), pie("en-US", share)], ["C0, 3", "C0; 3", "C0|100%"]);
+}
+
+#[test]
+fn names_under_an_axis_turn_when_they_have_no_room() {
+    use super::ink::Face;
+    let face = Face { size: 10.0, color: RED, bold: false, font: None, italic: false, under: false, strike: false, alpha: 1.0, art: None };
+    let line = face.line();
+    let names = |s: &str| vec![s.to_string(); 3];
+    let turn = |s: &str, band: f32| super::canvas::turn_to_fit(&names(s), band, &face);
+    assert_eq!(turn("Short", 80.0), None);
+    assert_eq!(turn("a few words in lines", 50.0), None, "they break first");
+    assert_eq!(turn("Incomprehensibilities", 30.0), Some(-45.0));
+    assert_eq!(turn("Incomprehensibilities", line * 1.2), Some(-90.0), "too narrow to lean");
+}
+
+#[test]
+fn number_codes_are_followed_in_every_section() {
+    use super::format::format_value;
+    let f = |v: f64, code: &str| format_value(v, code, 0.0);
+    // A section each for positive, negative and zero, or for what the code asks.
+    assert_eq!((f(0.0, r#"[<>0]General;"kt""#), f(2.5, r#"[<>0]General;"kt""#), f(-5.0, r#"[<>0]General;"kt""#)), ("kt".into(), "2.5".into(), "-5".into()));
+    assert_eq!((f(0.0, r#"0;-0;"none""#), f(-3.0, "0;(0);0"), f(-5.0, "[>=1000]0;0.0")), ("none".into(), "(3)".into(), "-5.0".into()));
+    assert_eq!(f(0.0, "0;-0;;@"), "");
+    // Thousands, digits that show only when they count.
+    assert_eq!((f(1_234_000.0, r#"#,##0,"K""#), f(0.5, "0.##"), f(0.0, "#,##0"), f(0.25, "#.00")), ("1,234K".into(), "0.5".into(), "0".into(), ".25".into()));
+    assert_eq!(f(3.0, "General"), "3");
+}
+
+#[test]
+fn a_date_code_names_months_in_the_language_it_asks_for() {
+    use super::format::{date_text, excel_stamp};
+    let day = excel_stamp(42005.0, false).unwrap();
+    assert_eq!(date_text(day, r"[$-40E]yyyy\ mmmm;@"), "2015 január");
+    assert_eq!(date_text(day, "[$-409]mmm yyyy"), "Jan 2015");
+    assert_eq!(date_text(day, "[$-415]d mmmm"), "1 stycznia");
+    assert_eq!(date_text(day, "mmmm"), "January");
+}
+
+#[test]
+fn a_value_axis_has_the_steps_word_gives_it() {
+    use super::plot::nice_scale;
+    // Measured in pictures of Word and Excel: the data's ends, and the axis they gave.
+    for (lo, hi, want) in [(1400.0, 1927.0, (0.0, 2500.0, 500.0)), (430.0, 1280.0, (0.0, 1400.0, 200.0)), (10.0, 90.0, (0.0, 100.0, 10.0)), (2.0, 2.0, (0.0, 2.5, 0.5)), (-3.5, 3.5, (-4.0, 4.0, 1.0)), (2.0, 5.0, (0.0, 6.0, 1.0)), (12.0, 32.0, (0.0, 35.0, 5.0))] {
+        let s = nice_scale(lo, hi, true, None, None);
+        assert!((s.lo - want.0).abs() < 1e-9 && (s.hi - want.1).abs() < 1e-9 && (s.step - want.2).abs() < 1e-9, "{lo}..{hi}: {s:?}");
+    }
+}
+
+#[test]
+fn days_on_an_axis_are_labelled_by_the_month_when_there_are_many() {
+    let points = |f: &dyn Fn(usize) -> String| (0..365).map(|k| format!(r#"<c:pt idx="{k}"><c:v>{}</c:v></c:pt>"#, f(k))).collect::<String>();
+    let (days, vals) = (points(&|k| (43466 + k).to_string()), points(&|k| (k % 7).to_string()));
+    let plot = format!(
+        r#"<c:barChart><c:barDir val="col"/><c:ser><c:cat><c:numLit><c:formatCode>m/d/yyyy</c:formatCode><c:ptCount val="365"/>{days}</c:numLit></c:cat><c:val><c:numLit><c:ptCount val="365"/>{vals}</c:numLit></c:val></c:ser>{IDS}</c:barChart><c:dateAx><c:axId val="1"/><c:axPos val="b"/></c:dateAx><c:valAx><c:axId val="2"/><c:axPos val="l"/></c:valAx>"#
+    );
+    let items = draw(&plot);
+    let dates: Vec<&str> = texts(&items).into_iter().filter(|t| t.contains("/2019")).collect();
+    assert_eq!((dates.len(), dates[0], dates[1], dates[11]), (12, "1/1/2019", "2/1/2019", "12/1/2019"));
+    assert!(items.iter().any(|i| matches!(i, GraphicItem::Text { text, angle, .. } if text == "3/1/2019" && *angle == -45.0)));
+}
+
+#[test]
+fn a_chart_with_depth_ends_at_its_highest_value() {
+    let plot = |kind: &str, max: f64| format!(r#"<c:{kind}><c:barDir val="col"/>{}{IDS}</c:{kind}>{AXES}"#, ser(0, "S", &[200.0, max], ""));
+    assert!(texts(&draw(&plot("bar3DChart", 400.0))).iter().all(|t| *t != "450"));
+    assert!(texts(&draw(&plot("barChart", 400.0))).contains(&"450"));
+}
+
+/// The chart of `plot` (400 x 260 points) as the program draws it, with a theme.
+fn themed(plot: &str, more: &str) -> Vec<GraphicItem> {
+    let line = crate::xml::parse(r#"<a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"><a:shade val="95000"/><a:satMod val="105000"/></a:schemeClr></a:solidFill></a:ln>"#.as_bytes()).ok();
+    let x = crate::xml::parse(format!(r#"<c:chartSpace {NS}><c:chart><c:plotArea>{plot}</c:plotArea>{more}</c:chart></c:chartSpace>"#).as_bytes()).unwrap();
+    shoot((400.0, 260.0), Stock { font: "Calibri".into(), line, ..Stock::default() }, || chart_items(&x, &THEME_COLORS, 400.0, 260.0)).0
+}
+
+#[test]
+fn a_chart_that_names_no_style_has_the_second_with_its_border_and_lines() {
+    let items = themed(&format!(r#"<c:barChart><c:barDir val="col"/>{}{IDS}</c:barChart>{AXES}"#, ser(0, "A", &[3.0, 5.0], "")), "");
+    let grey = |i: &&GraphicItem| matches!(i, GraphicItem::Shape { stroke: Some(c), .. } | GraphicItem::Path { stroke: Some(c), .. } if c.0 == c.1 && (0x84..=0x8A).contains(&c.0));
+    // The border of the whole chart, the grid and the axes.
+    assert!(items.iter().filter(grey).count() >= 4, "{items:?}");
+    assert!(items.iter().any(|i| matches!(i, GraphicItem::Text { color: Rgb(0, 0, 0), .. })));
+}
+
+#[test]
+fn shares_of_a_pie_add_up_to_a_hundred() {
+    let pie = |vals: &[f64]| -> Vec<String> {
+        let ser = ser(0, "A", vals, r#"<c:dLbls><c:showPercent val="1"/></c:dLbls>"#);
+        texts(&draw(&format!(r#"<c:pieChart>{ser}</c:pieChart>"#))).iter().filter(|t| t.ends_with('%')).map(|t| t.to_string()).collect()
+    };
+    // Both as Word writes them.
+    assert_eq!(pie(&[8.2, 3.2, 1.4, 1.2]), ["59%", "23%", "10%", "8%"]);
+    assert_eq!(pie(&[6.23, 18.46, 7.32, 25.72, 42.27]), ["6%", "19%", "7%", "26%", "42%"]);
+}
+
+#[test]
+fn a_title_without_words_says_what_it_is() {
+    let axes = AXES.replace(r#"<c:majorGridlines/>"#, r#"<c:majorGridlines/><c:title><c:overlay val="0"/></c:title>"#);
+    let items = draw(&format!(r#"<c:barChart><c:barDir val="col"/>{}{IDS}</c:barChart>{axes}"#, ser(0, "A", &[3.0, 5.0], "")));
+    assert!(items.iter().any(|i| matches!(i, GraphicItem::Text { text, bold: true, .. } if text == "Axis Title")), "{:?}", texts(&items));
+}
+
+#[test]
+fn a_long_name_beside_the_plot_goes_on_in_more_lines() {
+    let sers = ser(0, "A name that is far too long for one line", &[3.0, 5.0], "") + &ser(1, "B", &[2.0, 4.0], "");
+    let plot = format!(r#"<c:barChart><c:barDir val="col"/>{sers}{IDS}</c:barChart>{AXES}"#);
+    let items = draw_in(&plot, "", r#"<c:legend><c:legendPos val="r"/></c:legend>"#);
+    let t = texts(&items);
+    assert!(!t.iter().any(|t| t.contains('…')), "{t:?}");
+    assert!(t.join(" ").contains("A name that is far too long for one line"), "{t:?}");
+}
+
+#[test]
+fn markers_the_file_does_not_name_differ_by_series() {
+    let sers: String = (0..3).map(|i| ser(i, "S", &[1.0 + i as f64, 2.0], "")).collect();
+    let marks = |marker: &str| {
+        let items = themed(&format!(r#"<c:lineChart>{sers}{marker}{IDS}</c:lineChart>{AXES}"#), "");
+        let square = items.iter().any(|i| matches!(i, GraphicItem::Shape { kind: ShapeKind::Rectangle, rect, .. } if rect[2] < 10.0 && rect[2] == rect[3]));
+        let points = |n: usize| items.iter().filter(|i| matches!(i, GraphicItem::Path { fill: Some(_), segs, .. } if segs.len() == n)).count();
+        (points(5), square, points(4))
+    };
+    // A diamond, a square and a triangle for each of the two points.
+    assert_eq!(marks(r#"<c:marker val="1"/>"#), (2, true, 2));
+    assert_eq!(marks(""), (0, false, 0));
+}
+
+#[test]
+fn a_low_surface_has_few_bands_and_its_legend_the_same() {
+    let sers: String = (0..3).map(|i| ser(i, "S", &[1.0, 5.0, 3.0], "")).collect();
+    let plot = format!(r#"<c:surface3DChart>{sers}{IDS}<c:axId val="3"/></c:surface3DChart>{AXES}<c:serAx><c:axId val="3"/></c:serAx>"#);
+    let bands = |h: f32| {
+        let x = format!(r#"<c:chartSpace {NS}><c:chart><c:plotArea>{plot}</c:plotArea><c:legend><c:legendPos val="b"/></c:legend></c:chart></c:chartSpace>"#);
+        let items = chart_items(&crate::xml::parse(x.as_bytes()).unwrap(), &THEME_COLORS, 300.0, h);
+        texts(&items).iter().filter(|t| t.contains('-')).count()
+    };
+    assert!(bands(110.0) < bands(500.0), "{} {}", bands(110.0), bands(500.0));
+}
+
+#[test]
+fn the_axis_of_a_chart_seen_from_behind_stands_on_the_right_and_its_rows_on_the_left() {
+    let sers: String = (0..3).map(|i| ser(i, &format!("Row {i}"), &[1.0, 5.0, 3.0], "")).collect();
+    let axes = AXES.replace(r#"<c:axPos val="l"/>"#, r#"<c:axPos val="r"/>"#);
+    let plot = format!(r#"<c:surface3DChart>{sers}{IDS}<c:axId val="3"/></c:surface3DChart>{axes}<c:serAx><c:axId val="3"/></c:serAx>"#);
+    let items = draw_in(&plot, r#"<c:view3D><c:rotX val="20"/><c:rotY val="170"/><c:rAngAx val="0"/></c:view3D>"#, "");
+    let (mut ticks, mut rows) = (0, 0);
+    for i in &items {
+        if let GraphicItem::Text { rect, text, .. } = i {
+            if text.parse::<f64>().is_ok() {
+                ticks += 1;
+                assert!(rect[0] > 200.0, "{i:?}");
+            } else if text.starts_with("Row") {
+                rows += 1;
+                assert!(rect[0] >= 0.0 && rect[0] + rect[2] < 200.0, "{i:?}");
+            }
+        }
+    }
+    assert!(ticks > 2 && rows > 1, "{ticks} {rows}");
 }

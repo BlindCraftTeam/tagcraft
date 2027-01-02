@@ -23,6 +23,7 @@ struct Bands {
     ticks: Vec<f64>,
     /// The colour of each band and how solid it is.
     colors: Vec<(Rgb, f32)>,
+    paints: Vec<Option<Paint>>,
 }
 
 impl Bands {
@@ -34,7 +35,7 @@ impl Bands {
         let n = ticks.len().saturating_sub(1).max(1);
         // Kept apart from the series' own colours: a band is coloured by its number.
         let colors = (0..n).map(|k| s.bands.get(&k).copied().unwrap_or_else(|| (c.auto_colour(k, n), 1.0))).collect();
-        Bands { ticks, colors }
+        Bands { ticks, colors, paints: (0..n).map(|k| s.paints.get(&k).cloned()).collect() }
     }
 
     fn color(&self, k: usize) -> Rgb {
@@ -46,7 +47,7 @@ impl Bands {
     }
 
     fn key(&self, k: usize) -> Key {
-        let paint = Some(self.solid(k)).filter(|a| *a < 0.999).map(|a| Paint::Clear(self.color(k), a));
+        let paint = self.paints.get(k).cloned().flatten().or_else(|| Some(self.solid(k)).filter(|a| *a < 0.999).map(|a| Paint::Clear(self.color(k), a)));
         Key { paint, ..Key::from(self.color(k)) }
     }
 }
@@ -117,10 +118,9 @@ impl Sheet {
     }
 }
 
-/// The four triangles of a cell round its middle.
-fn triangles(q: &[Corner; 4]) -> [[Corner; 3]; 4] {
-    let mid = [0, 1, 2].map(|k| q.iter().map(|p| p[k] / 4.0).sum());
-    [0, 1, 2, 3].map(|k| [q[k], q[(k + 1) % 4], mid])
+/// The two triangles of a cell, folded along the higher of its diagonals, as Word folds it.
+fn triangles(q: &[Corner; 4]) -> [[Corner; 3]; 2] {
+    if q[0][2] / 2.0 + q[2][2] / 2.0 >= q[1][2] / 2.0 + q[3][2] / 2.0 { [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] } else { [[q[0], q[1], q[3]], [q[1], q[2], q[3]]] }
 }
 
 /// The sheet in its room.
@@ -151,12 +151,14 @@ pub(super) fn sheet(out: &mut Vec<GraphicItem>, r: &Room, s: &Surface) {
                         faces += 1;
                         if part.len() >= 3 && faces <= MAX_FACES {
                             let ring: Vec<P3> = part.into_iter().map(place).collect();
-                            film::through(bands.solid(k), || r.s.ribbon(out, &ring, bands.color(k)));
+                            film::through(bands.solid(k), || r.s.lit(out, &ring, bands.color(k)));
                         }
                     }
                 }
-                let ring = q.map(|p| r.s.on(place(p)));
-                Ink::new(mix(Rgb::BLACK, Rgb::WHITE, 0.35), MESH).draw(out, ring_segs(&ring));
+                if s.mesh {
+                    let ring = q.map(|p| r.s.on(place(p)));
+                    Ink::new(mix(Rgb::BLACK, Rgb::WHITE, 0.35), MESH).draw(out, ring_segs(&ring));
+                }
             }
         }
 }

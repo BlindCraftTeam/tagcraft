@@ -8,6 +8,7 @@ use super::ink::{Face, Ink, Paint, TextFmt};
 
 /// A data label to draw once the chart is: the value at (`x`, `y`), centred there (`inside`, in
 /// white on the fill) or just beside it (above, or right of a horizontal bar's end).
+#[derive(Clone)]
 pub(super) struct DataLabel {
     pub(super) x: f32,
     pub(super) y: f32,
@@ -32,6 +33,10 @@ pub(super) struct LabelLook {
     pub(super) key: Option<Key>,
     /// How far the file moves the label from its place (`c:layout`), as shares of the chart.
     pub(super) moved: Option<(f32, f32)>,
+    /// Its width where the file gives one (`c15:layout`), as a share of the chart's, and whether
+    /// its text stays on one line (`wrap="none"`).
+    pub(super) wide: Option<f32>,
+    pub(super) one_line: Option<bool>,
     /// A line leads to the moved label in a chart without slices (`c15:showLeaderLines`).
     pub(super) lead: Option<bool>,
     /// That line, or the one from a slice, where the file says how it looks.
@@ -216,6 +221,10 @@ pub(super) struct Surface {
     pub(super) flat: bool,
     /// Colours of bands that have their own (`c:bandFmts`), and how solid they are.
     pub(super) bands: BTreeMap<usize, (Rgb, f32)>,
+    /// What bands that are more than one colour are filled with, for the legend.
+    pub(super) paints: BTreeMap<usize, Paint>,
+    /// Whether the cells have lines round them.
+    pub(super) mesh: bool,
 }
 
 /// TagCraft: a pie of pie or bar of pie.
@@ -333,11 +342,13 @@ pub(super) enum Pos {
 }
 
 /// One value axis (or category axis) as the file states it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Axis {
     pub(crate) deleted: bool,
     pub(crate) grid: bool,
     pub(crate) line: bool,
+    /// TagCraft: on the right (`c:axPos val="r"`).
+    pub(super) right: bool,
     /// `c:crossBetween val="midCat"`: categories sit on the tick marks, not between them.
     pub(super) mid: bool,
     pub(crate) min: Option<f64>,
@@ -372,6 +383,8 @@ pub(crate) struct Axis {
     pub(super) mark_skip: Option<usize>,
     /// Labels turned by so many degrees.
     pub(super) turn: Option<f32>,
+    /// Labels that are never turned, also when they have no room.
+    pub(super) flat: bool,
     /// `c:dispUnits`: what values are divided by, and the words that say so.
     pub(super) units: Option<(f64, Option<String>)>,
     pub(super) text: TextFmt,
@@ -416,6 +429,12 @@ pub(super) enum Symbol {
 }
 
 impl Symbol {
+    /// TagCraft: the symbol Word gives the series numbered `k` when the file names none.
+    pub(super) fn automatic(k: usize) -> Symbol {
+        use Symbol::*;
+        [Diamond, Square, Triangle, X, Star, Circle, Plus, Dot, Dash][k % 9]
+    }
+
     /// The symbol a `c:symbol` value names; anything unknown (`auto`, `picture`) is a circle.
     pub(super) fn parse(name: &str) -> Symbol {
         match name {
@@ -486,6 +505,8 @@ pub(super) struct Series {
     pub(super) no_fill: bool,
     /// Markers on the series' points, when the file says.
     pub(super) markers: Option<bool>,
+    /// TagCraft: the file names no symbol.
+    pub(super) auto_mark: bool,
     /// The marker shape (`c:marker/c:symbol`; a circle when missing or unknown) and its size in
     /// points (`c:marker/c:size`), when the file gives one.
     pub(super) symbol: Symbol,

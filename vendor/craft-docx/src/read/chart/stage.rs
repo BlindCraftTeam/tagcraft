@@ -3,7 +3,7 @@
 //! pair of axes, so that a plot area may hold several chart types on two pairs, and an axis may be
 //! logarithmic, turned round, or stand somewhere else than at the plot's left and bottom.
 
-use super::canvas::{Key, Rect, beneath, beside, clip_text, rect_segs, seg, swatch, turned_size, widest, wrap, wrap_all};
+use super::canvas::{KEY_GAP, Key, Rect, apart_turned, beneath, beside, clip_text, rect_segs, seg, slant, swatch, turn_to_fit, turned_size, widest, wrap, wrap_all};
 use super::extras;
 use super::format::format_value;
 use super::ink::{Face, Ink, fill_with};
@@ -11,7 +11,7 @@ use super::labels::{draw_data_labels, general_value};
 use super::model::{Axis, Cross, DataLabel, DataTable, Grouping, Kind, TickLabels, TickMarks};
 use super::more::series_names;
 use super::parse::category_text;
-use super::plot::{Bubble, Scale, areas, bars, bubble_list, draw_bubbles, draw_scatter, extent, fit_scale, lines, loose_ends, narrow, x_extent};
+use super::plot::{Bubble, Scale, areas, bars, bubble_list, draw_bubbles, draw_scatter, extent, fit_scale, lines, loose_ends, narrow, snug, x_extent};
 use super::{AXIS, Chart, GAP, GRID, GraphicItem, Rgb, TextAlign};
 
 /// Most ticks on an axis whose steps the file sets.
@@ -19,7 +19,7 @@ const MAX_SET_TICKS: usize = 200;
 /// Most lines drawn between the ticks.
 const MAX_MINOR: usize = 1000;
 /// How long a tick mark is on each side of its axis, points.
-const TICK: f32 = 3.0;
+pub(super) const TICK: f32 = 3.0;
 /// Most category labels drawn on one axis.
 const MAX_CAT_LABELS: usize = 2000;
 
@@ -247,9 +247,10 @@ impl Axes {
         // take zero on both axes, and for a single value too (x = 3 gets 0..3.5).
         let bubble = c.kind == Kind::Bubble;
         let zero_for = |lo: f64, hi: f64| (bubble && lo == hi) || !narrow(lo, hi);
-        // TagCraft: columns, bars and areas are the same, but for a single value, which stands on zero.
-        let upright = !all().all(|c| c.kind == Kind::Line || c.kind.xy());
-        let zero = (upright && dlo == dhi) || zero_for(dlo, dhi);
+        // TagCraft: columns, bars and areas are the same, and a single value stands on zero.
+        let zero = dlo == dhi || zero_for(dlo, dhi);
+        // A chart with depth ends at its highest value's step: it has no room over that.
+        let (dlo, dhi) = if zero && dhi > dlo && vmin.is_none() && vmax.is_none() && c.view().is_some() { snug(dlo, dhi) } else { (dlo, dhi) };
         // The start is a twentieth of the span below the least value, but for scatters and bubbles.
         let dlo = if !zero && dlo > 0.0 && dhi > dlo && !all().all(|c| c.kind.xy()) { dlo - (dhi - dlo) / 20.0 } else { dlo };
         let radius = |b: &Bubble| f64::from(b.d) / 2.0;
@@ -263,7 +264,7 @@ impl Axes {
             let out = |v: Option<f64>| v.unwrap_or(0.0).clamp(0.0, (xh - xl).max(1.0) * 10.0);
             let (xl, xh) = trends().fold((xl, xh), |(l, h), t| (l.min(xl - out(t.line.backward)), h.max(xh + out(t.line.forward))));
             let xs: Vec<(f64, f64)> = bubbles.iter().map(|b| (b.x, radius(b))).collect();
-            Map::of((xl, xh), bubble && zero_for(xl, xh), (c.cat.min, c.cat.max), &c.cat, &xs, f64::from(w))
+            Map::of((xl, xh), zero_for(xl, xh), (c.cat.min, c.cat.max), &c.cat, &xs, f64::from(w))
         });
         // Scatter x values show in the axis's own format, else their cache's (dates included).
         let xfmt = c.cat.fmt.clone().or_else(|| c.series.iter().find_map(|s| s.x_fmt.clone())).unwrap_or_else(|| "General".to_string());
@@ -276,6 +277,11 @@ impl Axes {
     /// TagCraft: gives the value axis longer steps while its labels touch in `plot`, unless the file sets
     /// them. Whether it did.
     fn widen_steps(&mut self, c: &Chart, plot: Rect) -> bool {
+        self.widen(c, if c.horizontal { plot.w } else { plot.h })
+    }
+
+    /// [`Axes::widen_steps`] for an axis `len` points long.
+    pub(super) fn widen(&mut self, c: &Chart, len: f32) -> bool {
         let (m, a) = (&mut self.vs, &c.val);
         if m.log.is_some() || m.set || a.deleted || !a.labels || a.turn.is_some() {
             return false;
@@ -283,11 +289,8 @@ impl Axes {
         let face = a.text.on(&c.face);
         let mut done = false;
         for _ in 0..8 {
-            let (len, need) = if c.horizontal {
-                (plot.w, self.vticks.iter().map(|(_, s)| face.w(s)).fold(0.0, f32::max) + GAP)
-            } else {
-                (plot.h, face.line())
-            };
+            // Side by side Word leaves numbers more room than that.
+            let need = if c.horizontal { self.vticks.iter().map(|(_, s)| face.w(s)).fold(0.0, f32::max) + 2.0 * face.size } else { face.size * 1.4 };
             let Scale { lo, hi, step } = m.s;
             if !(len > 0.0 && step > 0.0) || (hi - lo) / step <= 1.0 + 1e-9 || f64::from(len) * step / (hi - lo) >= f64::from(need) {
                 break;
@@ -449,11 +452,35 @@ struct CatLabels {
     skip: usize,
     /// The room outer levels of categories take.
     levels: f32,
+    /// How they are turned.
+    turn: Option<f32>,
 }
+
+/// TagCraft: the room an axis's title takes besides its lines, and left and right of one kept level beside an
+/// upright axis, points, as Word leaves it.
+const TITLE_ROOM: f32 = 10.0;
+const FLAT_TITLE: (f32, f32) = (7.0, 4.5);
+
+/// TagCraft: how far the labels beside an upright axis are from it.
+fn away(face: &Face) -> f32 {
+    face.size * 0.92
+}
+
+/// TagCraft: how far the labels of a level axis are from it, a little more where it has marks.
+fn below(s: &Side) -> f32 {
+    s.face.size * 0.62 + if s.axis.ticks.outside { 0.7 } else { 0.0 }
+}
+
+/// The most of the chart's height names under a level axis take when they are turned.
+const TURNED: f32 = 0.45;
 
 impl Side<'_> {
     fn room(&self) -> f32 {
         self.labels + self.units + self.title
+    }
+
+    fn turn(&self) -> Option<f32> {
+        self.axis.turn.or(self.cats.turn)
     }
 }
 
@@ -499,7 +526,7 @@ fn sides<'a>(groups: &'a [Group<'a>], area: Rect, table: bool) -> Vec<Side<'a>> 
             let upright = value != c.horizontal;
             let (labels_at, far) = label_side(axis, at, rev);
             let face = axis.text.on(&c.face);
-            let plain = Face { bold: false, ..c.face.clone() };
+            let plain = Face { bold: true, ..c.face.clone() };
             let title_face = axis.title_text.on(&plain);
             let ticks = if value { Some(g.ax.vticks.as_slice()) } else { c.kind.xy().then_some(g.ax.xticks.as_slice()) };
             let mut side = Side {
@@ -521,8 +548,8 @@ fn sides<'a>(groups: &'a [Group<'a>], area: Rect, table: bool) -> Vec<Side<'a>> 
             // A title moved by hand leaves the room it had.
             if axis.title.is_some() {
                 side.title = match flat_title(axis, area.w, &side.title_face).filter(|_| upright) {
-                    Some(lines) => widest(&lines, &side.title_face).min((area.w * 0.25).max(0.0)) + GAP,
-                    None => title_lines(axis, c.page, upright, &side.title_face).len() as f32 * side.title_face.line(),
+                    Some(lines) => widest(&lines, &side.title_face).min((area.w * 0.25).max(0.0)) + FLAT_TITLE.0 + FLAT_TITLE.1,
+                    None => title_lines(axis, c.page, upright, &side.title_face).len() as f32 * side.title_face.line() + TITLE_ROOM,
                 };
                 // At the edge of the chart, but further in than its room begins.
                 if let (Some((x, y)), false) = (axis.title_at, far) {
@@ -543,8 +570,8 @@ fn sides<'a>(groups: &'a [Group<'a>], area: Rect, table: bool) -> Vec<Side<'a>> 
                     axis.turn.map_or(w, |t| turned_size(t, w + 2.0, side.face.line()).0)
                 };
                 side.labels = match ticks {
-                    Some(t) => t.iter().map(|(_, s)| across(s)).fold(0.0, f32::max) + GAP,
-                    None => c.cats.iter().map(across).fold(0.0, f32::max).min(area.w * 0.4) + GAP,
+                    Some(t) => t.iter().map(|(_, s)| across(s)).fold(0.0, f32::max) + away(&side.face),
+                    None => c.cats.iter().map(across).fold(0.0, f32::max).min(area.w * 0.4) + away(&side.face),
                 };
                 if ticks.is_none() {
                     side.cats.levels = c.levels.iter().map(|_| side.face.line()).sum();
@@ -562,7 +589,7 @@ fn sides<'a>(groups: &'a [Group<'a>], area: Rect, table: bool) -> Vec<Side<'a>> 
         let g = &groups[s.group];
         let lh = s.face.line();
         if s.ticks.is_none() {
-            let band = if s.upright { s.labels - s.cats.levels - GAP } else { width / g.slots.max(1) as f32 };
+            let band = if s.upright { s.labels - s.cats.levels - away(&s.face) + GAP } else { width / g.slots.max(1) as f32 };
             let levels = s.cats.levels;
             s.cats = cat_labels(g, s, band, width, area.h);
             s.cats.levels = levels;
@@ -570,9 +597,9 @@ fn sides<'a>(groups: &'a [Group<'a>], area: Rect, table: bool) -> Vec<Side<'a>> 
         if s.upright {
             continue;
         }
-        let turned = s.axis.turn.map(|r| r.to_radians().sin_cos());
-        let deep = |s: &str, face: &Face| turned.map(|(sin, cos)| (sin.abs() * face.w(s) + cos * lh).min(area.h * 0.4));
-        s.labels = GAP
+        let turned = s.turn().map(|r| r.to_radians().sin_cos());
+        let deep = |s: &str, face: &Face| turned.map(|(sin, cos)| (sin.abs() * face.w(s) + cos * lh).min(area.h * TURNED));
+        s.labels = if table && s.ticks.is_none() { 0.0 } else { below(s) }
             + match s.ticks {
                 Some(t) => t.iter().filter_map(|(_, x)| deep(x, &s.face)).fold(lh, f32::max),
                 None if table => 0.0,
@@ -580,7 +607,7 @@ fn sides<'a>(groups: &'a [Group<'a>], area: Rect, table: bool) -> Vec<Side<'a>> 
                     s.cats.levels = g.c.levels.len() as f32 * lh;
                     let lines = s.cats.items.iter().map(|(_, l)| l.len()).max().unwrap_or(1) as f32;
                     let flat = lines * lh;
-                    s.cats.levels + if turned.is_some() { s.cats.items.iter().filter_map(|(_, l)| deep(l.first()?, &s.face)).fold(0.0, f32::max) } else { flat }
+                    s.cats.levels + if turned.is_some() { s.cats.items.iter().flat_map(|(_, l)| l).filter_map(|l| deep(l, &s.face)).fold(0.0, f32::max) } else { flat }
                 }
             };
     }
@@ -615,26 +642,55 @@ fn margins(sides: &[Side], upright: bool, len: f32) -> (f32, f32) {
 fn cat_labels(g: &Group, s: &Side, band: f32, width: f32, height: f32) -> CatLabels {
     let c = g.c;
     let face = &s.face;
-    let turned = s.axis.turn.is_some();
-    let lines = |t: &str| if turned { vec![clip_text(t, 200.0, face)] } else { wrap(t, band, face) };
+    let own = s.axis.turn;
+    // Office turns them where they have no room, unless the file says not to.
+    let free = own.is_none() && !s.upright && !s.axis.flat;
     if let Some(d) = &c.dated {
-        let sample = d.text(0, c.date1904);
-        let fit = (if s.upright { width } else { width / (face.w(&sample) + GAP) }).max(1.0);
-        let skip = if turned && !s.upright { (g.slots as f32 * s.face.line() / width).ceil() } else { (d.slots as f32 / fit).ceil() }.max(1.0) as usize;
-        let items = d.marks(skip).into_iter().take(MAX_CAT_LABELS).map(|k| (k as f64, vec![d.text(k, c.date1904)])).collect();
-        return CatLabels { items, skip: 1, levels: 0.0 };
+        let sample = face.w(&d.text(0, c.date1904)) + GAP;
+        // How long a day (or month, or year) is, and how many of them a label needs.
+        let per = (if s.upright { height * 0.9 } else { width }) / d.slots.max(1) as f32;
+        let flat = if s.upright { face.line() } else { sample };
+        let leaning = apart_turned(own.unwrap_or(-45.0), face);
+        let need = match own {
+            Some(_) if !s.upright => leaning,
+            None if free && per < sample => if per >= apart_turned(-90.0, face) { per } else { leaning },
+            _ => flat,
+        };
+        let marks = d.marks((need / per).ceil().max(1.0) as usize, c.date1904);
+        let gap = marks.get(1).map_or(width, |k| *k as f32 * per);
+        let turn = own.or((free && sample > gap).then(|| slant(gap, face)));
+        let items = marks.into_iter().take(MAX_CAT_LABELS).map(|k| (k as f64, vec![d.text(k, c.date1904)])).collect();
+        return CatLabels { items, skip: 1, levels: 0.0, turn };
     }
+    let each = band * if s.upright { 1.0 } else { s.axis.label_skip.unwrap_or(1) as f32 };
+    let shown: Vec<String> = c.cats.iter().step_by(s.axis.label_skip.unwrap_or(1).max(1)).cloned().collect();
+    let turn = own.or_else(|| if free && c.levels.is_empty() { turn_to_fit(&shown, each - GAP, face) } else { None });
+    let lines = |t: &str| match turn {
+        Some(t45) if !s.upright && t45.abs() > 80.0 => {
+            // Upright names break where the room under the axis ends, in the lines a band holds.
+            let most = ((each / face.line()) as usize).clamp(1, 3);
+            let deep = height * TURNED - face.line();
+            let mut all = wrap_all(t, deep.max(1.0), face);
+            if all.len() > most {
+                let rest = all.split_off(most - 1).join(" ");
+                all.push(clip_text(&rest, deep.max(1.0), face));
+            }
+            all
+        }
+        Some(_) => vec![clip_text(t, 200.0, face)],
+        None => wrap(t, each - GAP, face),
+    };
     let items: Vec<(f64, Vec<String>)> = c.cats.iter().enumerate().map(|(i, t)| (i as f64, lines(t))).collect();
     let widest_line = items.iter().flat_map(|(_, l)| l).map(|t| face.w(t)).fold(0.0, f32::max);
-    let skip = match s.axis.turn {
+    let skip = match turn {
         // Beside an upright axis, so many that they don't run into each other.
         Some(t) if s.upright => turned_size(t, widest_line, face.line()).1 / (height * 0.9 / g.slots.max(1) as f32),
         None if s.upright => 1.0,
-        Some(_) => face.line() / band,
+        Some(t) => apart_turned(t, face) / band,
         None => widest_line / band,
     };
     let skip = (skip.ceil() as usize).max(1);
-    CatLabels { items, skip: s.axis.label_skip.unwrap_or(skip), levels: 0.0 }
+    CatLabels { items, skip: s.axis.label_skip.unwrap_or(skip), levels: 0.0, turn }
 }
 
 /// Where the file puts a plot area: the plot itself, or with its labels round it.
@@ -868,8 +924,9 @@ fn side_labels(out: &mut Vec<GraphicItem>, s: &Side, g: &Group, f: &Frame) {
     };
     let inner = s.labels - s.cats.levels;
     if s.upright {
-        let w = inner - GAP;
-        let x = if s.far { edge + s.off + GAP } else { edge - s.off - inner };
+        let gap = away(face);
+        let w = inner - gap;
+        let x = if s.far { edge + s.off + gap } else { edge - s.off - inner };
         for (p, lines) in &items {
             if let (Some(turn), Some(l)) = (s.axis.turn, lines.first()) {
                 let room = (w + lh) / turn.to_radians().cos().abs().max(0.05);
@@ -887,14 +944,18 @@ fn side_labels(out: &mut Vec<GraphicItem>, s: &Side, g: &Group, f: &Frame) {
     } else {
         let band = f.band() * if g.c.dated.is_some() { 1e3 } else { 1.0 };
         for (p, lines) in &items {
-            if let Some(turn) = s.axis.turn {
-                let Some(l) = lines.first() else { continue };
-                let l = clip_text(l, (inner - GAP).max(lh) / turn.to_radians().sin().abs().max(0.05) + lh, face);
-                let y = if s.far { edge - s.off - GAP / 2.0 } else { edge + s.off + GAP / 2.0 };
-                beneath(out, face, &l, turn, (*p, y), s.far);
+            if let Some(turn) = s.turn() {
+                let y = if s.far { edge - s.off - below(s) } else { edge + s.off + below(s) };
+                let (longest, mid) = (widest(lines, face), (lines.len() as f32 - 1.0) / 2.0);
+                for (k, l) in lines.iter().enumerate() {
+                    let l = clip_text(l, (inner - below(s)).max(lh) / turn.to_radians().sin().abs().max(0.05) + lh, face);
+                    // Several lines stand side by side, each in the middle of the longest.
+                    let (across, down) = ((k as f32 - mid) * lh * -turn.signum(), ((longest - face.w(&l)) / 2.0).max(0.0));
+                    beneath(out, face, &l, turn, (p + across, if s.far { y - down } else { y + down }), s.far);
+                }
                 continue;
             }
-            let top = if s.far { edge - s.off - GAP / 2.0 - lines.len() as f32 * lh } else { edge + s.off + GAP / 2.0 };
+            let top = if s.far { edge - s.off - below(s) - lines.len() as f32 * lh } else { edge + s.off + below(s) };
             for (k, l) in lines.iter().enumerate() {
                 let w = if s.ticks.is_some() || g.c.dated.is_some() { face.w(l) + 4.0 } else { band };
                 face.put(out, Rect { x: p - w / 2.0, y: top + k as f32 * lh, w, h: lh }, l, TextAlign::Center, 0.0);
@@ -997,7 +1058,7 @@ fn side_title(out: &mut Vec<GraphicItem>, s: &Side, plot: Rect, area: Rect, belo
     }
     // Outside the plot's edge, not the axis: an axis inside the plot has its title outside it.
     if !s.upright {
-        let y = if s.far { plot.y - past - thick } else { plot.bottom() + past };
+        let y = if s.far { plot.y - past - TITLE_ROOM / 2.0 - thick } else { plot.bottom() + past + TITLE_ROOM / 2.0 };
         // About the middle of the plot, but within the chart.
         let w = long.max(plot.w);
         let r = Rect { x: (plot.x + (plot.w - w) / 2.0).min(area.right() - w).max(area.x), y, w, h: thick };
@@ -1006,8 +1067,8 @@ fn side_title(out: &mut Vec<GraphicItem>, s: &Side, plot: Rect, area: Rect, belo
         return;
     }
     if let Some(lines) = flat {
-        let strip = (s.title - GAP).max(1.0);
-        let x = if s.far { plot.right() + past + GAP } else { plot.x - past - s.title };
+        let strip = (s.title - FLAT_TITLE.0 - FLAT_TITLE.1).max(1.0);
+        let x = if s.far { plot.right() + past + FLAT_TITLE.1 } else { plot.x - past - FLAT_TITLE.1 - strip };
         let top = plot.y + plot.h / 2.0 - lines.len() as f32 * lh / 2.0;
         ground(out, Rect { x, y: top, w: strip, h: lines.len() as f32 * lh }, widest(&lines, face).min(strip) + 4.0, false);
         for (k, l) in lines.iter().enumerate() {
@@ -1020,31 +1081,40 @@ fn side_title(out: &mut Vec<GraphicItem>, s: &Side, plot: Rect, area: Rect, belo
     // turns it the other way or keeps it horizontal (`rot="0"`, wrapped in its own strip); any
     // other rotation would not fit the strip and is read as counter-clockwise.
     let up = if s.axis.title_rot.is_some_and(|r| (r.rem_euclid(360.0) - 90.0).abs() < 1.0) { 90.0 } else { -90.0 };
-    let x = if s.far { plot.right() + past } else { plot.x - past - thick };
+    let x = if s.far { plot.right() + past + 3.0 } else { plot.x - past - 3.0 - thick };
     let h = long.max(plot.h);
     let r = Rect { x, y: (plot.y + (plot.h - h) / 2.0).min(area.bottom() - h).max(area.y), w: thick, h };
     ground(out, r, long, true);
     write(out, r, up);
 }
 
-/// The series of every chart, with their legend keys.
+/// The series of every chart, with their legend keys; those that stand one on the other with the highest first.
 fn rows(charts: &[Chart]) -> Vec<(String, Key, &super::Series, &Chart)> {
     charts
         .iter()
-        .flat_map(|c| series_names(&c.series).into_iter().enumerate().filter_map(move |(j, n)| Some((n, c.key(j, None), c.series.get(j)?, c))))
+        .flat_map(|c| {
+            let mut own: Vec<_> = series_names(&c.series).into_iter().enumerate().filter_map(|(j, n)| Some((n, c.key(j, None), c.series.get(j)?, c))).collect();
+            if c.stacked() && !c.horizontal && matches!(c.kind, Kind::Bar | Kind::Area) {
+                own.reverse();
+            }
+            own
+        })
         .collect()
 }
+
+/// The room in a cell of a data table besides its letters, points.
+const CELL: f32 = 3.3;
 
 /// How wide the names left of a data table are, and how tall the table is.
 pub(super) fn table_size(t: &DataTable, charts: &[Chart], area: Rect) -> (f32, f32) {
     let rows = rows(charts);
     let names: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
-    let w = widest(&names, &t.face) + 2.0 * GAP + if t.keys { keys_w(&rows) + GAP } else { 0.0 };
-    (w.min(area.w * 0.35), ((rows.len() + 1) as f32 * t.face.line() + GAP).min(area.h * 0.6))
+    let w = widest(&names, &t.face) + 2.0 * CELL + if t.keys { keys_w(&rows, t.face.size) + KEY_GAP } else { 0.0 };
+    (w.min(area.w * 0.35), ((rows.len() + 1) as f32 * (t.face.line() + CELL)).min(area.h * 0.7))
 }
 
-fn keys_w(rows: &[(String, Key, &super::Series, &Chart)]) -> f32 {
-    rows.iter().map(|r| r.1.wide()).fold(0.0, f32::max)
+fn keys_w(rows: &[(String, Key, &super::Series, &Chart)], size: f32) -> f32 {
+    rows.iter().map(|r| r.1.wide(size)).fold(0.0, f32::max)
 }
 
 /// The table of the chart's values under the plot, a column under each category.
@@ -1052,8 +1122,8 @@ pub(super) fn draw_table(out: &mut Vec<GraphicItem>, t: &DataTable, charts: &[Ch
     let rows = rows(charts);
     let Some(c) = charts.first() else { return };
     let (names_w, tall) = table_size(t, charts, area);
-    let lh = t.face.line();
-    let shown = rows.len().min(((tall / lh).floor() as usize).saturating_sub(1));
+    let lh = t.face.line() + CELL;
+    let shown = rows.len().min(((tall / lh + 0.01).floor() as usize).saturating_sub(1));
     let top = plot.bottom() + if c.horizontal { lh + GAP } else { 0.0 };
     let (left, right, bottom) = (plot.x - names_w, plot.right(), top + (shown + 1) as f32 * lh);
     let band = plot.w / c.n.max(1) as f32;
@@ -1085,19 +1155,19 @@ pub(super) fn draw_table(out: &mut Vec<GraphicItem>, t: &DataTable, charts: &[Ch
     }
     for (k, (name, key, s, of)) in rows.iter().take(shown).enumerate() {
         let y = top + (k + 1) as f32 * lh;
-        let mut x = left + GAP;
+        let mut x = left + CELL;
         if t.keys {
-            let wide = keys_w(&rows);
-            swatch(out, x, y, lh, wide, key);
-            x += wide + GAP;
+            let wide = keys_w(&rows, t.face.size);
+            swatch(out, x, y + CELL / 2.0, t.face.line(), wide, key);
+            x += wide + KEY_GAP;
         }
-        let w = plot.x - x - GAP / 2.0;
+        let w = plot.x - x - CELL / 2.0;
         t.face.put(out, Rect { x, y, w, h: lh }, &clip_text(name, w, &t.face), TextAlign::Left, 0.0);
         let fmt = s.fmt.as_deref().filter(|f| !f.eq_ignore_ascii_case("General"));
         for i in 0..of.n.min(500) {
             let v = if s.raw.is_empty() { s.values.get(i) } else { s.raw.get(i) };
             let Some(v) = v.copied().flatten() else { continue };
-            let words = fmt.map_or_else(|| general_value(v), |f| format_value(v, f, 1.0));
+            let words = fmt.map_or_else(|| general_value(v), |f| format_value(v, f, 0.0));
             t.face.put(out, Rect { x: cell(i), y, w: band, h: lh }, &fits(&words), TextAlign::Center, 0.0);
         }
     }

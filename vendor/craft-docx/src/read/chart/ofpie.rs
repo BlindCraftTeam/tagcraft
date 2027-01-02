@@ -3,9 +3,9 @@
 
 use super::canvas::{Rect, rect_segs, seg};
 use super::ink::fill_with;
-use super::labels::{Tag, draw_data_labels, general_value, label_size, leader};
+use super::labels::{Tag, draw_data_labels, general_value, label_size};
 use super::model::{DataLabel, LabelPos, OfPie, Split};
-use super::polar::{polar, pulled, slice, slice_label};
+use super::polar::{Wedge, polar, pulled, slice, slice_labels};
 use super::solid::plain;
 use super::{Chart, FRAC_PI_2, GraphicItem, TAU};
 
@@ -51,14 +51,11 @@ pub(super) fn draw(out: &mut Vec<GraphicItem>, c: &Chart, o: &OfPie, area: Rect)
     let left = f64::from(area.x) + (f64::from(area.w) - across * r) / 2.0;
     let (cx, cy) = (left + r, f64::from(area.y + area.h / 2.0));
     let mut labels: Vec<DataLabel> = Vec::new();
-    // The labels with a line to their slice, and where on its edge that starts.
-    let mut lines: Vec<(usize, (f64, f64))> = Vec::new();
-    let mut label = |tag: Tag, mid: (f64, f64), r: f64, t: f64, labels: &mut Vec<DataLabel>| {
-        let out_end = tag.pos == Some(LabelPos::OutEnd);
-        if tag.leader {
-            lines.push((labels.len(), polar(mid.0, mid.1, r, t)));
-        }
-        labels.push(slice_label(tag, mid, r, r * 0.65, t, !out_end));
+    let mut beside = Vec::new();
+    let mut label = |tag: Tag, mid: (f64, f64), r: f64, a: f64, b: f64| {
+        let line = tag.leader;
+        let wedge = Wedge { mid, r, a, b, flat: 1.0, drop: 0.0 };
+        beside.push((wedge.label(tag, &c.face), line, wedge));
     };
     // "Other" lies towards the second plot; the slices follow it round.
     let half = rest / total * TAU / 2.0;
@@ -69,7 +66,7 @@ pub(super) fn draw(out: &mut Vec<GraphicItem>, c: &Chart, o: &OfPie, area: Rect)
         let mid = polar(cx, cy, r * pulled(c, 0, i).min(0.5), t);
         piece(out, c, i, slice(mid.0, mid.1, r, 0.0, a, b), vals.len());
         if let Some(tag) = c.tag(0, i, Some(v / total)) {
-            label(tag, mid, r, t, &mut labels);
+            label(tag, mid, r, a, b);
         }
         a = b;
     }
@@ -92,7 +89,7 @@ pub(super) fn draw(out: &mut Vec<GraphicItem>, c: &Chart, o: &OfPie, area: Rect)
                 words.push(format!("{:.0}%", rest / total * 100.0));
             }
             if !words.is_empty() {
-                let mut l = plain((cx + r * 0.65) as f32, cy as f32, words.join(s.opts.sep.as_deref().unwrap_or("; ")), true);
+                let mut l = plain((cx + r * 0.65) as f32, cy as f32, words.join(s.opts.sep.as_deref().unwrap_or(if s.opts.pct == Some(true) && s.opts.val != Some(true) { "\n" } else { c.list_sep })), true);
                 l.look = super::model::LabelLook { key: None, moved: None, ..s.opts.look.clone() };
                 labels.push(l);
             }
@@ -129,17 +126,13 @@ pub(super) fn draw(out: &mut Vec<GraphicItem>, c: &Chart, o: &OfPie, area: Rect)
                 let b = a + v / rest * TAU;
                 piece(out, c, i, slice(x + r2, cy, r2, 0.0, a, b), vals.len());
                 if let Some(tag) = c.tag(0, i, Some(v / total)) {
-                    label(tag, (x + r2, cy), r2, (a + b) / 2.0, &mut labels);
+                    label(tag, (x + r2, cy), r2, a, b);
                 }
                 a = b;
             }
         }
     }
-    for (k, (x, y)) in lines {
-        if let Some(l) = labels.get(k) {
-            leader(out, l, (x as f32, y as f32), c.page);
-        }
-    }
+    slice_labels(out, c, beside, area);
     draw_data_labels(out, &labels, &c.face, false, c.page);
 }
 
